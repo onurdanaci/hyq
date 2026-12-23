@@ -1,3 +1,25 @@
+## RE-AUDIT #1 (2026-12-23, commit `a6fcbb5`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 1 (`b64e21a..a6fcbb5`) · **Read-only audit, zero files modified in `alg/`.**
+**Verdict:** **`pass`**. All 1 `BLOCKER`, 3 `MEDIUM`, and 2 `NON-BLOCKING` findings are verified fixed with zero regressions, UB, or leaks.
+
+### Cross-Host Empirical Results (`a6fcbb5`)
+
+| Host / Toolchain | Striker Suite (`test-hhl` / `-asan`) | Polemos Probe (`alg/tests/test_polemos_hhl.c`) |
+|---|---|---|
+| MacBook Air (clang 15, UBSan) | PASS (`202/0`) | **`171 hold, 0 broken`** (0 UBSan) |
+| `laptop-01` (GCC 11.4, ASan + UBSan + LSan) | PASS (`202/0`, 0 leaks) | **`171 hold, 0 broken`** (0 ASan/UBSan/leaks) |
+| `laptop-02` (Clang, ASan + UBSan) | PASS (`202/0`, 0 leaks) | **`171 hold, 0 broken`** (0 ASan/UBSan/leaks) |
+
+### Verification Summary
+- **`#1` FIXED (`hhl.c:89-151`):** `hh_finish` checks `isfinite` on all `[Rr | Ri]` entries before calling `hh_heig`; `hh_heig` pre-normalizes `Ar, Ai` by `mx0 = max|entry|`, skips pivots `!(r > 1e-30)` (`|er^2 + ei^2 - 1| <= 2 * DBL_EPSILON`, `|th| <= 8e30`), and rescales `w[i] = Ar[i*n + i] * mx0` (with `!isfinite(lmax)` check on exit).
+- **`#2` FIXED (`hhl.c:457-468`):** `frexp`/`ldexp` computes dimensionless `r = C / lam_k` with `ec + et + m in [-2145, +2060]` and normal `|q| in (1.94e-5, 0.1592)` (never `NaN`; exact 0.5-ULP scaling at `s = 5e-308` and `7e307`).
+- **`#3` FIXED (`hhl.c:183`):** `if (MT > 0)` prevents `O(2^m * trotter_steps)` spin on `A = c_0 I`.
+- **`#4` FIXED (`test_hhl.c`):** added `n_sys = 3, 4`, `m = 1`, and fixed-`t0 = pi/4` off-grid `{1.3, 2.7}` convergence (`m = 6`: `fid = 0.999860`, `p_succ = 0.177991` vs `0.170469`).
+- **Non-blocking FIXED:** `tag` clamped to `[1, UINT64_MAX - nset - 1]`; `hh_report` sets `s->err` message on premature calls.
+
+---
+
 # r008 · `03_polemos` Cold Cross-Vendor Audit (`alg/src/hhl.c` @ `acd196e`)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`acd196e`)

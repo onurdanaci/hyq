@@ -1,7 +1,7 @@
 ---
 title: "r008: Phase 3B HHL Quantum Linear Solver"
 description: "Build hyq_hhl with uniform-step QPE, signed Gray-code UCR_Y inversion, and post-selected Pauli tomography"
-status: in-polemos
+status: done
 phase: "3"
 target_dir: "alg"
 strike_agent: "claude-opus-hitman"

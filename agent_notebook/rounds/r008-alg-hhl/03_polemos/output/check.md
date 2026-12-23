@@ -1,4 +1,5 @@
-fail: r008 cold 03_polemos audit (acd196e) — 1 BLOCKER + 3 MEDIUM defects (0 leaks, 0 ASan/UBSan hits; striker 169/0 reproduced on Air, laptop-01, laptop-02). Polemos probe: 162 hold, 5 broken identically on all 3 hosts: (1) BLOCKER Trap #30 unnormalized hh_heig causes subnormal non-unitarity (rho_1 fid=0.000000, error=0.20 vs 0.494511; rho_2 error=0.00 vs 0.40) and near-DBL_MAX Givens stall (fid=0.997556, hhl.c:85-144); (2) MEDIUM premature 2^m*t0 & lam overflow breaks scale invariance at s=5e-308, 7e307 (hhl.c:453-459); (3) MEDIUM unguarded O(2^m*trotter_steps) empty loop when MT==0 (hhl.c:176-182); (4) MEDIUM Disclosure #2 frozen-Delta-lambda off-grid sweep & n_sys=3,4/m=1 coverage in test_hhl.c.
+pass
+
+r008 03_polemos RE-AUDIT #1 (commit a6fcbb5) passed: all 1 BLOCKER, 3 MEDIUM, and 2 NON-BLOCKING findings verified fixed (#1 pre-normalized hh_heig with r>1e-30 skip, #2 frexp/ldexp dimensionless C/lam_k, #3 MT==0 guard, #4 n_sys=3,4/m=1/fixed-t0 off-grid coverage, tag clamp, report message). Striker test-hhl 202/0 and polemos probe test_polemos_hhl.c 171 hold / 0 broken with 0 leaks identically on Air (clang 15 UBSan), laptop-01 (GCC 11.4 ASan+UBSan+LSan), and laptop-02 (Clang ASan+UBSan).
 
 Evidence: audit.md (same folder). Probe: alg/tests/test_polemos_hhl.c.
-Re-run gate: fix #1-#3 in alg/src/hhl.c; verify test_polemos_hhl.c 167 hold / 0 broken + test-hhl 169/0 on Air, laptop-01, laptop-02.
