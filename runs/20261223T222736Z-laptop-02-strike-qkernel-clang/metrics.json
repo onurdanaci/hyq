@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T222736Z-laptop-02-strike-qkernel-clang",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r009-alg-qkernel",
+  "commit": "4a49bbf",
+  "exit_code": 0,
+  "elapsed_seconds": 5.756,
+  "command": "export PATH=/opt/homebrew/opt/llvm/bin:$PATH && cd ~/hyq_work/qiskit_scaluq_c && clang --version | head -1 && make -C alg test-qkernel CC=clang 2>&1 | grep -E \"error|warning|FAIL|checks|GATE|qkernel \" ; make -C alg test-qkernel-asan CC=clang 2>&1 | grep -E \"error|ERROR|runtime|leak|FAIL|checks|GATE\""
+}

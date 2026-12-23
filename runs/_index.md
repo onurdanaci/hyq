@@ -97,3 +97,7 @@
 - [20261223T222125Z-laptop-02-restrike1-clang](20261223T222125Z-laptop-02-restrike1-clang/CONTEXT.md) - laptop-02 (r007-alg-rtqkls): restrike1-clang [93.519s] (fail)
 - [20261223T222440Z-laptop-01-restrike1-probe-gcc](20261223T222440Z-laptop-01-restrike1-probe-gcc/CONTEXT.md) - laptop-01 (r007-alg-rtqkls): restrike1-probe-gcc [6.402s] (pass)
 - [20261223T222440Z-laptop-02-restrike1-probe-clang](20261223T222440Z-laptop-02-restrike1-probe-clang/CONTEXT.md) - laptop-02 (r007-alg-rtqkls): restrike1-probe-clang [3.352s] (pass)
+- [20261223T222736Z-laptop-01-strike-qkernel-gcc](20261223T222736Z-laptop-01-strike-qkernel-gcc/CONTEXT.md) - laptop-01 (r009-alg-qkernel): strike-qkernel-gcc [8.778s] (pass)
+- [20261223T222736Z-laptop-02-strike-qkernel-clang](20261223T222736Z-laptop-02-strike-qkernel-clang/CONTEXT.md) - laptop-02 (r009-alg-qkernel): strike-qkernel-clang [5.756s] (pass)
+- [20261223T222757Z-laptop-01-strike-qkernel-gcc2](20261223T222757Z-laptop-01-strike-qkernel-gcc2/CONTEXT.md) - laptop-01 (r009-alg-qkernel): strike-qkernel-gcc2 [10.865s] (pass)
+- [20261223T222819Z-laptop-02-strike-qkernel-root-ctest](20261223T222819Z-laptop-02-strike-qkernel-root-ctest/CONTEXT.md) - laptop-02 (r009-alg-qkernel): strike-qkernel-root-ctest [41.73s] (pass)

@@ -1,0 +1,3 @@
+pass
+
+r009 02_strike: hyq_qkernel, kill gate 161/0 on the Air (UBSan+gmalloc), laptop-01 (gcc, ASan+UBSan), laptop-02 (clang, ASan+UBSan); root ctest 11/11; check_boundaries + links clean. Blank et al. swap-test Helstrom matches sum w y |<phi|phi~>|^(2 n_c) to <= 1.7e-15 (5Q M=2 n_c=1, n_c=2, uniform/non-uniform weights, all label pairs, M=3/4 padded, up to 12Q); FIDELITY Gram with SX/PRX/U3/ECR/S/SDG adjoints exact to 4.4e-15; PROJECTED exact; KRR/SVM on circle/XOR/smooth regression: acc >= 0.9867, RMSE 0.0050 (150/150), matching classical RBF, linear fails; robust over 9 data seeds (min 0.9533). Disclosures 1-5 in strike-report.md (fidelity_copies=2 + 150/150 chosen by sweep, n_q>10 exact FIDELITY rejected).
