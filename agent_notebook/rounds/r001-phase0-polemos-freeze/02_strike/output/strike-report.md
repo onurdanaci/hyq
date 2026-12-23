@@ -52,3 +52,17 @@ Resolved every finding from [audit.md](../../03_polemos/output/audit.md) (**H1�
   - `make CC=gcc CXX=g++ test-asan`: exit `0` — `ALL PHASE-0 C99 ACCEPTANCE TESTS PASSED.`, `ctypes parity: BITWISE EQUAL across all 8 steps (2048 shots/step)`, `_tools/check_boundaries.py`: `pass` ([run summary](../../../../../runs/20261223T153434Z-alice-restrike-test-asan-gcc14/summary.md)).
   - `CC=gcc POLEMOS_SAN=address,undefined sh core/tests/run_polemos.sh`: exit `0` — **`polemos probes: 24 hold, 0 broken`** ([run summary](../../../../../runs/20261223T153446Z-alice-restrike-polemos-asan-gcc14/summary.md)).
 - *macOS note:* Apple clang 15 ASan runtime still aborts at init on Darwin 27 even on an empty `int main(){}`; Linux ASan gate is now satisfied on `alice3`.
+
+---
+
+## Re-Strike #2 Addendum (2026-12-23 — Post-Opus Re-Audit #1 `59545a3`: R1 + R2)
+
+- **R1 (`core/src/hyq_run.c`):** Added post-run billed budget check (`acc.circuits > max_circuits`, `acc.shots > max_shots`, `acc.seconds > max_seconds` → `HYQ_E_BUDGET` before `alg->feed`), preserving exact budget-edge runs (`1200 == 1200`).
+- **R2 (`include/hyq/core.h`, `core/tests/test_ctypes_parity.py`, `_shared/blueprint.md`):** Bumped `HYQ_ABI` from `2` to `3` after `hyq_backend::quote` and `hyq_compile_fn::twirl_instance` layout changes.
+- **Regression (`core/tests/test_core.c`):** Verified `HYQ_ABI == 3` and that a stale `abi = 2` backend is rejected by `hyq_run` with `HYQ_E_ARG`.
+
+### Measured Re-Strike #2 Verification
+- **macOS (Apple clang 15):** `make test` exit `0` (`test_core`, `test_core_ubsan`, `ctypes parity: BITWISE EQUAL`, `check_boundaries.py: pass`); `sh core/tests/run_polemos.sh` exit `0` — **`polemos probes: 33 hold, 0 broken`** (`run_lying_quote` → `status -5`).
+- **`alice3` (`module load ALICE/default GCC/14.3.0`, ASan + UBSan):**
+  - `make CC=gcc CXX=g++ test-asan`: exit `0` ([run summary](../../../../../runs/20261223T154420Z-alice-restrike2-test-asan-gcc14/summary.md)).
+  - `CC=gcc POLEMOS_SAN=address,undefined sh core/tests/run_polemos.sh`: exit `0` — **`polemos probes: 33 hold, 0 broken`** ([run summary](../../../../../runs/20261223T154426Z-alice-restrike2-polemos-asan-gcc14/summary.md)).

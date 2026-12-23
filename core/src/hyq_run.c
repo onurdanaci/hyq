@@ -162,6 +162,13 @@ int hyq_run(hyq_alg *alg, hyq_backend *backend, const hyq_budget *budget, hyq_co
         if (total != NULL) {
             *total = acc;
         }
+        if (budget != NULL) {
+            if ((budget->max_circuits > 0 && acc.circuits > budget->max_circuits) ||
+                (budget->max_shots > 0 && acc.shots > budget->max_shots) ||
+                (budget->max_seconds > 0.0 && acc.seconds > budget->max_seconds)) {
+                return HYQ_E_BUDGET;
+            }
+        }
 
         s = alg->feed(alg->self, rep);
         if (s < 0) {

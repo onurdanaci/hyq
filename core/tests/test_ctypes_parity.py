@@ -5,7 +5,7 @@ import struct
 import sys
 from pathlib import Path
 
-HYQ_ABI = 2
+HYQ_ABI = 3
 HYQ_DONE = 0
 HYQ_NEED_DATA = 1
 HYQ_RY = 8

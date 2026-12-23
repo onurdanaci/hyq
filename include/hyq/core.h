@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define HYQ_ABI 2
+#define HYQ_ABI 3
 
 /* >= 0: normal control flow. < 0: failure; call obj->error(obj->self) for text. */
 enum {

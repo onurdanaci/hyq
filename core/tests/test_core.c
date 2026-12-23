@@ -652,6 +652,19 @@ static int test_restrike_regressions(void) {
         ro->destroy(ro->self);
         ref->destroy(ref->self);
     }
+
+    /* 5. R2: HYQ_ABI == 3 and stale abi == 2 backend rejected by hyq_run */
+    {
+        hyq_backend *ref = hyq_ref_statevector_new(1);
+        toy_alg_t alg;
+        hyq_cost cost;
+        ASSERT_TRUE(HYQ_ABI == 3, "HYQ_ABI must be 3 after quote/twirl_instance layout changes");
+        ref->abi = 2;
+        toy_init(&alg, 1, 0);
+        ASSERT_TRUE(hyq_run(&alg.base, ref, NULL, &cost) == HYQ_E_ARG,
+                    "hyq_run must reject stale HYQ_ABI=2 backend with HYQ_E_ARG");
+        ref->destroy(ref->self);
+    }
     return 0;
 }
 
