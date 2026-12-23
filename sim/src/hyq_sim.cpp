@@ -691,13 +691,14 @@ void dm_superop(std::vector<cd> &v, int n, const CM &S, int k, const int *qs) {
 CM embed_kraus_2q(const CM &K1, int wire) { return wire == 0 ? cm_kron(K1, cm_id(2)) : cm_kron(cm_id(2), K1); }
 std::vector<CM> embed_set(const std::vector<CM> &K, int wire) { std::vector<CM> r; for (const CM &k : K) r.push_back(embed_kraus_2q(k, wire)); return r; }
 
-// relaxation-only parameters for duration tau; dac = exp(-tau/T1) - exp(-2 tau/t2) formed as
-// exp(-2 tau/t2) * expm1(tau (2/t2 - 1/T1)) (>= 0 whenever t2 <= 2 T1; clipped at 0 otherwise)
+// relaxation-only parameters for duration tau; dac = exp(-tau/T1) - exp(-2 tau/t2) >= 0 (0 if t2 > 2 T1)
 void relax_params(const QCal &q, double tau, double t2, double &u, double &d, double &dac, double &omc) {
     const double oma = -std::expm1(-tau / q.T1);
     omc = -std::expm1(-tau / t2);
     u = q.pe * oma; d = (1 - q.pe) * oma;
-    dac = std::max(0.0, std::exp(-2.0 * tau / t2) * std::expm1(tau * (2.0 / t2 - 1.0 / q.T1)));
+    // exp(-tau/T1) * (1 - exp(-tau (2/t2 - 1/T1))): the exponent is <= 0, so nothing overflows (r003 re-audit W2-1)
+    const double rd = 2.0 / t2 - 1.0 / q.T1;
+    dac = rd > 0.0 ? -std::exp(-tau / q.T1) * std::expm1(-tau * rd) : 0.0;
 }
 
 void dm_run(Impl *s, const std::vector<BOp> &ops, int n, bool noisy, bool twirl_exact, std::vector<cd> &v) {
@@ -982,7 +983,7 @@ int get_plan(Impl *s, const hyq_item &it, uint64_t inst, const Plan **out) {
             used[p.q1[i]] = 1; ++p.n2q;
         }
         const int na = nang(g);
-        if (na > 0 && (p.ab[i] < 0 || p.ab[i] + na > nat->nangles)) return fail(s, HYQ_E_BACKEND, "compiled native ang_base out of range");
+        if (na > 0 && (p.ab[i] < 0 || p.ab[i] > nat->nangles - na)) return fail(s, HYQ_E_BACKEND, "compiled native ang_base out of range");  // no int32 overflow (W2-2)
         if (!std::isfinite(p.idle[2 * i]) || !std::isfinite(p.idle[2 * i + 1]) || p.idle[2 * i] < 0 || p.idle[2 * i + 1] < 0)
             return fail(s, HYQ_E_BACKEND, "compiled native idle_before invalid");
     }
@@ -1332,25 +1333,28 @@ void calibrate(Impl *s, const hyq_hardware *hw) {
         const QCal &A = s->qc[p.q0], &B = s->qc[p.q1];
         auto sj = [&](double kap, const QCal &q) { return std::exp(-kap * p.t2 / q.T1) + 2 * std::exp(-kap * p.t2 / q.T2); };
         const bool local = o.two_q_noise_model == HYQ_2Q_LOCAL_DEPOL;
-        auto lam_of = [&](double kap) {
+        // Relaxation-only Pauli-block trace D(kap) = (1 + s0)(1 + s1) - 1; target T = 15 - 20 eps2 > 0. With
+        // lam in (0, 1] the correlated model needs lam D = T and the local model (1 + lam s0)(1 + lam s1) - 1 = T,
+        // both reachable iff D(kap) >= T; otherwise the CP policy decides (r003 re-audit W2-3: no 0/0 or x/0)
+        const double T = 15.0 - 20.0 * eps;
+        auto D_of = [&](double kap) { const double s0 = sj(kap, A), s1 = sj(kap, B); return (1 + s0) * (1 + s1) - 1; };
+        auto lam_at = [&](double kap) {  // only called with D_of(kap) >= T > 0
             const double s0 = sj(kap, A), s1 = sj(kap, B);
-            if (!local) return 5 * (3 - 4 * eps) / ((1 + s0) * (1 + s1) - 1);
-            const double qa = s0 * s1, qb = s0 + s1, qc_ = 1 - (16 - 20 * eps);
-            return (-qb + std::sqrt(std::max(0.0, qb * qb - 4 * qa * qc_))) / (2 * qa);
+            if (!local) return T / ((1 + s0) * (1 + s1) - 1);
+            return 2.0 * T / ((s0 + s1) + std::sqrt((s0 + s1) * (s0 + s1) + 4.0 * s0 * s1 * T));  // Citardauq root
         };
-        double lam = lam_of(1.0);
-        if (lam > 1 + 1e-12) {
-            if (o.cp_policy == HYQ_CP_STRICT) {
-                std::snprintf(b, sizeof(b), "pair(%d,%d) eps2=%.3e below relaxation floor (CP_STRICT)", (int)p.q0, (int)p.q1, eps); add(b); continue;
-            } else if (o.cp_policy == HYQ_CP_CLIP_AER) lam = 1.0;
-            else {
-                double lo = 0, hi = 1;
-                if (lam_of(0.0) > 1 + 1e-12) { std::snprintf(b, sizeof(b), "pair(%d,%d) eps2 unreachable by time rescaling", (int)p.q0, (int)p.q1); add(b); continue; }
-                for (int it = 0; it < 200; ++it) { const double mid = 0.5 * (lo + hi); if (lam_of(mid) > 1) hi = mid; else lo = mid; }
-                p.kap2 = 0.5 * (lo + hi); lam = 1.0;
-            }
+        double lam;
+        if (D_of(1.0) >= T) lam = std::min(1.0, lam_at(1.0));
+        else if (o.cp_policy == HYQ_CP_STRICT) {
+            std::snprintf(b, sizeof(b), "pair(%d,%d) eps2=%.3e below relaxation floor (CP_STRICT)", (int)p.q0, (int)p.q1, eps); add(b); continue;
+        } else if (o.cp_policy == HYQ_CP_CLIP_AER) lam = 1.0;
+        else {
+            // D(kap) is a decreasing sum of decaying exponentials with D(0) = 15 >= T: bisect the largest reachable kap
+            if (!(D_of(0.0) >= T)) { std::snprintf(b, sizeof(b), "pair(%d,%d) eps2 unreachable by time rescaling", (int)p.q0, (int)p.q1); add(b); continue; }
+            double lo = 0, hi = 1;
+            for (int it = 0; it < 200 && hi > lo; ++it) { const double mid = 0.5 * (lo + hi); if (D_of(mid) >= T) lo = mid; else hi = mid; }
+            p.kap2 = lo; lam = std::min(1.0, lam_at(lo));
         }
-        if (lam < (local ? -1.0 / 3 : -1.0 / 15) - 1e-12) { std::snprintf(b, sizeof(b), "pair(%d,%d) eps2=%g exceeds the CP depolarizing bound", (int)p.q0, (int)p.q1, eps); add(b); continue; }
         if (local) p.lamL = lam; else p.lam2 = lam;
         // Pauli-basis noise PTM in listed orientation (digit 0 = q0)
         double u0, d0, c0, u1, d1, c1;

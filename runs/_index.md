@@ -61,3 +61,7 @@
 - [20261223T191431Z-laptop-02-restrike-final2-asan-clang-qiskit](20261223T191431Z-laptop-02-restrike-final2-asan-clang-qiskit/CONTEXT.md) - laptop-02 (r002-compile-qiskit-spike): restrike-final2-asan-clang-qiskit [46.963s] (pass)
 - [20261223T195030Z-laptop-01-restrike2-asan-gcc](20261223T195030Z-laptop-01-restrike2-asan-gcc/CONTEXT.md) - laptop-01 (r004-opt-spsa-gn): restrike2-asan-gcc [2.352s] (pass)
 - [20261223T195033Z-laptop-02-restrike2-asan-clang](20261223T195033Z-laptop-02-restrike2-asan-clang/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): restrike2-asan-clang [3.326s] (pass)
+- [20261223T195355Z-laptop-01-restrike2-asan-gcc](20261223T195355Z-laptop-01-restrike2-asan-gcc/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): restrike2-asan-gcc [24.684s] (fail)
+- [20261223T195420Z-laptop-02-restrike2-asan-clang](20261223T195420Z-laptop-02-restrike2-asan-clang/CONTEXT.md) - laptop-02 (r003-sim-pauli-engine): restrike2-asan-clang [11.544s] (fail)
+- [20261223T195454Z-laptop-01-restrike2-polemos-gcc](20261223T195454Z-laptop-01-restrike2-polemos-gcc/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): restrike2-polemos-gcc [16.766s] (pass)
+- [20261223T195511Z-laptop-02-restrike2-polemosfix-clang](20261223T195511Z-laptop-02-restrike2-polemosfix-clang/CONTEXT.md) - laptop-02 (r003-sim-pauli-engine): restrike2-polemosfix-clang [3.58s] (pass)

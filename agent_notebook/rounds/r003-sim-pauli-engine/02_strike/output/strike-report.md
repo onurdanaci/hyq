@@ -136,3 +136,33 @@ All fixes are in `sim/src/hyq_sim.cpp`; no header was touched. Carbon's driver `
 - **Air (clang 15):** `make -C sim test` passes; `run_polemos_sim.sh` with UBSan and Guard Malloc gives 10/0; `check_boundaries.py` passes.
 - **χ² baselines:** the χ² p-value differs by build (0.808 on Apple/Homebrew clang -O2/-O3, 0.544 with gcc+OpenMP). The **pre-fix** source built the same way on the Air also gives 0.808, so the re-strike did not change the sampling. The original report's 0.65 came from another build.
 - **Open:** alice3 unreachable.
+
+---
+
+## Re-strike 2 (after Carbon re-audit #1 @ `05b8599`: 10 hold / 3 broken; Wave-2 P11, P12, P13)
+
+| Blocker | Fix (`sim/src/hyq_sim.cpp`) |
+|---|---|
+| W2-1 / P11: `relax_params` `expm1(+τ(2/t2 − 1/T1))` overflows on dephasing idles (NaN at 370 µs, 1.8e-2 trace loss at 400 µs) | Factor out exp(−τ/T1) instead: `dac = rd > 0 ? −exp(−τ/T1)·expm1(−τ·rd) : 0` with rd = 2/t2 − 1/T1. The exponent is now ≤ 0, so nothing overflows (Carbon's suggested form). |
+| W2-2 / P12: `p.ab[i] + na > nangles` int32 overflow (UBSan abort; OOB read at -O3) | `p.ab[i] > nat->nangles - na` (subtraction cannot overflow, because na ≤ 3 and nangles ≥ 0 are already validated). |
+| W2-3 / P13: 2Q `calibrate()` `lam_of` x/0 and 0/0 when s0 or s1 underflows to 0 | Reachability is decided **before** any division, from D(κ) = (1+s0)(1+s1) − 1 ≥ T = 15 − 20·eps2. The correlated model uses λ = T/D. The local model uses the Citardauq root λ = 2T / ((s0+s1) + √((s0+s1)² + 4·s0·s1·T)), which is finite when s0·s1 = 0. RESCALE bisects κ on D(κ) ≥ T (D is monotone, D(0) = 15). STRICT/CLIP branch on the same test, so STRICT can no longer accept a NaN λ. |
+
+**Regressions in `sim/tests/test_sim.c`** (`test_wave2_regressions`; 18 new checks, analytic where possible):
+- **W2-1:** X → idle τ → Z with T2* = 1 µs ≪ T1 = 100 µs gives ⟨Z⟩ = 1 − 2e^(−τ/T1) to 1e-13 for τ ∈ {370, 400, 2000, 1e5} µs, PTM and DM.
+- **W2-2:** ang_base ∈ {INT32_MAX, INT32_MAX−1, 1} → HYQ_E_BACKEND; 0 → OK.
+- **W2-3:**
+  - (a) s0 = s1 = 0 correlated+CLIP gives ⟨Z0⟩ = 1.
+  - (b) local+STRICT gives −7; local+RESCALE is finite.
+  - (c) s1 = 0, s0 = 3e^(−1/2) local THERMAL_FIRST gives ⟨Z0⟩ = λ = e^(1/2)/3 to 1e-13, PTM and DM.
+- **Against the previous source:** W2-1 gives NaN at 370 µs, plus wrong 0.9813 vs 0.9634 at 400 µs; W2-2 raises a UBSan signed-overflow; the run stops before W2-3.
+
+**Probe defect, P13(c).** The case (c) hardware keeps `e1 = {1e-3, 1e-3}`, `t1 = 0.01` while setting Q1's T1 = T2 = 0.5 µs. Q1's 1Q relaxation floor is then (3 − 3e^(−0.02/0.5))/6 = **9.901e-3 > eps1 = 1e-3**. CP_STRICT (the probe keeps `opts.cp_policy = HYQ_CP_STRICT` from (b)) therefore rejects it with `HYQ_E_CALIBRATION: Q1 eps1=1.000e-03 below relaxation floor 9.901e-03 (CP_STRICT)`. That is exactly the 1Q-floor contract that Carbon's own r003 P-probe (`test_polemos_sim.c:137-143`, "CP_STRICT accepted eps1 … (p>1)") demands. The 2Q path the probe targets is correct: a scratch copy whose only change is `e1[1] = 0.02` (above Q1's floor) **holds**. With the previous source, that same copy hits UBSan float-divide-by-zero at the old `lam_of` and returns PTM = DM = NaN. Carbon's probe files are not edited.
+
+| Run | Host | Result |
+|---|---|---|
+| [20261223T195420Z-laptop-02-restrike2-asan-clang](../../../../../runs/20261223T195420Z-laptop-02-restrike2-asan-clang/CONTEXT.md) | laptop-02 clang 23 | `make test` + `test-asan` 8977/0 PASS; Carbon driver ASan+UBSan **12/1** (P13(c) probe defect only) |
+| [20261223T195355Z-laptop-01-restrike2-asan-gcc](../../../../../runs/20261223T195355Z-laptop-01-restrike2-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4 | `make test` + `test-asan` 8977/0 PASS; driver not run (`clang: not found`; needs `CC=gcc`) |
+| [20261223T195454Z-laptop-01-restrike2-polemos-gcc](../../../../../runs/20261223T195454Z-laptop-01-restrike2-polemos-gcc/CONTEXT.md) | laptop-01 gcc 11.4 | Carbon driver ASan+UBSan **12/1** (P13(c) only); corrected-probe copy **13/0** |
+| [20261223T195511Z-laptop-02-restrike2-polemosfix-clang](../../../../../runs/20261223T195511Z-laptop-02-restrike2-polemosfix-clang/CONTEXT.md) | laptop-02 clang 23 | corrected-probe copy ASan+UBSan **13/0** |
+
+Air (UBSan + Guard Malloc): Carbon driver 12/1 (P13(c) only); corrected copy 13/0; `make -C sim test` 8977/0; parity worst 1.088e-14; χ² p = 0.808.

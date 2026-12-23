@@ -488,8 +488,104 @@ static void test_quote_and_shots(void) {
     mock_free(&m);
 }
 
+/* ------------------------------------------------------------------ r003 re-audit Wave-2 regressions (W2-1..W2-3) */
+typedef struct { hyq_native nat; } fixnat_t;
+static int fix_cb(void *self, const hyq_circuit *body, const hyq_circuit *tail, int32_t fold, uint64_t inst, const hyq_native **out) {
+    (void)body; (void)tail; (void)fold; (void)inst;
+    *out = &((fixnat_t *)self)->nat;
+    return HYQ_OK;
+}
+static int fix_avg(hyq_hardware *hw, hyq_sim_options *o, fixnat_t *fx, int nq, double *z0) {
+    hyq_backend *b = hyq_sim_noisy_new(hw, o, fix_cb, fx, 1);
+    hyq_circuit c; hyq_pauli zp = {0, 1, 1.0}; hyq_observable ob = {1, &zp}; hyq_item it; hyq_request rq; const hyq_reply *rp = NULL; int rc;
+    if (!b) return -99;
+    memset(&c, 0, sizeof(c)); c.id = 1; c.nqubits = nq;
+    memset(&it, 0, sizeof(it)); it.circuit = &c; it.kind = HYQ_AVERAGES; it.fold = 1; it.nobs = 1; it.obs = &ob;
+    memset(&rq, 0, sizeof(rq)); rq.id = 1; rq.nitems = 1; rq.items = &it;
+    rc = b->run(b->self, &rq, &rp);
+    if (rc == HYQ_OK) *z0 = rp->results[0].mean[0];
+    b->destroy(b->self);
+    return rc;
+}
+static void test_wave2_regressions(void) {
+    hyq_hardware hw; hyq_sim_options o; fixnat_t fx; int k, m;
+    /* W2-1: X, then a long idle with T2* << T1, then Z: <Z> = 1 - 2 exp(-tau/T1) (dephasing-only Kraus must not overflow) */
+    {
+        double T1 = 100.0, T2 = 20.0, T2s = 1.0, e1 = 0.0, t1 = 0.0, ru = 0.0, rd = 0.0, taus[4] = {370.0, 400.0, 2000.0, 1e5};
+        int32_t g[2] = {HYQ_X, HYQ_Z}, q0[2] = {0, 0}, q1[2] = {0, 0}, ab[2] = {-1, -1}, lay[1] = {0};
+        uint32_t fl[2] = {0, 0};
+        memset(&hw, 0, sizeof(hw)); hw.nqubits = 1; hw.native_mask = 0x1ffffu; hw.virtual_rz = 1;
+        hw.T1 = &T1; hw.T2 = &T2; hw.T2star = &T2s; hw.eps1 = &e1; hw.t1 = &t1; hw.ro_u = &ru; hw.ro_d = &rd;
+        for (k = 0; k < 4; ++k) {
+            double idle[4] = {0.0, 0.0, 0.0, 0.0}, want = 1.0 - 2.0 * exp(-taus[k] / T1);
+            idle[2] = taus[k];
+            memset(&fx, 0, sizeof(fx));
+            fx.nat.nphysical = 1; fx.nat.nlogical = 1; fx.nat.nops = 2; fx.nat.gate = g; fx.nat.q0 = q0; fx.nat.q1 = q1;
+            fx.nat.ang_base = ab; fx.nat.op_flags = fl; fx.nat.idle_before = idle; fx.nat.layout = lay;
+            for (m = 0; m < 2; ++m) {
+                double z = NAN; int rc;
+                hyq_sim_options_init(&o); o.method = m ? HYQ_SIM_DENSITY_MAT : HYQ_SIM_PTM_PAULI;
+                rc = fix_avg(&hw, &o, &fx, 1, &z);
+                CHECK(rc == HYQ_OK && isfinite(z) && fabs(z - want) <= 1e-13, "W2-1 %s tau=%g rc=%d <Z>=%.17g want %.17g",
+                      m ? "DM" : "PTM", taus[k], rc, z, want);
+            }
+        }
+    }
+    /* W2-2: ang_base whose int32 sum with nang overflows, and one just past the end, are rejected */
+    {
+        double T1 = 100.0, T2 = 100.0, e1 = 1e-3, t1 = 0.03, ru = 0.0, rd = 0.0, off[1] = {0.5}, z;
+        int32_t g[1] = {HYQ_RX}, q0[1] = {0}, q1[1] = {0}, ab[1], lay[1] = {0}, ptr[2] = {0, 0}, bad[3] = {INT32_MAX, INT32_MAX - 1, 1};
+        uint32_t fl[1] = {0};
+        memset(&hw, 0, sizeof(hw)); hw.nqubits = 1; hw.native_mask = 0x1ffffu; hw.virtual_rz = 1;
+        hw.T1 = &T1; hw.T2 = &T2; hw.eps1 = &e1; hw.t1 = &t1; hw.ro_u = &ru; hw.ro_d = &rd;
+        for (k = 0; k < 4; ++k) {
+            ab[0] = k < 3 ? bad[k] : 0;
+            memset(&fx, 0, sizeof(fx));
+            fx.nat.nphysical = 1; fx.nat.nlogical = 1; fx.nat.nangles = 1; fx.nat.nops = 1; fx.nat.gate = g; fx.nat.q0 = q0; fx.nat.q1 = q1;
+            fx.nat.ang_base = ab; fx.nat.op_flags = fl; fx.nat.ptr = ptr; fx.nat.off = off; fx.nat.layout = lay;
+            hyq_sim_options_init(&o);
+            CHECK(fix_avg(&hw, &o, &fx, 1, &z) == (k < 3 ? HYQ_E_BACKEND : HYQ_OK), "W2-2 ang_base=%d", (int)ab[0]);
+        }
+    }
+    /* W2-3: 2Q calibration when a relaxation factor s_j underflows to 0 (no x/0 or 0/0) */
+    {
+        double T1[2] = {1.0, 1.0}, T2[2] = {1.0, 1.0}, e1[2] = {2e-2, 2e-2}, t1[2] = {0.01, 0.01};
+        double ru[2] = {0.0, 0.0}, rd[2] = {0.0, 0.0}, e2[1] = {0.01}, t2[1] = {1000.0}, z = NAN;
+        int32_t pairs[2] = {0, 1}, g[1] = {HYQ_CX}, q0[1] = {0}, q1[1] = {1}, ab[1] = {-1}, lay[2] = {0, 1};
+        uint32_t fl[1] = {0};
+        int rc;
+        memset(&hw, 0, sizeof(hw)); hw.nqubits = 2; hw.npairs = 1; hw.native_mask = 1u << HYQ_CX;
+        hw.T1 = T1; hw.T2 = T2; hw.eps1 = e1; hw.t1 = t1; hw.ro_u = ru; hw.ro_d = rd; hw.pairs = pairs; hw.eps2 = e2; hw.t2 = t2;
+        memset(&fx, 0, sizeof(fx));
+        fx.nat.nphysical = 2; fx.nat.nlogical = 2; fx.nat.nops = 1; fx.nat.gate = g; fx.nat.q0 = q0; fx.nat.q1 = q1;
+        fx.nat.ang_base = ab; fx.nat.op_flags = fl; fx.nat.layout = lay;
+        /* s0 = s1 = 0: correlated + CLIP -> lam = 1, |00> fully relaxed: <Z0> = 1 */
+        for (m = 0; m < 2; ++m) {
+            hyq_sim_options_init(&o); o.method = m ? HYQ_SIM_DENSITY_MAT : HYQ_SIM_PTM_PAULI;
+            o.two_q_noise_model = HYQ_2Q_CORRELATED_DEPOL; o.cp_policy = HYQ_CP_CLIP_AER;
+            rc = fix_avg(&hw, &o, &fx, 2, &z);
+            CHECK(rc == HYQ_OK && fabs(z - 1.0) <= 1e-13, "W2-3a %s rc=%d <Z0>=%.17g", m ? "DM" : "PTM", rc, z);
+        }
+        /* s0 = s1 = 0: local + STRICT -> below floor, -7 (not NaN with HYQ_OK); RESCALE finds a reachable kappa */
+        hyq_sim_options_init(&o); o.two_q_noise_model = HYQ_2Q_LOCAL_DEPOL;
+        CHECK(fix_avg(&hw, &o, &fx, 2, &z) == HYQ_E_CALIBRATION, "W2-3b STRICT s0=s1=0 must be -7");
+        o.cp_policy = HYQ_CP_RESCALE_TIME; rc = fix_avg(&hw, &o, &fx, 2, &z);
+        CHECK(rc == HYQ_OK && isfinite(z), "W2-3b RESCALE rc=%d <Z0>=%g", rc, z);
+        /* s1 = 0, s0 = 3 exp(-1/2): reachable, lam = (15 - 20 eps2) / s0 = e^{1/2} / 3; THERMAL_FIRST -> <Z0> = lam */
+        T1[0] = T2[0] = 1000.0; T1[1] = T2[1] = 0.5; t2[0] = 500.0; e2[0] = 0.70;
+        for (m = 0; m < 2; ++m) {
+            const double want = exp(0.5) / 3.0;
+            hyq_sim_options_init(&o); o.method = m ? HYQ_SIM_DENSITY_MAT : HYQ_SIM_PTM_PAULI;
+            o.two_q_noise_model = HYQ_2Q_LOCAL_DEPOL; o.noise_order = HYQ_NOISE_THERMAL_FIRST;
+            rc = fix_avg(&hw, &o, &fx, 2, &z);
+            CHECK(rc == HYQ_OK && fabs(z - want) <= 1e-13, "W2-3c %s rc=%d <Z0>=%.17g want %.17g", m ? "DM" : "PTM", rc, z, want);
+        }
+    }
+}
+
 int main(void) {
     test_calibration_and_contracts();
+    test_wave2_regressions();
     test_noiseless_vs_ref();
     test_fused_counts();
     test_quote_and_shots();

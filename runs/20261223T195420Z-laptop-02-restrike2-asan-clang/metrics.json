@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T195420Z-laptop-02-restrike2-asan-clang",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r003-sim-pauli-engine",
+  "commit": "b96dd8d",
+  "exit_code": 1,
+  "elapsed_seconds": 11.544,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && export PATH=/opt/homebrew/opt/llvm/bin:$PATH && make -C core >/dev/null && make -C sim clean >/dev/null; CC=clang CXX=clang++ make -C sim test && CC=clang CXX=clang++ make -C sim test-asan && CXX=clang++ POLEMOS_SAN=address,undefined sh sim/tests/run_polemos_sim.sh"
+}

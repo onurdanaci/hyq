@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T195355Z-laptop-01-restrike2-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r003-sim-pauli-engine",
+  "commit": "b96dd8d",
+  "exit_code": 2,
+  "elapsed_seconds": 24.684,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && make -C core >/dev/null && make -C sim clean >/dev/null; CC=gcc CXX=g++ make -C sim test && CC=gcc CXX=g++ make -C sim test-asan && CXX=g++ POLEMOS_SAN=address,undefined sh sim/tests/run_polemos_sim.sh"
+}
