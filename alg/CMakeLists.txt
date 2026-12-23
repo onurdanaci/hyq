@@ -7,6 +7,8 @@ add_library(hyq_alg
 target_include_directories(hyq_alg PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(hyq_alg PUBLIC hyq_opt hyq_core m)
 
+enable_testing()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vqls.c")
     add_executable(test_vqls tests/test_vqls.c)
     target_link_libraries(test_vqls PRIVATE hyq_alg hyq_opt hyq_core m)

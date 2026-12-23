@@ -1,7 +1,7 @@
 ---
 title: "r005: Phase 2A VQLS Linear System Solver"
 description: "Build hyq_vqls single-bond RY-CZ, 2^n tail tomography, purification, and residual refinement"
-status: briefed
+status: in-polemos
 phase: "2"
 target_dir: "alg"
 strike_agent: "claude-opus-hitman"
