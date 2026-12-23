@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T222125Z-laptop-02-restrike1-clang",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r007-alg-rtqkls",
+  "commit": "cb1841b",
+  "exit_code": 1,
+  "elapsed_seconds": 93.519,
+  "command": "export PATH=/opt/homebrew/opt/llvm/bin:$PATH && cd ~/hyq_work/qiskit_scaluq_c && export CC=clang && make -C alg test-rtqkls CC=clang 2>&1 | grep -E 'error|warning|FAIL|checks|GATE|scale|cutoff 0' ; make -C alg test-rtqkls-asan CC=clang 2>&1 | grep -E 'error|ERROR|runtime|FAIL|checks|GATE' ; mkdir -p build && $CC -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude alg/tests/test_polemos_rtqkls.c alg/src/*.c opt/src/hyq_opt.c core/src/hyq_run.c core/src/ref_sim.c core/src/wrappers.c -lm -o build/pol_rtqkls_asan && build/pol_rtqkls_asan 2>&1 | grep -E \"BROKEN|polemos rtqkls|ERROR|runtime error\""
+}

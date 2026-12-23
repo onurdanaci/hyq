@@ -341,6 +341,76 @@ static void gate(hyq_backend *be, const char *name, const prob_t *P, int K, doub
     if (check_rep) CHECK(fabs(r.rep_err - r.true_res) <= 1e-9, "%s: report.error equals the true residual in exact full mode (%.3e vs %.3e)", name, r.rep_err, r.true_res);
 }
 
+/* re-strike 1 regressions for the r007 03_polemos findings (Carbon, cb1841b) */
+static void test_restrike1(hyq_backend *be, const prob_t *spd) {
+    hyq_rtqkls_options o; hyq_alg *a; const hyq_request *rq; size_t i; int w;
+    { /* #1 Trap #30: A -> s A with dt -> dt / s leaves every circuit unchanged; x -> x / s, same true residual */
+        static const double sc[3] = {1.0, 1e-200, 1e200}; double base = 0.0;
+        for (w = 0; w < 3; ++w) {
+            prob_t P = *spd; res_t r;
+            for (i = 0; i < P.nt; ++i) P.t[i].coeff *= sc[w];
+            hyq_rtqkls_options_init(&o); o.krylov_dim = 6; o.dt = 0.7 / sc[w]; o.trotter_steps = 16; o.svd_reg_cutoff = 1e-4;
+            r = run_case(be, &P, &o, 0);
+            if (w == 0) base = r.true_res;
+            printf("rtqkls scale %-6.0e: true resid %.12e (reported %.12e)\n", sc[w], r.true_res, r.rep_err);
+            CHECK(r.rc == HYQ_OK && fabs(r.true_res - base) <= 1e-9 * base, "scale %.0e: rc %d, true residual %.12e vs %.12e", sc[w], r.rc, r.true_res, base);
+        }
+    }
+    { /* #2 fmax(0, NaN): finite means whose residual radicand is Inf - 2 Inf + 1 = NaN must fail, not report 0 */
+        hyq_pauli z1; hyq_observable A; hyq_circuit b; hyq_reply rp; hyq_result res; double mean[6] = {1.0, 0.0, 1e160, 0.0, 0.0, 0.0}; hyq_report rep;
+        z1.x = 0; z1.z = 1; z1.coeff = 1.0; A.nterms = 1; A.terms = &z1;
+        b.id = 31; b.nqubits = 1; b.nparams = 0; b.nops = 0; b.ops = NULL;
+        hyq_rtqkls_options_init(&o); o.krylov_dim = 1;
+        a = hyq_rtqkls_new(&A, &b, &o);
+        if (a && a->next(a->self, &rq) == HYQ_NEED_DATA) {
+            memset(&res, 0, sizeof(res)); res.mean = mean; rp.request_id = rq->id; rp.nitems = 1; rp.results = &res; memset(&rp.cost, 0, sizeof(rp.cost));
+            CHECK(a->feed(a->self, &rp) == HYQ_E_NUMERIC && a->report(a->self, &rep) == HYQ_E_NUMERIC, "NaN residual radicand -> HYQ_E_NUMERIC (not HYQ_OK with error 0)");
+        } else CHECK(0, "NaN-swallow case constructs");
+        if (a) a->destroy(a->self);
+    }
+    { /* #3 svd_reg_cutoff = 0: the 1e-12 floor is for S only. A = diag(1, 3e-7), |b> = |+>, K = 2 (kappa(S) = 6.45) */
+        hyq_pauli t[2]; hyq_observable A; hyq_circuit b; hyq_op h = mk(HYQ_H, 0, -1, 0.0); hyq_report rep; double lam[2] = {1.0, 3e-7}, res2 = 0.0;
+        t[0].x = 0; t[0].z = 0; t[0].coeff = 0.5 * (1.0 + 3e-7); t[1].x = 0; t[1].z = 1; t[1].coeff = 0.5 * (1.0 - 3e-7);
+        A.nterms = 2; A.terms = t; b.id = 32; b.nqubits = 1; b.nparams = 0; b.nops = 1; b.ops = &h;
+        hyq_rtqkls_options_init(&o); o.krylov_dim = 2; o.dt = 1.5; o.trotter_steps = 1; o.svd_reg_cutoff = 0.0;
+        a = hyq_rtqkls_new(&A, &b, &o);
+        if (a && hyq_run(a, be, NULL, NULL) == HYQ_OK && a->report(a->self, &rep) == HYQ_OK) {
+            size_t q; int k;
+            for (q = 0; q < 2; ++q) { /* (A x - b)_q,  x = sum_k c_k e^{-i k dt lam_q} / sqrt 2 */
+                double xr = 0.0, xi = 0.0;
+                for (k = 0; k < 2; ++k) {
+                    const double ph = -(double)k * 1.5 * lam[q], cr = rep.values[2 * k], ci = rep.values[2 * k + 1];
+                    xr += (cr * cos(ph) - ci * sin(ph)) / sqrt(2.0); xi += (cr * sin(ph) + ci * cos(ph)) / sqrt(2.0);
+                }
+                xr = lam[q] * xr - 1.0 / sqrt(2.0); xi = lam[q] * xi;
+                res2 += xr * xr + xi * xi;
+            }
+            printf("rtqkls cutoff 0, A = diag(1, 3e-7), K = 2: true resid %.3e (reported %.3e)\n", sqrt(res2), rep.error);
+            CHECK(sqrt(res2) <= 1e-2, "cutoff 0 keeps the small W^H M W mode (true residual %.3e)", sqrt(res2));
+        } else CHECK(0, "cutoff-0 case runs");
+        if (a) a->destroy(a->self);
+    }
+    { /* #4 every Trotter angle validated in both layouts: dt = 1.5e308 overflows 2 tau c */
+        hyq_pauli z1; hyq_observable A; hyq_circuit b; int tp;
+        z1.x = 0; z1.z = 1; z1.coeff = 1.0; A.nterms = 1; A.terms = &z1;
+        b.id = 33; b.nqubits = 1; b.nparams = 0; b.nops = 0; b.ops = NULL;
+        for (tp = 0; tp < 2; ++tp) {
+            hyq_rtqkls_options_init(&o); o.krylov_dim = 2; o.trotter_steps = 1; o.dt = 1.5e308; o.assume_toeplitz = tp;
+            a = hyq_rtqkls_new(&A, &b, &o);
+            CHECK(a == NULL, "dt = 1.5e308, toeplitz = %d: overflowing 2 tau c rejected", tp);
+            if (a) a->destroy(a->self);
+        }
+    }
+    { /* identity-only A with a huge step count constructs without spinning over empty slices */
+        hyq_pauli id; hyq_observable A;
+        id.x = 0; id.z = 0; id.coeff = 2.5; A.nterms = 1; A.terms = &id;
+        hyq_rtqkls_options_init(&o); o.krylov_dim = 6; o.trotter_steps = 1 << 30;
+        a = hyq_rtqkls_new(&A, &spd->b, &o);
+        CHECK(a != NULL, "identity-only A, trotter_steps = 2^30 constructs");
+        if (a) a->destroy(a->self);
+    }
+}
+
 int main(void) {
     hyq_backend *be = hyq_ref_statevector_new(11);
     prob_t spd, ind, spd3, ind2;
@@ -357,6 +427,7 @@ int main(void) {
     test_faults(&spd);
     test_identity_only(be);
     test_commuting_toeplitz(be);
+    test_restrike1(be, &spd);
     /* exact classical Krylov reference: with the cutoff at its 1e-12 floor the solver reaches the optimum over its basis */
     {
         static const prob_t *ps[2]; int w; ps[0] = &spd; ps[1] = &ind;

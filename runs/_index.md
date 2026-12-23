@@ -93,3 +93,7 @@
 - [20261223T220444Z-laptop-01-strike-hhl-gcc](20261223T220444Z-laptop-01-strike-hhl-gcc/CONTEXT.md) - laptop-01 (r008-alg-hhl): strike-hhl-gcc [9.53s] (pass)
 - [20261223T220444Z-laptop-02-strike-hhl-clang](20261223T220444Z-laptop-02-strike-hhl-clang/CONTEXT.md) - laptop-02 (r008-alg-hhl): strike-hhl-clang [5.734s] (pass)
 - [20261223T220504Z-laptop-02-strike-hhl-root-ctest](20261223T220504Z-laptop-02-strike-hhl-root-ctest/CONTEXT.md) - laptop-02 (r008-alg-hhl): strike-hhl-root-ctest [37.578s] (pass)
+- [20261223T222125Z-laptop-01-restrike1-gcc](20261223T222125Z-laptop-01-restrike1-gcc/CONTEXT.md) - laptop-01 (r007-alg-rtqkls): restrike1-gcc [177.403s] (fail)
+- [20261223T222125Z-laptop-02-restrike1-clang](20261223T222125Z-laptop-02-restrike1-clang/CONTEXT.md) - laptop-02 (r007-alg-rtqkls): restrike1-clang [93.519s] (fail)
+- [20261223T222440Z-laptop-01-restrike1-probe-gcc](20261223T222440Z-laptop-01-restrike1-probe-gcc/CONTEXT.md) - laptop-01 (r007-alg-rtqkls): restrike1-probe-gcc [6.402s] (pass)
+- [20261223T222440Z-laptop-02-restrike1-probe-clang](20261223T222440Z-laptop-02-restrike1-probe-clang/CONTEXT.md) - laptop-02 (r007-alg-rtqkls): restrike1-probe-clang [3.352s] (pass)

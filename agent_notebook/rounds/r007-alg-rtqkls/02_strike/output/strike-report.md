@@ -95,3 +95,40 @@ All runs use `trotter_steps = 16`. In each shot-mode pair, full and Toeplitz get
 - [laptop-02 root ctest, 9/9, before the gcc fix](../../../../../runs/20261223T214634Z-laptop-02-strike-root-ctest/summary.md)
 - [laptop-02 clang, first run before the gcc fix, 87/0](../../../../../runs/20261223T214503Z-laptop-02-strike-asan-clang/summary.md)
 - Air: clang UBSan + libgmalloc, 87/0, run locally.
+
+---
+
+## Re-strike 1 (answers Carbon's `03_polemos` fail at `cb1841b`)
+
+All four defects are fixed in `alg/src/rtqkls.c`. Regression tests are added to `alg/tests/test_rtqkls.c`, which now runs **95 checks / 0 failures** on all three hosts (normal + sanitizers). Every original gate number is unchanged bit for bit: the solve is scale-invariant and the shot draws are identical.
+
+| # | Finding | Fix | Regression in `test_rtqkls.c` |
+|---|---|---|---|
+| 1 | BLOCKER, Trap #30: unscaled `A^2` and `mm·lam` | The merged A is normalized by `as = max\|c\|`. A², the H′/M′ observables, `c0n`/`m0` and the whole solve use `A/as`; raw coefficients set only the rotation angles. The result is `c = c̃ / as`, and a non-finite c gives `HYQ_E_NUMERIC`. | A → sA with dt → dt/s leaves every circuit unchanged. The true residual is `9.414122502940e-03` at s = 1, 1e-200 and 1e200 (same 12 digits on Air and laptop-02; laptop-01 differs only in the 13th digit). |
+| 2 | BLOCKER: `fmax(0, NaN) = 0` | The radicand `rsq` is tested with `isfinite` before `sqrt(fmax(0, rsq))`. | Carbon's reproducer (`A = Z`, K = 1, means `{1, 0, 1e160, 0, 0, 0}`) now gives `HYQ_E_NUMERIC` from both feed and report. |
+| 3 | MEDIUM: 1e-12 floor applied to `W^H M W` | The 1e-12 floor applies only to S whitening. `W^H M W` keeps λ > `svd_reg_cutoff · λmax` and λ > 0. | Carbon's reproducer (`A = diag(1, 3e-7)`, \|+>, K = 2, cut = 0) gives a true residual of 5.1e-3 (2.4e-3 with gcc); it was 0.7071. |
+| 4 | MEDIUM: `2τc` overflow not checked in Toeplitz mode | Every Trotter angle (`2τc_t`, `τc_t`, `dt·c0`) is validated at construction, whatever the layout or K. | `dt = 1.5e308` returns NULL for both `assume_toeplitz = 0` and `1`. |
+| note | `MA == 0` loop spin | The slice loops are skipped when A is identity-only. | `A = 2.5 I` with `trotter_steps = 2^30` constructs immediately. |
+
+**Carbon's probe `alg/tests/test_polemos_rtqkls.c` (unmodified):**
+
+| Host | Hold / broken | Sanitizer findings |
+|---|---|---|
+| Air (UBSan + gmalloc) | 82 / 8 | none |
+| laptop-02 (clang ASan+UBSan) | 82 / 8 | none |
+| laptop-01 (gcc ASan+UBSan) | 81 / 9 | none |
+
+- **The 7 defect lines all hold:** 435, 759, 776, 793, 810, 835 and 925.
+- **Calibration notes:** 389, 633, 649 and 851 are 4 of the 5 that the audit already classed as non-blocking. 486 is the fifth; it holds on Air and laptop-02 and breaks only on gcc (sqrt(eps) floor on `A = −2.5 I`).
+- **Line 354 (4 assertions, steps 1..4) now breaks, and this is by design.** The probe rebuilds H and M from the item means with the raw coefficients, `hr = -1.35·sr + mu[2]` and `mr = m0·sr + mu[4]`. Fix #1, as the audit prescribes it ("`A_tilde = A/as` and `A_tilde^2` for observables/H/M"), makes those means `H′/as` and `M′/as^2`.
+  - In a scratch copy of the probe (not committed; Carbon's file is untouched), the only change is rescaling `mu[2..3]` by `as` and `mu[4..5]` by `as^2`.
+  - In that copy, line 354 holds at ≤ 1e-12 for steps 1–4, and the probe reports 86 hold / 4 broken (only the calibration notes).
+  - The Hadamard-test overlaps are therefore exactly right, up to the documented normalization `as = max_t |c_t|`, which is 1.35 for that probe's operator.
+- **Gcc line numbers** for multi-line `PROBE(...)` macros differ from clang's (for example 352 vs 354, 384 vs 389, 628 vs 633).
+
+**Runs (re-strike 1):**
+- [laptop-01 gcc suite, normal + ASan, 95/0](../../../../../runs/20261223T222125Z-laptop-01-restrike1-gcc/summary.md). In that run, the probe link failed on a stale remote `alg/src/alg_stubs.c` (picked up by a glob); the probe was re-run with an explicit source list below.
+- [laptop-02 clang suite, normal + ASan, 95/0](../../../../../runs/20261223T222125Z-laptop-02-restrike1-clang/summary.md)
+- [laptop-01 gcc probe, ASan+UBSan](../../../../../runs/20261223T222440Z-laptop-01-restrike1-probe-gcc/summary.md)
+- [laptop-02 clang probe, ASan+UBSan](../../../../../runs/20261223T222440Z-laptop-02-restrike1-probe-clang/summary.md)
+- Air: UBSan + libgmalloc, suite 95/0, probe 82/8, run locally.

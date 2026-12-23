@@ -33,7 +33,7 @@ typedef struct {
     hyq_rtqkls_options o;
     int32_t n;                      /* system qubits; ancilla = n */
     size_t K, npair, C, nU, nobs_item;
-    double c0, m0;                  /* identity parts of A and A^2 */
+    double c0, c0n, m0, as;         /* c0: raw identity part of A (angles); c0n, m0: identity parts of A/as, (A/as)^2; as = max|c| */
     rq_term *U;                     /* [nU] distinct non-identity system Paulis */
     int32_t *pj, *pk;               /* [npair] */
     hyq_op *ops; hyq_circuit *circ; /* [npair] bodies */
@@ -211,13 +211,13 @@ static int rq_solve(rtqkls_t *s) {
         Br[a * r + b] = pr; Br[b * r + a] = pr; Bi[a * r + b] = pi; Bi[b * r + a] = -pi;
     }
     for (a = 0; a < r; ++a) Bi[a * r + a] = 0.0;
-    /* (3) B = Q Lambda Q^H; y = sum_{lambda > cut lambda_max} q (q^H g) / (mm lambda); c = W y */
+    /* (3) B = Q Lambda Q^H; y = sum_{lambda > svd_reg_cutoff lambda_max} q (q^H g) / (mm lambda); c = W y */
     rq_heig(Br, Bi, r, lam, Qr, Qi);
     for (a = 0; a < r; ++a) lmax = fmax(lmax, lam[a]);
     if (!(lmax > 0.0)) { rc = HYQ_E_NUMERIC; goto out; }
     for (b = 0; b < r; ++b) {
         double pr = 0.0, pi = 0.0;
-        if (!(lam[b] > cut * lmax)) continue;
+        if (!(lam[b] > s->o.svd_reg_cutoff * lmax) || !(lam[b] > 0.0)) continue; /* 1e-12 floor is for S only */
         ++r2;
         for (a = 0; a < r; ++a) { pr += Qr[a * r + b] * gr[a] + Qi[a * r + b] * gi[a]; pi += Qr[a * r + b] * gi[a] - Qi[a * r + b] * gr[a]; }
         pr /= mm * lam[b]; pi /= mm * lam[b];
@@ -235,9 +235,16 @@ static int rq_solve(rtqkls_t *s) {
         acc1 += xr[i] * ur + xi[i] * ui;                       /* Re conj(c_i) (M c)_i */
         acc2 += xr[i] * s->Hr[i * K] + xi[i] * s->Hi[i * K];   /* Re conj(c_i) h0_i */
     }
-    for (i = 0; i < K; ++i) { s->vals[2 * i] = xr[i]; s->vals[2 * i + 1] = xi[i]; if (!isfinite(xr[i]) || !isfinite(xi[i])) rc = HYQ_E_NUMERIC; }
-    s->resid = sqrt(fmax(0.0, acc1 - 2.0 * acc2 + 1.0));
-    if (!isfinite(s->resid)) rc = HYQ_E_NUMERIC;
+    { /* fmax(0, NaN) == 0 in C99: test the radicand before clipping */
+        const double rsq = acc1 - 2.0 * acc2 + 1.0;
+        if (!isfinite(rsq)) rc = HYQ_E_NUMERIC;
+        else s->resid = sqrt(fmax(0.0, rsq));
+    }
+    /* the solve ran on A / as (M / as^2, h0 / as): x = x~ / as */
+    for (i = 0; i < K; ++i) {
+        s->vals[2 * i] = xr[i] / s->as; s->vals[2 * i + 1] = xi[i] / s->as;
+        if (!isfinite(s->vals[2 * i]) || !isfinite(s->vals[2 * i + 1])) rc = HYQ_E_NUMERIC;
+    }
 out:
     free(Ar); free(Ai); free(Vr); free(Vi); free(w); free(Wr); free(Wi); free(Br); free(Bi); free(Qr); free(Qi);
     free(lam); free(gr); free(gi); free(yr); free(yi); free(xr); free(xi);
@@ -303,7 +310,7 @@ static int rq_feed(void *self, const hyq_reply *rep) {
             v[0] += re[0]; v[1] += im[0]; v[2] += re[1]; v[3] += im[1]; v[4] += re[2]; v[5] += im[2];
         }
         if (s->pj[p] == s->pk[p]) { v[0] = 1.0; v[1] = v[3] = v[5] = 0.0; } /* S_jj = 1, Hermitian diagonal */
-        rq_put(s, p, v[0], v[1], s->c0 * v[0] + v[2], s->c0 * v[1] + v[3], s->m0 * v[0] + v[4], s->m0 * v[1] + v[5]);
+        rq_put(s, p, v[0], v[1], s->c0n * v[0] + v[2], s->c0n * v[1] + v[3], s->m0 * v[0] + v[4], s->m0 * v[1] + v[5]);
     }
     for (i = 0; i < K * K; ++i)
         if (!isfinite(s->Hr[i]) || !isfinite(s->Hi[i]) || !isfinite(s->Mr[i]) || !isfinite(s->Mi[i]))
@@ -368,7 +375,7 @@ static hyq_op rq_rot(uint64_t x, uint64_t z, double shift) {
 
 hyq_alg *hyq_rtqkls_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep, const hyq_rtqkls_options *opts) {
     rtqkls_t *s = NULL;
-    rq_pc *A = NULL, *A2 = NULL;
+    rq_pc *A = NULL, *An = NULL, *A2 = NULL;
     size_t i, j, p, nA = 0, nA2 = 0, MA, nb, K, steps, total = 0, nitems, nterm_obs = 0;
     int32_t n, anc;
     uint64_t qm, ab, *gx = NULL, *gz = NULL;
@@ -407,17 +414,27 @@ hyq_alg *hyq_rtqkls_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep
     nA = rq_merge(A, A_pauli->nterms);
     for (i = 0; i < nA; ++i) if (!isfinite(A[i].c)) goto fail;
     if (nA > 0 && (double)nA * (double)nA > 4e7) goto fail;
+    /* Trap #30: observables, A^2 and the solve use A / as (as = max |c|); raw A only sets rotation angles */
+    s->as = 0.0;
+    for (i = 0; i < nA; ++i) s->as = fmax(s->as, fabs(A[i].c));
+    if (!(s->as > 0.0)) s->as = 1.0;
+    An = (rq_pc *)malloc((nA ? nA : 1) * sizeof(rq_pc));
     A2 = (rq_pc *)malloc((nA ? nA * nA : 1) * sizeof(rq_pc));
-    if (!A2) goto fail;
+    if (!An || !A2) goto fail;
+    for (i = 0; i < nA; ++i) { An[i] = A[i]; An[i].c = A[i].c / s->as; }
     for (i = 0; i < nA; ++i) for (j = 0; j < nA; ++j) {
-        const int sg = rq_prod_sign(A[i].x, A[i].z, A[j].x, A[j].z);
+        const int sg = rq_prod_sign(An[i].x, An[i].z, An[j].x, An[j].z);
         if (!sg) continue;
-        A2[nA2].x = A[i].x ^ A[j].x; A2[nA2].z = A[i].z ^ A[j].z; A2[nA2].c = sg * A[i].c * A[j].c; ++nA2;
+        A2[nA2].x = An[i].x ^ An[j].x; A2[nA2].z = An[i].z ^ An[j].z; A2[nA2].c = sg * An[i].c * An[j].c; ++nA2;
     }
     nA2 = rq_merge(A2, nA2);
     for (i = 0; i < nA2; ++i) if (!isfinite(A2[i].c)) goto fail;
     s->c0 = 0.0; s->m0 = 0.0; MA = 0;
-    for (i = 0; i < nA; ++i) { if ((A[i].x | A[i].z) == 0) s->c0 = A[i].c; else ++MA; }
+    for (i = 0; i < nA; ++i) { if ((A[i].x | A[i].z) == 0) { s->c0 = A[i].c; s->c0n = An[i].c; } else ++MA; }
+    /* every rotation angle the circuits can contain must be finite, whatever the pair layout or K */
+    tau = opts->dt / (double)steps;
+    if (!isfinite(opts->dt * s->c0)) goto fail;
+    for (i = 0; i < nA; ++i) if (!isfinite(2.0 * tau * A[i].c) || !isfinite(tau * A[i].c)) goto fail;
     for (i = 0; i < nA2; ++i) if ((A2[i].x | A2[i].z) == 0) s->m0 = A2[i].c;
     /* union of non-identity system Paulis with their A / A^2 coefficients (both lists sorted by (x, z)) */
     s->U = (rq_term *)malloc((nA + nA2 + 1) * sizeof(rq_term));
@@ -429,9 +446,9 @@ hyq_alg *hyq_rtqkls_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep
             if (ia < nA && (A[ia].x | A[ia].z) == 0) { ++ia; continue; }
             if (im < nA2 && (A2[im].x | A2[im].z) == 0) { ++im; continue; }
             ord = ia >= nA ? 1 : im >= nA2 ? -1 : rq_cmp_pc(&A[ia], &A2[im]);
-            if (ord < 0) { t.x = A[ia].x; t.z = A[ia].z; t.ca = A[ia].c; t.cm = 0.0; ++ia; }
+            if (ord < 0) { t.x = A[ia].x; t.z = A[ia].z; t.ca = An[ia].c; t.cm = 0.0; ++ia; }
             else if (ord > 0) { t.x = A2[im].x; t.z = A2[im].z; t.ca = 0.0; t.cm = A2[im].c; ++im; }
-            else { t.x = A[ia].x; t.z = A[ia].z; t.ca = A[ia].c; t.cm = A2[im].c; ++ia; ++im; }
+            else { t.x = A[ia].x; t.z = A[ia].z; t.ca = An[ia].c; t.cm = A2[im].c; ++ia; ++im; }
             s->U[s->nU++] = t;
         }
     }
@@ -453,7 +470,6 @@ hyq_alg *hyq_rtqkls_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep
     s->ops = (hyq_op *)malloc((total ? total : 1) * sizeof(hyq_op));
     s->circ = (hyq_circuit *)calloc(s->npair, sizeof(hyq_circuit));
     if (!s->ops || !s->circ) goto fail;
-    tau = opts->dt / (double)steps;
     {
         size_t w = 0, st, t0, d;
         for (p = 0; p < s->npair; ++p) {
@@ -463,7 +479,7 @@ hyq_alg *hyq_rtqkls_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep
             cc->id = rq_mix((uint64_t)(uintptr_t)s ^ 0x7A11C0DEULL ^ opts->seed) + p; if (!cc->id) cc->id = 1;
             if (nb) memcpy(s->ops + w, b_prep->ops, nb * sizeof(hyq_op));
             w += nb;
-            for (d = 0; d < j0; ++d) for (st = 0; st < steps; ++st) for (t0 = 0; t0 < nA; ++t0) {
+            if (MA) for (d = 0; d < j0; ++d) for (st = 0; st < steps; ++st) for (t0 = 0; t0 < nA; ++t0) {
                 const size_t t = (st & 1) ? nA - 1 - t0 : t0; /* palindromic slice pairs: symmetric (2nd-order) U_1 */
                 if ((A[t].x | A[t].z) == 0) continue;
                 s->ops[w] = rq_rot(A[t].x, A[t].z, 2.0 * tau * A[t].c);
@@ -471,7 +487,7 @@ hyq_alg *hyq_rtqkls_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep
                 ++w;
             }
             s->ops[w++] = rq_op(HYQ_H, anc, 0.0);
-            for (d = 0; d < dk; ++d) for (st = 0; st < steps; ++st) for (t0 = 0; t0 < nA; ++t0) {
+            if (MA) for (d = 0; d < dk; ++d) for (st = 0; st < steps; ++st) for (t0 = 0; t0 < nA; ++t0) {
                 const size_t t = (st & 1) ? nA - 1 - t0 : t0;
                 if ((A[t].x | A[t].z) == 0) continue;
                 s->ops[w] = rq_rot(A[t].x, A[t].z, tau * A[t].c);
@@ -598,11 +614,11 @@ hyq_alg *hyq_rtqkls_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep
     s->Mr = (double *)calloc(K * K, sizeof(double)); s->Mi = (double *)calloc(K * K, sizeof(double));
     s->vals = (double *)calloc(2 * K, sizeof(double));
     if (!s->Sr || !s->Si || !s->Hr || !s->Hi || !s->Mr || !s->Mi || !s->vals) goto fail;
-    free(A); free(A2); free(gx); free(gz); free(cl);
+    free(A); free(An); free(A2); free(gx); free(gz); free(cl);
     s->phase = RQ_SAMPLE;
     return &s->base;
 fail:
-    free(A); free(A2); free(gx); free(gz); free(cl);
+    free(A); free(An); free(A2); free(gx); free(gz); free(cl);
     rq_destroy(s);
     return NULL;
 }

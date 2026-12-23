@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T222125Z-laptop-01-restrike1-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r007-alg-rtqkls",
+  "commit": "cb1841b",
+  "exit_code": 1,
+  "elapsed_seconds": 177.403,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && export CC=gcc && make -C alg test-rtqkls CC=gcc 2>&1 | grep -E 'error|warning|FAIL|checks|GATE|scale|cutoff 0' ; make -C alg test-rtqkls-asan CC=gcc 2>&1 | grep -E 'error|ERROR|runtime|FAIL|checks|GATE' ; mkdir -p build && $CC -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude alg/tests/test_polemos_rtqkls.c alg/src/*.c opt/src/hyq_opt.c core/src/hyq_run.c core/src/ref_sim.c core/src/wrappers.c -lm -o build/pol_rtqkls_asan && build/pol_rtqkls_asan 2>&1 | grep -E \"BROKEN|polemos rtqkls|ERROR|runtime error\""
+}
