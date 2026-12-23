@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T173434Z-laptop-01-strike-test-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r002-compile-qiskit-spike",
+  "commit": "a12842d",
+  "exit_code": 0,
+  "elapsed_seconds": 23.269,
+  "command": "make -C compile clean >/dev/null; CC=gcc make -C compile test && CC=gcc make -C compile test-asan"
+}

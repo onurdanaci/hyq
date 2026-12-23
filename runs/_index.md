@@ -29,3 +29,8 @@
 - [20261223T154602Z-laptop-02-reaudit2-probes-asan-clang21](20261223T154602Z-laptop-02-reaudit2-probes-asan-clang21/CONTEXT.md) - laptop-02 (r001-phase0-polemos-freeze): reaudit2-probes-asan-clang21 [1.98s] (pass)
 - [20261223T154604Z-alice-reaudit2-test-asan-gcc14](20261223T154604Z-alice-reaudit2-test-asan-gcc14/CONTEXT.md) - alice (r001-phase0-polemos-freeze): reaudit2-test-asan-gcc14 [6.44s] (pass)
 - [20261223T154611Z-alice-reaudit2-probes-asan-gcc14](20261223T154611Z-alice-reaudit2-probes-asan-gcc14/CONTEXT.md) - alice (r001-phase0-polemos-freeze): reaudit2-probes-asan-gcc14 [4.854s] (pass)
+- [20261223T173411Z-laptop-01-strike-test-asan-gcc](20261223T173411Z-laptop-01-strike-test-asan-gcc/CONTEXT.md) - laptop-01 (r002-compile-qiskit-spike): strike-test-asan-gcc [1.156s] (fail)
+- [20261223T173434Z-laptop-01-strike-test-asan-gcc](20261223T173434Z-laptop-01-strike-test-asan-gcc/CONTEXT.md) - laptop-01 (r002-compile-qiskit-spike): strike-test-asan-gcc [23.269s] (pass)
+- [20261223T174632Z-laptop-02-strike-qiskit-c-spike](20261223T174632Z-laptop-02-strike-qiskit-c-spike/CONTEXT.md) - laptop-02 (r002-compile-qiskit-spike): strike-qiskit-c-spike [4.717s] (pass)
+- [20261223T174637Z-laptop-02-strike-test-asan-clang21](20261223T174637Z-laptop-02-strike-test-asan-clang21/CONTEXT.md) - laptop-02 (r002-compile-qiskit-spike): strike-test-asan-clang21 [33.762s] (pass)
+- [20261223T174721Z-laptop-01-strike-final-asan-gcc](20261223T174721Z-laptop-01-strike-final-asan-gcc/CONTEXT.md) - laptop-01 (r002-compile-qiskit-spike): strike-final-asan-gcc [22.169s] (pass)

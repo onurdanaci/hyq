@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T174637Z-laptop-02-strike-test-asan-clang21",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r002-compile-qiskit-spike",
+  "commit": "a12842d",
+  "exit_code": 0,
+  "elapsed_seconds": 33.762,
+  "command": "make -C compile clean >/dev/null; make -C compile test && make -C compile test-asan && make -C compile clean >/dev/null && QISKIT_C_ROOT=$HOME/hyq_work/deps/qiskit-2.6.3/dist/c make -C compile test-asan"
+}
