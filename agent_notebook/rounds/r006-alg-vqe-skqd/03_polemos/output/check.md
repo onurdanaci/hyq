@@ -1,0 +1,4 @@
+fail: r006 cold 03_polemos audit (5bdd5fb) — 33 checks / 13 failures (0 leaks) identically on Air (UBSan), laptop-01 (GCC 11.4 ASan+UBSan+LSan), and laptop-02 (Clang ASan+UBSan). Striker suite passes (68/0; 12Q t-V 1.85e-4 Ha, 10200x vs random). Six blocking defects remain in alg/src/{vqe,skqd}.c: Lanczos +1.0 breakdown floor on tiny ||H|| (S1, skqd.c:186), missing counts/sum/nkeys/range validation in sk_feed (S3, skqd.c:230-240), var==NULL & E/V Inf sum overflow in vqe (V1/V2, vqe.c:160-168), error(NULL) deref (S5, skqd.c:268/vqe.c:198), unscaled Jacobi/residual norms (S2, skqd.c:60-61,113,128-132), and unchecked 2*tau*coeff angle overflow (S4, skqd.c:343); plus V3/V3b (opt->best) & b_ref control note.
+
+Evidence: audit.md (same folder). Probe: alg/tests/test_polemos_vqe_skqd.c.
+Re-run gate: 34 checks / 0 failures (with -DPOLEMOS_TEST_NULL_ERROR) + make -C alg test-vqe-skqd / -asan on Air, laptop-01, and laptop-02.
