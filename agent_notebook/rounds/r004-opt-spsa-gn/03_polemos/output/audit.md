@@ -1,6 +1,27 @@
 # r004 · `03_polemos` Cross-Vendor Audit (`opt/`)
 
-## RE-AUDIT #2 (2026-12-23, commit `b96dd8d`) — **FAIL**
+## RE-AUDIT #3 (2026-12-23, commit `a150770`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 3 (`opt/src/hyq_opt.c` @ `a150770`)
+**Verdict:** **PASS.** **`13 hold, 0 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).
+
+### 1. Cross-Host Empirical Results (`opt/tests/test_polemos_opt.c`, 13 probes)
+
+| Host / Toolchain | Striker Suite | Polemos Probes | Worst NE Residual |
+|---|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS | **`13 hold, 0 broken`** | `9.931e-12` (`<= 1e-11`) |
+| `laptop-01` (Ubuntu 22.04, GCC 11.4, ASan + UBSan) | PASS | **`13 hold, 0 broken`** | `9.468e-12` (`<= 1e-11`) |
+| `laptop-02` (Clang, ASan + UBSan) | PASS | **`13 hold, 0 broken`** | `9.931e-12` (`<= 1e-11`) |
+| `alice3` | *(SSH gateway timed out)* | pending future HPC sweep | — |
+
+### 2. Wave-3 Blockers Verified Fixed
+- **W3-1 / `P13a,b` (`hyq_opt.c:300-304, 351`):** uniform matrix-wide `ej` scaling when `damping == 0.0` preserves all pivot ratios and restores Brief §3's `|R[k,k]| <= 1e-14 * max |R[i,i]|` rank check; per-column `ec[k]` remains active strictly for `damping > 0.0`.
+- **W3-2 / `P13c` (`hyq_opt.c:261-265, 274-279`):** midpoint residual exponent `er = floor((eh + el)/2)` clamped to `>= eh - 500` keeps 330+ decade residuals normal (`{-1.0, -1e-60}` to `< 1e-14`) while preserving bitwise scale-equivariance.
+- Zero edits to `include/hyq/*.h`; zero warnings, leaks, or UB (`13` heap pointers cleanly freed at `out:`, `step_out` written solely after `isfinite` check).
+
+---
+
+## RE-AUDIT #2 (2026-12-23, commit `b96dd8d` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 2 (`opt/src/hyq_opt.c` @ `b96dd8d`)
 **Verdict:** **FAIL.** **`12 hold, 1 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).

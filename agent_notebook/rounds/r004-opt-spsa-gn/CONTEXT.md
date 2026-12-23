@@ -1,7 +1,7 @@
 ---
 title: "r004: Phase 1C Ask/Tell SPSA & Damped Gauss-Newton Optimizer"
 description: "Build libhyq_opt SPSA and augmented-QR damped Gauss-Newton with strict ask/tell protocol"
-status: in-polemos
+status: done
 phase: "1"
 target_dir: "opt"
 strike_agent: "claude-opus-hitman"

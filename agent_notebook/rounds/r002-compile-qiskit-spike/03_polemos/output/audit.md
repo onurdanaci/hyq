@@ -1,6 +1,29 @@
 # r002 · `03_polemos` Cross-Vendor Audit (`compile/`)
 
-## RE-AUDIT #1 (2026-12-23, commits `54e7c34..77b4434`)
+## RE-AUDIT #2 (2026-12-23, commit `cfebfc5`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 2 (`compile/src/hyq_compile.c` @ `cfebfc5`)
+**Verdict:** **PASS.** **`16 hold, 0 broken`** across Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4, ASan + UBSan), `laptop-02` built-in (Clang, ASan + UBSan), and `laptop-02` Qiskit C `2.6.3` (Clang, ASan + UBSan).
+
+### 1. Cross-Host Empirical Results (`compile/tests/test_polemos_compile.c`, 16 probes)
+
+| Host / Toolchain | Striker Suite | Polemos Probes | Worst `\|dpsi\|` |
+|---|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS (`23,966,263` checks, 0 fail) | **`16 hold, 0 broken`** | `1.304e-14` |
+| `laptop-01` (Ubuntu 22.04, GCC 11.4, ASan + UBSan) | PASS (`23,966,263` checks, 0 fail) | **`16 hold, 0 broken`** | `1.547e-14` |
+| `laptop-02` built-in (Clang, ASan + UBSan) | PASS | **`16 hold, 0 broken`** | `err=3.23e-16` (`P15`) |
+| `laptop-02` Qiskit C `2.6.3` (`QISKIT_C_ROOT=$HOME/hyq_work/deps/qiskit-2.6.3/dist/c`, ASan + UBSan) | PASS (`17,016,685` checks, 0 fail) | **`16 hold, 0 broken`** | `3.539e-14` |
+| `alice3` | *(SSH gateway timed out)* | pending future HPC sweep | — |
+
+### 2. Wave-2 Blockers Verified Fixed
+- **`P14` (`hyq_compile.c:226, 248-249, 1490-1529, 1675`):** growable Pass-1 cache (`8` -> `65,536` entries before circular FIFO) with OOM-safe `realloc` and full cleanup in `hyq_compiler_destroy`.
+- **`P15 Part 1` (`hyq_compile.c:726-773`):** exact component bin-packing DFS in `qk_routable` (single `4*nq` alloc, sorted descending, duplicate-capacity pruning, `2^20` conservative node budget).
+- **`P15 Part 2` (`hyq_compile.c:437-450, 865`):** exact affine PRX-only lowering (`PRX(pi, 0); PRX(pi, 0.5*(p+l)); PRX(t, p+pi/2)`) with `MAXT=8` fallback + `HYQ_SWAP` reverse-edge flip in `qk_pass1:865`.
+- Zero edits to `include/hyq/*.h`; zero warnings, leaks, or UB.
+
+---
+
+## RE-AUDIT #1 (2026-12-23, commits `54e7c34..77b4434` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike (`compile/src/hyq_compile.c` @ `77b4434`)
 **Verdict:** **FAIL.** Built-in: **`15 hold, 1 broken`** on Air, `laptop-01` (GCC 11.4 ASan+UBSan), and `laptop-02` (Clang ASan+UBSan). Qiskit C `2.6.3`: **`14 hold, 2 broken`** on `laptop-02` (Clang ASan+UBSan).
