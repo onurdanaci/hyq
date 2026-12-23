@@ -1,0 +1,15 @@
+# sim/CMakeLists.txt - libhyq_sim (auto-added by the root foreach loader)
+add_library(hyq_sim src/hyq_sim.cpp)
+target_include_directories(hyq_sim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+target_link_libraries(hyq_sim PUBLIC hyq_core m)
+find_package(OpenMP COMPONENTS CXX)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(hyq_sim PUBLIC OpenMP::OpenMP_CXX)
+endif()
+
+# root enables testing only after the subdirectory loader; register ours explicitly
+enable_testing()
+add_executable(test_sim tests/test_sim.c)
+target_link_libraries(test_sim PRIVATE hyq_sim hyq_core m)
+set_target_properties(test_sim PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME sim_kill_gate COMMAND test_sim)

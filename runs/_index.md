@@ -34,3 +34,8 @@
 - [20261223T174632Z-laptop-02-strike-qiskit-c-spike](20261223T174632Z-laptop-02-strike-qiskit-c-spike/CONTEXT.md) - laptop-02 (r002-compile-qiskit-spike): strike-qiskit-c-spike [4.717s] (pass)
 - [20261223T174637Z-laptop-02-strike-test-asan-clang21](20261223T174637Z-laptop-02-strike-test-asan-clang21/CONTEXT.md) - laptop-02 (r002-compile-qiskit-spike): strike-test-asan-clang21 [33.762s] (pass)
 - [20261223T174721Z-laptop-01-strike-final-asan-gcc](20261223T174721Z-laptop-01-strike-final-asan-gcc/CONTEXT.md) - laptop-01 (r002-compile-qiskit-spike): strike-final-asan-gcc [22.169s] (pass)
+- [20261223T180635Z-laptop-01-strike-test-asan-gcc-omp](20261223T180635Z-laptop-01-strike-test-asan-gcc-omp/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): strike-test-asan-gcc-omp [16.771s] (fail)
+- [20261223T180652Z-laptop-02-strike-test-asan-clang21](20261223T180652Z-laptop-02-strike-test-asan-clang21/CONTEXT.md) - laptop-02 (r003-sim-pauli-engine): strike-test-asan-clang21 [13.808s] (pass)
+- [20261223T180723Z-laptop-01-strike-test-asan-gcc-omp](20261223T180723Z-laptop-01-strike-test-asan-gcc-omp/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): strike-test-asan-gcc-omp [16.59s] (fail)
+- [20261223T180754Z-laptop-01-strike-test-asan-gcc-omp](20261223T180754Z-laptop-01-strike-test-asan-gcc-omp/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): strike-test-asan-gcc-omp [52.813s] (pass)
+- [20261223T180855Z-laptop-02-strike-final-asan-clang21](20261223T180855Z-laptop-02-strike-final-asan-clang21/CONTEXT.md) - laptop-02 (r003-sim-pauli-engine): strike-final-asan-clang21 [9.984s] (pass)
