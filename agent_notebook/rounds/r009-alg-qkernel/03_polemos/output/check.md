@@ -1,4 +1,5 @@
-fail: r009 03_polemos RE-AUDIT #1 (commit 1790448) — ALL 8 original findings (B1-B5, M1-M3) VERIFIED FIXED (test-qkernel 209/0, test_polemos_qkernel.c 46/0 with 0 leaks/ASan/UBSan on Air, laptop-01, laptop-02). One NEW surgical BLOCKER regression introduced in 1790448: [BLOCKER-R1] alg/src/qkernel.c:533-537 unconditionally overrides p0 = 1.0 when xi == xj (i != j) even on noisy/shot-sampled backends (flags == 0 or shots > 0), violating Honesty Rule #1 and brief.md §1 (white-noise backend returning 0.25 scores 100% accuracy from classical equality). Gate strictly on !s->use_counts && s->o.shots_per_entry == 0 && (r->flags & (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)) == (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS). Two tiny non-blocking nits: qk_clean at qkernel.c:228, remove duplicate line 435.
+pass
+
+r009 03_polemos RE-AUDIT #2 (commit c7539e2) passed: all findings across initial audit (B1-B5, M1-M3) and RE-AUDIT #1 (BLOCKER-R1 noisy xi==xj override + NON-BLOCKING-R1 nits) verified resolved with zero defects, leaks, UB, or regressions. Striker test-qkernel 213/0 and polemos probe test_polemos_qkernel.c 46 hold / 0 broken identically on Air (clang 15 UBSan), laptop-01 (GCC 11.4 ASan+UBSan+LSan), and laptop-02 (Clang ASan+UBSan). Phase 3 complete!
 
 Evidence: audit.md (same folder). Probe: alg/tests/test_polemos_qkernel.c.
-Re-run gate: fix BLOCKER-R1 + regression test; verify test_qkernel + test_polemos_qkernel.c 46/0 on Air, laptop-01, laptop-02.

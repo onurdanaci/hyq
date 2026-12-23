@@ -1,3 +1,23 @@
+## RE-AUDIT #2 (2026-12-23, commit `c7539e2`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 2 (`df68b0c..c7539e2`) · **Read-only audit, zero files modified in `alg/`.**
+**Verdict:** **`pass`**. All findings across initial audit (`B1–B5`, `M1–M3`) and `RE-AUDIT #1` (`BLOCKER-R1`, `NON-BLOCKING-R1`) are verified resolved with zero remaining defects, leaks, UB, or regressions.
+
+### Cross-Host Empirical Results (`c7539e2`)
+
+| Host / Toolchain | Striker Suite (`test-qkernel` / `-asan`) | Polemos Probe (`alg/tests/test_polemos_qkernel.c`) |
+|---|---|---|
+| MacBook Air (clang 15, UBSan) | PASS (`213/0`) | **`46 hold, 0 broken`** (0 UBSan) |
+| `laptop-01` (GCC 11.4, ASan + UBSan + LSan) | PASS (`213/0`, 0 leaks) | **`46 hold, 0 broken`** (0 ASan/UBSan/leaks) |
+| `laptop-02` (Clang, ASan + UBSan) | PASS (`213/0`, 0 leaks) | **`46 hold, 0 broken`** (0 ASan/UBSan/leaks) |
+
+### Verification Summary
+- **`[BLOCKER-R1]` FIXED (`qkernel.c:512`, `test_qkernel.c`):** identical-row `p0 = 1.0` rounding snap is strictly gated on `!s->use_counts && s->o.shots_per_entry == 0 && (r->flags & (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)) == (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)`. All 4 regression checks (`flags = 0`, `NOISELESS`, `EXACT | NOISELESS`, `shots > 0` with `mean = 0.62`) pass.
+- **`[NON-BLOCKING-R1]` FIXED (`qkernel.c:233, 428`):** `SWAP_CLASSIFIER` test copies pass through `qk_clean()`, and the duplicate stale `if (rc < 0)` line in `qk_finish` `GRAM_ONLY` is removed.
+- **Full boundary sweep clean:** pure C99, zero mutable globals, zero forbidden includes, zero banned nouns.
+
+---
+
 ## RE-AUDIT #1 (2026-12-23, commit `1790448`) — **FAIL (1 surgical Honesty Rule #1 regression)**
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 1 (`e2e1bc0..1790448`) · **Read-only audit, zero files modified in `alg/`.**
