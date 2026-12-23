@@ -1,7 +1,7 @@
 ---
 title: "r006: Phase 2B VQE (QWC + ZNE/Readout) & SKQD Krylov Solver"
 description: "Build hyq_vqe with QWC tail grouping and hyq_skqd with Pauli-rot Trotter + sparse Lanczos"
-status: in-polemos
+status: done
 phase: "2"
 target_dir: "alg"
 strike_agent: "claude-opus-hitman"

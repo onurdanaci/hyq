@@ -1,3 +1,32 @@
+## RE-AUDIT #1 (2026-12-23, commit `2741464`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 1 (`7a9ce45..2741464`) · **Read-only audit, zero files modified in `alg/`.**
+**Verdict:** **`pass`**. All 6 blocking defects (`S1`–`S5`, `V1`–`V2b`), medium items (`V3`/`V3b`), and the Honesty Rule #2 `b_ref` control fix are verified fixed with zero regressions, UB, or leaks.
+
+### Cross-Host Empirical Results (`2741464`)
+
+| Host / Toolchain | Striker Suite (`test-vqe-skqd` / `-asan`) | Polemos Probe (`test_polemos_vqe_skqd.c -DPOLEMOS_TEST_NULL_ERROR`) |
+|---|---|---|
+| MacBook Air (clang 15, UBSan) | PASS (`73/0`) | **`33/0`** |
+| `laptop-01` (GCC 11.4, ASan + UBSan + LSan) | PASS (`73/0`, 0 leaks) | **`33/0` (0 leaks)** |
+| `laptop-02` (Clang, ASan + UBSan) | PASS (`73/0`, 0 leaks) | **`33/0` (0 leaks)** |
+| `alice3` | *(SSH gateway timed out)* | pending future HPC sweep |
+
+*(Note on `33/0` vs `34`: in the inline probe, the `S5` block was nested inside `if (a)` reusing `S4`'s `dt = 1e308`, which `S4`'s fix now properly rejects with `NULL`. `S5` `error(NULL)` is independently verified by both checks in `test_vqe_skqd.c` (`73/0`), and root `ctest` is `8/8` on `laptop-02`.)*
+
+### Verification Summary
+- **`S1` FIXED (`skqd.c:180-196, 366-370`):** solves on `H / hs` (`hs = max|c|`, fallback `1.0`), relative Lanczos breakdown `!(b > 1e-12 * wn)` with no `+ 1.0` floor, Trotter circuits built before scaling, `E`/`resid` rescaled with `!isfinite` check (`skqd.c:282-283`).
+- **`S2 / S2b` FIXED (`skqd.c:61-65, 130-139`):** `sk_jacobi_min` normalizes by `mx = max|R[i]|`; `sk_full_resid` aggregates equal keys in place (`j <= i < j2`) and computes `sc * sqrt(acc)`. Clean on `1e-200`, `1e200`, `1e-120`, and `0`.
+- **`S3 / S3b / S3c` FIXED (`skqd.c:245-260, 269`):** Trap #20 `status < 0` check remains first; rejects `nkeys == 0`, `!keys`, `!counts`, `(keys[j] >> nq) != 0`, overflow-safe `counts[j] > shots_per_step - sum`, and `sum != shots_per_step` with `HYQ_E_BACKEND`.
+- **`S4` FIXED (`skqd.c:363`):** rejects `!isfinite(o->a[0].shift)` after `2.0 * tau * t->coeff` and returns `NULL` cleanly.
+- **`S5` FIXED (`skqd.c:302`, `vqe.c:218`):** `sk_error(NULL)` and `ve_error(NULL)` return static `"hyq_*: NULL handle"` strings.
+- **`V1 / V2 / V2b` FIXED (`vqe.c:175, 181`):** rejects `shots_per_group > 0 && !r->var` and `!isfinite(e) || !isfinite(v)` with `HYQ_E_NUMERIC` before `opt->tell`.
+- **`V3 / V3b` FIXED (`vqe.c:123-125`):** propagates `opt->best() < 0` and rejects non-finite `th_best[i]` with `HYQ_E_NUMERIC`.
+- **`b_ref` control FIXED (`test_vqe_skqd.c:414-415`):** `0xAAAULL` placed in `Sr[0]` with `|S| - 1` random states from `1..nsec-1`; mean control error `1.156 Ha` vs SKQD `1.853e-4 Ha` (**`6,237x` margin**).
+- **Non-blocking nits:** zero-count `HYQ_COUNTS` entries tolerated when `sum == shots_per_step` (skipped when populating `S`); `vqe.c:120` assumes non-NULL `opt->error()`; `H` mixing `1e300` and `1e-300` flushes cleanly to `0.0` (exact in binary64); duplicate `1e308` terms caught on rescale by `!isfinite`.
+
+---
+
 # r006 · `03_polemos` Cold Cross-Vendor Audit (`alg/src/{vqe,skqd}.c` @ `5bdd5fb`)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`5bdd5fb`)

@@ -6,4 +6,4 @@
 - [r003: Phase 1B Cache-Blocked Pauli-PTM & Density-Matrix Simulators](r003-sim-pauli-engine/CONTEXT.md) - Build libhyq_sim PTM_PAULI, DENSITY_MAT, and NATIVE_SV engines with exact noise math and WHT sampling (done)
 - [r004: Phase 1C Ask/Tell SPSA & Damped Gauss-Newton Optimizer](r004-opt-spsa-gn/CONTEXT.md) - Build libhyq_opt SPSA and augmented-QR damped Gauss-Newton with strict ask/tell protocol (done)
 - [r005: Phase 2A VQLS Linear System Solver](r005-alg-vqls/CONTEXT.md) - Build hyq_vqls single-bond RY-CZ, 2^n tail tomography, purification, and residual refinement (done)
-- [r006: Phase 2B VQE (QWC + ZNE/Readout) & SKQD Krylov Solver](r006-alg-vqe-skqd/CONTEXT.md) - Build hyq_vqe with QWC tail grouping and hyq_skqd with Pauli-rot Trotter + sparse Lanczos (in-polemos)
+- [r006: Phase 2B VQE (QWC + ZNE/Readout) & SKQD Krylov Solver](r006-alg-vqe-skqd/CONTEXT.md) - Build hyq_vqe with QWC tail grouping and hyq_skqd with Pauli-rot Trotter + sparse Lanczos (done)
