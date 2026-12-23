@@ -78,3 +78,6 @@
 - [20261223T203120Z-laptop-02-strike-final-asan-clang](20261223T203120Z-laptop-02-strike-final-asan-clang/CONTEXT.md) - laptop-02 (r005-alg-vqls): strike-final-asan-clang [18.972s] (pass)
 - [20261223T204448Z-laptop-01-restrike1-asan-gcc](20261223T204448Z-laptop-01-restrike1-asan-gcc/CONTEXT.md) - laptop-01 (r005-alg-vqls): restrike1-asan-gcc [40.866s] (pass)
 - [20261223T204529Z-laptop-02-restrike1-asan-clang](20261223T204529Z-laptop-02-restrike1-asan-clang/CONTEXT.md) - laptop-02 (r005-alg-vqls): restrike1-asan-clang [21.026s] (pass)
+- [20261223T204804Z-laptop-01-strike-asan-gcc](20261223T204804Z-laptop-01-strike-asan-gcc/CONTEXT.md) - laptop-01 (r006-alg-vqe-skqd): strike-asan-gcc [19.938s] (pass)
+- [20261223T204824Z-laptop-02-strike-asan-clang](20261223T204824Z-laptop-02-strike-asan-clang/CONTEXT.md) - laptop-02 (r006-alg-vqe-skqd): strike-asan-clang [9.954s] (pass)
+- [20261223T204834Z-laptop-02-strike-root-ctest](20261223T204834Z-laptop-02-strike-root-ctest/CONTEXT.md) - laptop-02 (r006-alg-vqe-skqd): strike-root-ctest [10.787s] (pass)
