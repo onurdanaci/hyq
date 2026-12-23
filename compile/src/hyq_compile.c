@@ -18,6 +18,7 @@
 #include <string.h>
 
 #define HQ_PI 3.14159265358979323846
+#define HQ_MAX_FOLDED_OPS (1u << 24) /* cap on fold * |pass-1 program|; also keeps the int32 segment counter in range */
 #define MAXT 8          /* max affine terms per angle */
 #define TOL_SYN 1e-10   /* re-synthesis self-check tolerance */
 #define TOL_ANG 1e-12   /* angle classification tolerance */
@@ -246,7 +247,7 @@ struct hyq_compiler {
     int      pc_sgn[TG_N + 1][16];
     p1entry  p1[P1_CACHE];
     int      p1_next;
-    int32_t *l2p, *p2l, *prev;
+    int32_t *l2p, *p2l, *prev, *path; /* path: [nq] routing scratch (r002 polemos P11) */
     double  *dist;
     int     *vis;
     /* merge scratch */
@@ -381,6 +382,17 @@ static int synth1q(hyq_compiler *c, u2 U, int32_t q, op_t *out) {
         RZ_(la - HQ_PI / 2); a[0] = aff_c(th); out[n++] = op_nat(HYQ_RX, q, -1, 1, a); RZ_(ph + HQ_PI / 2);
     } else if (nat_has(c, HYQ_RZ) && nat_has(c, HYQ_RY)) {
         RZ_(la); a[0] = aff_c(th); out[n++] = op_nat(HYQ_RY, q, -1, 1, a); RZ_(ph);
+    } else if (nat_has(c, HYQ_PRX)) {
+        /* U ~ PRX(th, ph + pi/2) RZ(ph + la); without a native RZ, RZ(g) ~ PRX(pi, g/2) PRX(pi, 0) */
+        const double gz = wrap(ph + la);
+        if (fabs(gz) > 1e-15) {
+            if (nat_has(c, HYQ_RZ)) { RZ_(gz); }
+            else {
+                a[0] = aff_c(HQ_PI); a[1] = aff_c(0.0);    out[n++] = op_nat(HYQ_PRX, q, -1, 2, a);
+                a[0] = aff_c(HQ_PI); a[1] = aff_c(gz / 2); out[n++] = op_nat(HYQ_PRX, q, -1, 2, a);
+            }
+        }
+        if (th >= TOL_ANG) { a[0] = aff_c(th); a[1] = aff_c(ph + HQ_PI / 2); out[n++] = op_nat(HYQ_PRX, q, -1, 2, a); }
     } else {
         return fail(c, HYQ_E_UNSUPPORTED, "native_mask cannot express an arbitrary 1Q gate (need U3, or RZ with SX/RX/RY)");
     }
@@ -415,6 +427,12 @@ static int emit_u3_aff(hyq_compiler *c, opv *v, int32_t q, aff t, aff p, aff l) 
         a[0] = l; if ((s = push(v, op_nat(HYQ_RZ, q, -1, 1, a))) < 0) return s;
         a[0] = t; if ((s = push(v, op_nat(HYQ_RY, q, -1, 1, a))) < 0) return s;
         a[0] = p; return push(v, op_nat(HYQ_RZ, q, -1, 1, a));
+    }
+    if (nat_has(c, HYQ_RZ) && nat_has(c, HYQ_PRX)) {
+        /* RZ(p) RY(t) RZ(l) ~ PRX(t, p + pi/2) RZ(p) RZ(l)   (time order: RZ(l), RZ(p), PRX) */
+        a[0] = l; if ((s = push(v, op_nat(HYQ_RZ, q, -1, 1, a))) < 0) return s;
+        a[0] = p; if ((s = push(v, op_nat(HYQ_RZ, q, -1, 1, a))) < 0) return s;
+        a[0] = t; a[1] = aff_addc(p, HQ_PI / 2); return push(v, op_nat(HYQ_PRX, q, -1, 2, a));
     }
     return fail(c, HYQ_E_UNSUPPORTED, "native_mask cannot express a parametric 1Q rotation");
 }
@@ -501,6 +519,8 @@ static int emit_2q_clifford(hyq_compiler *c, opv *v, int32_t g, int32_t p, int32
     int tg = tg_of(g), orient, s;
     if (nat_has(c, g) && edge_of(c, p, q) >= 0) return push(v, op_nat(g, p, q, 0, NULL));
     if (g == HYQ_CZ && nat_has(c, HYQ_CZ) && edge_of(c, q, p) >= 0) return push(v, op_nat(HYQ_CZ, q, p, 0, NULL));
+    /* SWAP is symmetric too: a native SWAP on the reverse directed edge realises it in one op (r002 polemos P07) */
+    if (g == HYQ_SWAP && nat_has(c, HYQ_SWAP) && edge_of(c, q, p) >= 0) return push(v, op_nat(HYQ_SWAP, q, p, 0, NULL));
     if (g == HYQ_SWAP) {
         if ((s = emit_2q_clifford(c, v, HYQ_CX, p, q)) < 0) return s;
         if ((s = emit_2q_clifford(c, v, HYQ_CX, q, p)) < 0) return s;
@@ -569,9 +589,9 @@ static int route_and_lower(hyq_compiler *c, const opv *L, opv *P) {
         {
             int32_t p = c->l2p[o.q0], q = c->l2p[o.q1];
             if (!adj(c, p, q)) {
-                int32_t path[256], np = 0, x;
+                int32_t *path = c->path, np = 0, x;
                 if (!route_path(c, p, q)) return fail(c, HYQ_E_UNSUPPORTED, "coupling map is disconnected for a required 2Q gate");
-                for (x = q; x >= 0 && np < 256; x = c->prev[x]) path[np++] = x; /* reversed: q ... p */
+                for (x = q; x >= 0 && np < c->nq; x = c->prev[x]) path[np++] = x; /* reversed: q ... p (simple path, <= nq nodes) */
                 /* walk p toward q until adjacent */
                 for (k = np - 1; k >= 2 && s >= 0; --k) s = do_swap_phys(c, P, path[k], path[k - 1]);
                 if (s < 0) return s;
@@ -688,6 +708,32 @@ static int32_t hyq_of_name(const char *n) {
     return -1;
 }
 
+/* union-find helpers for the routability pre-check */
+static int32_t uf_find(int32_t *p, int32_t x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
+static int32_t uf_maxcomp(int32_t *p, int32_t *cnt, int32_t n) {
+    int32_t i, m = 0;
+    for (i = 0; i < n; ++i) cnt[i] = 0;
+    for (i = 0; i < n; ++i) { int32_t r = uf_find(p, i); if (++cnt[r] > m) m = cnt[r]; }
+    return m;
+}
+/* Necessary routability condition (r002 polemos #9): the largest connected component of the logical interaction
+   graph must fit in the largest connected component of the (undirected) coupling map. Returns 1 routable, 0 not,
+   <0 on allocation failure. Covers npairs == 0 with any 2Q gate. */
+static int qk_routable(const hyq_compiler *c, const opv *L) {
+    int32_t *p = (int32_t *)malloc((size_t)c->nq * 2 * sizeof(int32_t)), *cnt, i, mc, ml;
+    size_t k;
+    if (!p) return HYQ_E_MEMORY;
+    cnt = p + c->nq;
+    for (i = 0; i < c->nq; ++i) p[i] = i;
+    for (i = 0; i < c->npairs; ++i) p[uf_find(p, c->pairs[2 * i])] = uf_find(p, c->pairs[2 * i + 1]);
+    mc = uf_maxcomp(p, cnt, c->nq);
+    for (i = 0; i < c->nq; ++i) p[i] = i;
+    for (k = 0; k < L->n; ++k) if (L->v[k].kind == K_A2) p[uf_find(p, L->v[k].q0)] = uf_find(p, L->v[k].q1);
+    ml = uf_maxcomp(p, cnt, c->nlog);
+    free(p);
+    return ml <= mc;
+}
+
 static int qk_pass1(hyq_compiler *c, const opv *L, opv *P) {
     QkTarget *T; QkCircuit *qc; QkParam **sym; QkTranspileOptions o; QkTranspileResult R; QkExitCode x;
     char *msg = NULL, nm[32]; size_t i, N; int32_t g, k; int s = HYQ_OK, any2q = 0;
@@ -695,17 +741,22 @@ static int qk_pass1(hyq_compiler *c, const opv *L, opv *P) {
     for (i = 0; i < L->n; ++i) any2q |= L->v[i].kind == K_A2;
     if (c->o.pauli_twirl_2q && any2q && c->ent < 0)
         return fail(c, HYQ_E_UNSUPPORTED, "pauli_twirl_2q requires a native Clifford 2Q gate (CX/CZ/ECR)");
+    if (any2q) {
+        const int r = qk_routable(c, L);
+        if (r < 0) return r;
+        if (!r) return fail(c, HYQ_E_UNSUPPORTED, "coupling map is disconnected for a required 2Q interaction (no layout can route it)");
+    }
     T = qk_target_new((uint32_t)c->nq);
     for (g = 0; g < HYQ_PAULI_ROT; ++g) {
         QkGate qg; QkTargetEntry *e;
         if (!nat_has(c, g) || !qk_gate_of(g, &qg)) continue;
         if (g == HYQ_RZZ && c->o.pauli_twirl_2q) continue; /* force Clifford 2Q + RZ */
-        if (g == HYQ_SWAP) continue;                        /* routing SWAPs are lowered to entanglers */
-        e = qk_target_entry_new(qg);
+        e = qk_target_entry_new(qg);  /* a native SWAP stays in the target (r002 polemos P07) */
         if (is2q(g)) {
             for (k = 0; k < c->npairs; ++k) {
                 uint32_t qa[2]; qa[0] = (uint32_t)c->pairs[2 * k]; qa[1] = (uint32_t)c->pairs[2 * k + 1];
-                qk_target_entry_add_property(e, qa, 2, c->t2 ? c->t2[k] * 1e-6 : 0.0, c->eps2 ? c->eps2[k] : 0.0);
+                if (c->edge[c->pairs[2 * k] * c->nq + c->pairs[2 * k + 1]] != k) continue; /* duplicate directed pair */
+                qk_target_entry_add_property(e, qa, 2, c->t2 ? c->t2[k] * 1e-6 : 0.0, (c->o.noise_aware && c->eps2) ? c->eps2[k] : 0.0); /* noise_aware = 0: error-blind layout */
             }
         } else {
             for (k = 0; k < c->nq; ++k) {
@@ -854,8 +905,10 @@ static int merge_runs(hyq_compiler *c, opv *v, int enable, int *changed) {
                 if (o->dead) continue;
                 if (op_is2q(o)) barrier = (o->q0 == w || o->q1 == w);
                 else if (o->q0 == w) {
-                    if (op_const1q(o) && (enable || o->kind == K_C1)) {
-                        if (nr > 0 && (v->v[run[0]].seg != o->seg || !enable)) barrier = 2;
+                    /* runs always form per segment; with enable == 0 (opt_level 0) only runs holding a K_C1 (twirl
+                       dressing / Clifford frame) are re-synthesised, so twirl Paulis are absorbed (r002 polemos P08) */
+                    if (op_const1q(o)) {
+                        if (nr > 0 && v->v[run[0]].seg != o->seg) barrier = 2;
                         member = 1;
                     } else barrier = 1;
                 }
@@ -869,7 +922,7 @@ static int merge_runs(hyq_compiler *c, opv *v, int enable, int *changed) {
                     ns = synth1q(c, U, w, syn);
                     if (ns < 0) return ns;
                     for (k = 0; k < ns; ++k) nv_new += nonvirtual(c, &syn[k]);
-                    if (has_c1 || nv_new < nv_old || (nv_new == nv_old && (size_t)ns < nr)) {
+                    if (has_c1 || (enable && (nv_new < nv_old || (nv_new == nv_old && (size_t)ns < nr)))) {
                         size_t last = run[nr - 1];
                         int32_t seg = v->v[run[0]].seg; uint32_t fl = v->v[run[0]].flags & HYQ_OP_FLAG_FOLDED;
                         for (r = 0; r < nr; ++r) v->v[run[r]].dead = 1;
@@ -960,8 +1013,8 @@ static int emit_inverse(hyq_compiler *c, opv *v, const op_t *o, int32_t seg) {
         case HYQ_U3:
             r.a[0] = aff_scale(o->a[0], -1.0); r.a[1] = aff_scale(o->a[2], -1.0); r.a[2] = aff_scale(o->a[1], -1.0);
             return opv_push(v, &r);
-        case HYQ_S: r.gate = HYQ_SDG; return opv_push(v, &r);
-        case HYQ_SDG: r.gate = HYQ_S; return opv_push(v, &r);
+        case HYQ_S: if (nat_has(c, HYQ_SDG)) { r.gate = HYQ_SDG; return opv_push(v, &r); } break; /* else synthesize */
+        case HYQ_SDG: if (nat_has(c, HYQ_S)) { r.gate = HYQ_S; return opv_push(v, &r); } break;
         case HYQ_SX: {
             aff a[3];
             if (nat_has(c, HYQ_RZ) && c->vrz) { /* SX^dag ~ RZ(pi) SX RZ(pi): one non-virtual pulse */
@@ -988,15 +1041,36 @@ static int emit_inverse(hyq_compiler *c, opv *v, const op_t *o, int32_t seg) {
     return fail(c, HYQ_E_UNSUPPORTED, "cannot express the inverse of a native gate for folding");
 }
 
+/* physical pulses of an op: a virtual RZ costs no pulse */
+static int phys_pulses(const hyq_compiler *c, const op_t *o) { return (o->gate == HYQ_RZ && c->vrz) ? 0 : 1; }
+
+/* Unitary folding G (G^dag G)^k. If G^dag needs more physical pulses than G (e.g. SX^dag = RZ(pi) SX RZ(pi) with a
+   non-virtual RZ), a pulse-count-preserving identity P P (P = native X or Y, self-inverse, one pulse) replaces
+   G^dag G, so the physical op count and the per-pulse noise scale exactly with fold (r002 polemos P06). */
 static int pass_fold(hyq_compiler *c, const opv *in, opv *out, int32_t fold, int32_t *segc) {
-    size_t i; int32_t r; int s;
+    size_t i, j; int32_t r; int s;
     for (i = 0; i < in->n; ++i) {
         const op_t *o = &in->v[i];
         if ((s = opv_push(out, o)) < 0) return s;
         if (fold > 1 && foldable(c, o)) {
             for (r = 0; r < (fold - 1) / 2; ++r) {
-                op_t f = *o;
-                if ((s = emit_inverse(c, out, o, ++(*segc))) < 0) return s;
+                op_t f = *o; opv inv; int np = 0;
+                inv.v = NULL; inv.n = 0; inv.cap = 0;
+                if ((s = emit_inverse(c, &inv, o, ++(*segc))) < 0) { free(inv.v); return s; }
+                for (j = 0; j < inv.n; ++j) np += phys_pulses(c, &inv.v[j]);
+                if (!op_is2q(o) && np > phys_pulses(c, o) && (nat_has(c, HYQ_X) || nat_has(c, HYQ_Y))) {
+                    const int32_t pg = nat_has(c, HYQ_X) ? HYQ_X : HYQ_Y;
+                    op_t pp = op_nat(pg, o->q0, -1, 0, NULL);
+                    pp.flags = HYQ_OP_FLAG_FOLDED;
+                    pp.seg = inv.n ? inv.v[0].seg : *segc;
+                    free(inv.v);
+                    if ((s = opv_push(out, &pp)) < 0) return s;
+                    pp.seg = ++(*segc);
+                    if ((s = opv_push(out, &pp)) < 0) return s;
+                    continue;
+                }
+                for (j = 0; j < inv.n; ++j) if ((s = opv_push(out, &inv.v[j])) < 0) { free(inv.v); return s; }
+                free(inv.v);
                 f.seg = ++(*segc); f.flags = HYQ_OP_FLAG_FOLDED;
                 if ((s = opv_push(out, &f)) < 0) return s;
             }
@@ -1023,11 +1097,11 @@ static int pass_twirl(hyq_compiler *c, const opv *in, opv *out) {
             h = splitmix64(h ^ c->k_body); h = splitmix64(h ^ c->k_has_tail); h = splitmix64(h ^ c->k_tail);
             h = splitmix64(h ^ c->k_fold); h = splitmix64(h ^ c->k_twirl); h = splitmix64(h ^ (uint64_t)i);
             m = (int)(h >> 60); mo = c->pc_out[t][m];
-            if ((m & 3) != 0) { d = op_c1(o.q0, pauli_m(m & 3)); d.seg = o.seg; if ((s = opv_push(out, &d)) < 0) return s; }
-            if ((m >> 2) != 0) { d = op_c1(o.q1, pauli_m(m >> 2)); d.seg = o.seg; if ((s = opv_push(out, &d)) < 0) return s; }
+            if ((m & 3) != 0) { d = op_c1(o.q0, pauli_m(m & 3)); d.seg = o.seg; d.flags = o.flags & HYQ_OP_FLAG_FOLDED; if ((s = opv_push(out, &d)) < 0) return s; }
+            if ((m >> 2) != 0) { d = op_c1(o.q1, pauli_m(m >> 2)); d.seg = o.seg; d.flags = o.flags & HYQ_OP_FLAG_FOLDED; if ((s = opv_push(out, &d)) < 0) return s; }
             if ((s = opv_push(out, &o)) < 0) return s;
-            if ((mo & 3) != 0) { d = op_c1(o.q0, pauli_m(mo & 3)); d.seg = o.seg; if ((s = opv_push(out, &d)) < 0) return s; }
-            if ((mo >> 2) != 0) { d = op_c1(o.q1, pauli_m(mo >> 2)); d.seg = o.seg; if ((s = opv_push(out, &d)) < 0) return s; }
+            if ((mo & 3) != 0) { d = op_c1(o.q0, pauli_m(mo & 3)); d.seg = o.seg; d.flags = o.flags & HYQ_OP_FLAG_FOLDED; if ((s = opv_push(out, &d)) < 0) return s; }
+            if ((mo >> 2) != 0) { d = op_c1(o.q1, pauli_m(mo >> 2)); d.seg = o.seg; d.flags = o.flags & HYQ_OP_FLAG_FOLDED; if ((s = opv_push(out, &d)) < 0) return s; }
         }
     }
     return HYQ_OK;
@@ -1042,6 +1116,26 @@ static double op_dur(const hyq_compiler *c, const op_t *o) {
     }
     if (o->gate == HYQ_RZ && c->vrz) return 0.0;
     return c->t1 ? c->t1[o->q0] : 0.0;
+}
+
+/* DD pulses use native gates only (r002 polemos P04): X = x, else sx;sx. Y = y, else rz(-pi/2); X; rz(pi/2)
+   (needs a native virtual RZ). Returns the pulse duration, or -1 if the pulse cannot be built natively. */
+static double dd_pulse_dur(const hyq_compiler *c, int32_t q, int y) {
+    const double tp = c->t1 ? c->t1[q] : 0.0, xd = nat_has(c, HYQ_X) ? tp : 2.0 * tp;
+    if (!nat_has(c, HYQ_X) && !nat_has(c, HYQ_SX)) return -1.0;
+    if (!y) return xd;
+    if (nat_has(c, HYQ_Y)) return tp;
+    return (nat_has(c, HYQ_RZ) && c->vrz) ? xd : -1.0;
+}
+/* an idle window of d us on q gets DD only if it reaches dd_min_idle_us AND the whole sequence fits inside it */
+static int dd_fits(const hyq_compiler *c, int32_t q, double d) {
+    double px, py;
+    if (c->o.dd_kind == HYQ_DD_NONE || !(d > 0.0) || d < c->o.dd_min_idle_us) return 0;
+    px = dd_pulse_dur(c, q, 0);
+    if (px < 0.0) return 0;
+    if (c->o.dd_kind == HYQ_DD_CPMG) return d > 2.0 * px;
+    py = dd_pulse_dur(c, q, 1);
+    return py >= 0.0 && d > 2.0 * px + 2.0 * py;
 }
 
 static int pass_schedule_dd(hyq_compiler *c, opv *v) {
@@ -1087,7 +1181,7 @@ static int pass_schedule_dd(hyq_compiler *c, opv *v) {
         opv out; out.v = NULL; out.n = 0; out.cap = 0;
         for (i = 0; i < n && s >= 0; ++i) {
             op_t o = v->v[i]; int qk[2] = {0, 0}, k, nk = op_is2q(&o) ? 2 : 1;
-            for (k = 0; k < nk; ++k) qk[k] = !first[2 * i + k] && o.idle[k] > 0.0 && o.idle[k] >= c->o.dd_min_idle_us;
+            for (k = 0; k < nk; ++k) qk[k] = !first[2 * i + k] && dd_fits(c, k ? o.q1 : o.q0, o.idle[k]);
             if (nk == 2 && qk[0] != qk[1] && nat_has(c, HYQ_RZ) && c->vrz) {
                 int kk = qk[0] ? 0 : 1; aff a0 = aff_c(0.0);
                 op_t z = op_nat(HYQ_RZ, kk ? o.q1 : o.q0, -1, 1, &a0);
@@ -1100,6 +1194,24 @@ static int pass_schedule_dd(hyq_compiler *c, opv *v) {
             s = opv_push(&out, &o);
         }
         if (s >= 0) { free(v->v); *v = out; } else free(out.v);
+    }
+    /* trailing idles (r002 polemos P03): every logical qubit is measured at the makespan T, so a layout qubit that
+       finishes early (or is never touched) idles until T. hyq_native can only carry idles in idle_before, so a
+       terminal RZ(0) carrier holds the window; like the 2Q-split DD carrier above, this requires a native virtual
+       RZ (zero duration, zero error). Ground-state (never touched) qubits are not DD-tagged. */
+    if (s >= 0 && nat_has(c, HYQ_RZ) && c->vrz && T > 0.0) {
+        int32_t k, seg = n ? v->v[n - 1].seg : 0;
+        for (k = 0; k < c->nlog && s >= 0; ++k) {
+            const int32_t q = c->l2p[k];
+            const double trail = lastend[q] < 0.0 ? T : T - lastend[q];
+            if (trail > 1e-12) {
+                aff a0 = aff_c(0.0);
+                op_t z = op_nat(HYQ_RZ, q, -1, 1, &a0);
+                z.seg = seg; z.idle[0] = trail; z.idle[1] = 0.0;
+                if (lastend[q] >= 0.0 && dd_fits(c, q, trail)) z.flags |= HYQ_OP_FLAG_DD_PULSE;
+                s = opv_push(v, &z);
+            }
+        }
     }
     free(st); free(en); free(first); free(lastend);
     return s;
@@ -1199,9 +1311,15 @@ static uint64_t circ_hash(uint64_t h, const hyq_circuit *cir) {
     h = fnv(h, (uint64_t)(uint32_t)cir->nqubits); h = fnv(h, (uint64_t)(uint32_t)cir->nparams); h = fnv(h, (uint64_t)cir->nops);
     for (i = 0; i < cir->nops; ++i) {
         const hyq_op *o = &cir->ops[i];
-        h = fnv(h, (uint64_t)(uint32_t)o->gate); h = fnv(h, (uint64_t)(uint32_t)o->q[0]); h = fnv(h, (uint64_t)(uint32_t)o->q[1]);
-        h = fnv(h, o->x); h = fnv(h, o->z);
-        for (k = 0; k < 3; ++k) { h = fnv(h, (uint64_t)(uint32_t)o->a[k].param); h = fnv(h, dbits(o->a[k].scale)); h = fnv(h, dbits(o->a[k].shift)); }
+        /* hash only the fields the gate actually uses: callers need not initialise the rest (r002 polemos P12) */
+        h = fnv(h, (uint64_t)(uint32_t)o->gate);
+        if (o->gate == HYQ_PAULI_ROT) { h = fnv(h, o->x); h = fnv(h, o->z); }
+        else { h = fnv(h, (uint64_t)(uint32_t)o->q[0]); if (is2q(o->gate)) h = fnv(h, (uint64_t)(uint32_t)o->q[1]); }
+        for (k = 0; k < gate_nang(o->gate); ++k) {
+            h = fnv(h, (uint64_t)(uint32_t)(o->a[k].param < 0 ? -1 : o->a[k].param));
+            if (o->a[k].param >= 0) h = fnv(h, dbits(o->a[k].scale));
+            h = fnv(h, dbits(o->a[k].shift));
+        }
     }
     return h;
 }
@@ -1231,6 +1349,25 @@ void hyq_compile_options_init(hyq_compile_options *opts) {
     opts->seed = 0;
 }
 
+/* device.h calibration contract, validated whether or not Pass 1 consumes the field (r002 polemos P01):
+   T1 > 0, 0 < T2 <= 2 T1, 0 < T2star <= 2 T1 (optional), ro_u/ro_d in [0, 1] with ro_u + ro_d < 1,
+   freq_ghz > 0 (optional), temperature_k finite; each array is optional only where device.h says so */
+static int bad_cal(const hyq_hardware *hw) {
+    int32_t q;
+    if (!isfinite(hw->temperature_k)) return 1;
+    for (q = 0; q < hw->nqubits; ++q) {
+        const double T1 = hw->T1 ? hw->T1[q] : 1.0;
+        if (hw->T1 && !(isfinite(T1) && T1 > 0.0)) return 1;
+        if (hw->T2 && !(isfinite(hw->T2[q]) && hw->T2[q] > 0.0 && (!hw->T1 || hw->T2[q] <= 2.0 * T1))) return 1;
+        if (hw->T2star && !(isfinite(hw->T2star[q]) && hw->T2star[q] > 0.0 && (!hw->T1 || hw->T2star[q] <= 2.0 * T1))) return 1;
+        if (hw->ro_u && !(hw->ro_u[q] >= 0.0 && hw->ro_u[q] <= 1.0)) return 1;
+        if (hw->ro_d && !(hw->ro_d[q] >= 0.0 && hw->ro_d[q] <= 1.0)) return 1;
+        if (hw->ro_u && hw->ro_d && !(hw->ro_u[q] + hw->ro_d[q] < 1.0)) return 1;
+        if (hw->freq_ghz && !(isfinite(hw->freq_ghz[q]) && hw->freq_ghz[q] > 0.0)) return 1;
+    }
+    return 0;
+}
+
 static int bad_dur(const double *a, int32_t n) {
     int32_t i;
     if (!a) return 0;
@@ -1256,7 +1393,10 @@ hyq_compiler *hyq_compiler_new(const hyq_hardware *hw, const hyq_compile_options
     if (!hw || !opts || opts->struct_size != sizeof(hyq_compile_options)) return NULL;
     if (opts->backend_kind != HYQ_COMPILER_QISKIT_C) return NULL; /* TKET co-route deferred */
     if (hw->nqubits < 1 || hw->nqubits > 4096 || hw->npairs < 0 || (hw->npairs > 0 && !hw->pairs)) return NULL;
-    if ((hw->native_mask >> HYQ_PAULI_ROT) != 0u) return NULL;
+    /* a directed edge list has at most n(n-1) entries; checked before pairs[] is read (r002 polemos P01) */
+    if ((int64_t)hw->npairs > (int64_t)hw->nqubits * (int64_t)(hw->nqubits - 1)) return NULL;
+    if (hw->native_mask == 0u || (hw->native_mask >> HYQ_PAULI_ROT) != 0u) return NULL;
+    if (bad_cal(hw)) return NULL;
     if (opts->opt_level < 0 || opts->opt_level > 3) return NULL;
     if (opts->dd_kind < HYQ_DD_NONE || opts->dd_kind > HYQ_DD_XY4) return NULL;
     if (!isfinite(opts->dd_min_idle_us) || opts->dd_min_idle_us < 0.0) return NULL;
@@ -1269,16 +1409,17 @@ hyq_compiler *hyq_compiler_new(const hyq_hardware *hw, const hyq_compile_options
     c = (hyq_compiler *)calloc(1, sizeof(*c));
     if (!c) return NULL;
     c->o = *opts; c->nq = n; c->npairs = hw->npairs; c->mask = hw->native_mask; c->vrz = hw->virtual_rz ? 1 : 0;
-    c->pairs = (int32_t *)malloc((size_t)(2 * hw->npairs + 1) * sizeof(int32_t));
+    c->pairs = (int32_t *)malloc((2 * (size_t)hw->npairs + 1) * sizeof(int32_t));
     c->edge = (int32_t *)malloc((size_t)n * (size_t)n * sizeof(int32_t));
     c->l2p = (int32_t *)malloc((size_t)n * sizeof(int32_t));
     c->p2l = (int32_t *)malloc((size_t)n * sizeof(int32_t));
     c->prev = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+    c->path = (int32_t *)malloc((size_t)n * sizeof(int32_t));
     c->dist = (double *)malloc((size_t)n * sizeof(double));
     c->vis = (int *)malloc((size_t)n * sizeof(int));
     c->o_layout = (int32_t *)malloc((size_t)n * sizeof(int32_t));
     c->eps2 = dupd(hw->eps2, hw->npairs); c->t1 = dupd(hw->t1, n); c->t2 = dupd(hw->t2, hw->npairs);
-    if (!c->pairs || !c->edge || !c->l2p || !c->p2l || !c->prev || !c->dist || !c->vis || !c->o_layout ||
+    if (!c->pairs || !c->edge || !c->l2p || !c->p2l || !c->prev || !c->path || !c->dist || !c->vis || !c->o_layout ||
         (hw->eps2 && !c->eps2) || (hw->t1 && !c->t1) || (hw->t2 && !c->t2)) { hyq_compiler_destroy(c); return NULL; }
     if (hw->npairs > 0) memcpy(c->pairs, hw->pairs, (size_t)(2 * hw->npairs) * sizeof(int32_t));
     for (i = 0; i < n * n; ++i) c->edge[i] = -1;
@@ -1340,13 +1481,17 @@ int hyq_compiler_run(void *compiler_self, const hyq_circuit *body, const hyq_cir
             }
         }
     }
-    /* Pass 2: fold */
+    /* Pass 2: fold. The folded program has ~fold * |P| ops and one segment per copy: cap it before allocating
+       (fold = INT32_MAX used to OOM / overflow segc; r002 polemos P12) */
+    if (s >= 0 && (double)fold * (double)(P.n ? P.n : 1) > (double)HQ_MAX_FOLDED_OPS)
+        s = fail(c, HYQ_E_ARG, "fold * pass-1 op count exceeds the folded-program cap (2^24 ops)");
     if (s >= 0) s = pass_fold(c, &P, &F, fold, &segc);
     /* Pass 3: twirl */
     if (s >= 0) s = pass_twirl(c, &F, &T);
     /* Pass 4: merge 1Q only (segment-local; also materialises twirl dressings) */
     if (s >= 0) s = ensure_scratch(c, T.n);
-    if (s >= 0) { int ch = 0; if (c->o.opt_level >= 1) { fuse_rz(&T); compact(&T); } s = merge_runs(c, &T, c->o.opt_level >= 1, &ch); }
+    if (s >= 0) { int ch = 0; if (c->o.opt_level >= 1) { fuse_rz(&T); compact(&T); } s = merge_runs(c, &T, c->o.opt_level >= 1, &ch);
+        if (s >= 0 && ch && c->o.opt_level >= 1 && fuse_rz(&T)) compact(&T); } /* re-synthesis can leave RZ next to RZ */
     /* Pass 5 + 6: ALAP schedule, DD */
     if (s >= 0) s = pass_schedule_dd(c, &T);
     if (s >= 0) s = emit_native(c, &T);
@@ -1388,18 +1533,28 @@ static const char *qasm_name(int32_t g) {
     }
 }
 
+static void qasm_pulse(const hyq_compiler *c, sbuf *b, int32_t q, int y) {
+    if (y && nat_has(c, HYQ_Y)) { sb_put(b, "y q[%d];\n", (int)q); return; }
+    if (y) sb_put(b, "rz(%.17g) q[%d];\n", -0.5 * HQ_PI, (int)q);
+    if (nat_has(c, HYQ_X)) sb_put(b, "x q[%d];\n", (int)q);
+    else sb_put(b, "sx q[%d];\nsx q[%d];\n", (int)q, (int)q);
+    if (y) sb_put(b, "rz(%.17g) q[%d];\n", 0.5 * HQ_PI, (int)q);
+}
+/* dd != 0 only when dd_fits() held: the sequence (built from native pulses) fits strictly inside the window */
 static void qasm_idle(const hyq_compiler *c, sbuf *b, int32_t q, double d, int dd) {
-    double tp = c->t1 ? c->t1[q] : 0.0;
     if (d <= 0.0) return;
-    if (dd && c->o.dd_kind == HYQ_DD_CPMG && d > 2 * tp) {
-        double f = d - 2 * tp;
-        sb_put(b, "delay[%.17gus] q[%d];\nx q[%d];\ndelay[%.17gus] q[%d];\nx q[%d];\ndelay[%.17gus] q[%d];\n",
-               f / 4, (int)q, (int)q, f / 2, (int)q, (int)q, f / 4, (int)q);
-    } else if (dd && c->o.dd_kind == HYQ_DD_XY4 && d > 4 * tp) {
-        double f = d - 4 * tp;
-        sb_put(b, "delay[%.17gus] q[%d];\nx q[%d];\ndelay[%.17gus] q[%d];\ny q[%d];\ndelay[%.17gus] q[%d];\n"
-                  "x q[%d];\ndelay[%.17gus] q[%d];\ny q[%d];\ndelay[%.17gus] q[%d];\n",
-               f / 8, (int)q, (int)q, f / 4, (int)q, (int)q, f / 4, (int)q, (int)q, f / 4, (int)q, (int)q, f / 8, (int)q);
+    if (dd && c->o.dd_kind == HYQ_DD_CPMG) {
+        const double f = d - 2.0 * dd_pulse_dur(c, q, 0);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 4, (int)q); qasm_pulse(c, b, q, 0);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 2, (int)q); qasm_pulse(c, b, q, 0);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 4, (int)q);
+    } else if (dd && c->o.dd_kind == HYQ_DD_XY4) {
+        const double f = d - 2.0 * dd_pulse_dur(c, q, 0) - 2.0 * dd_pulse_dur(c, q, 1);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 8, (int)q); qasm_pulse(c, b, q, 0);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 4, (int)q); qasm_pulse(c, b, q, 1);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 4, (int)q); qasm_pulse(c, b, q, 0);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 4, (int)q); qasm_pulse(c, b, q, 1);
+        sb_put(b, "delay[%.17gus] q[%d];\n", f / 8, (int)q);
     } else {
         sb_put(b, "delay[%.17gus] q[%d];\n", d, (int)q);
     }
@@ -1411,7 +1566,13 @@ int hyq_compiler_export_qasm3(const hyq_compiler *comp, const hyq_native *nat,
     sbuf b; size_t i; int32_t k; int has_ecr = 0, has_rzz = 0, has_prx = 0, *seen;
     if (!comp || !nat || !written) return HYQ_E_ARG;
     if (nat->nparams > 0 && !theta) return fail(c, HYQ_E_ARG, "theta required");
-    for (k = 0; k < nat->nparams; ++k) if (isnan(theta[k])) return fail(c, HYQ_E_ARG, "NaN theta");
+    for (k = 0; k < nat->nparams; ++k) if (!isfinite(theta[k])) return fail(c, HYQ_E_ARG, "non-finite theta");
+    /* every bound angle must be finite before anything is emitted (inf - inf, 1e308 + 1e308; r002 polemos P02) */
+    for (k = 0; k < nat->nangles; ++k) {
+        int32_t t; double v = nat->off[k];
+        for (t = nat->ptr[k]; t < nat->ptr[k + 1]; ++t) v += nat->coef[t] * theta[nat->idx[t]];
+        if (!isfinite(v)) return fail(c, HYQ_E_ARG, "bound angle is not finite");
+    }
     if (!buf && buf_cap != 0) return fail(c, HYQ_E_ARG, "buf == NULL requires buf_cap == 0 (sizing query)");
     for (i = 0; i < nat->nops; ++i) {
         has_ecr |= nat->gate[i] == HYQ_ECR; has_rzz |= nat->gate[i] == HYQ_RZZ; has_prx |= nat->gate[i] == HYQ_PRX;
@@ -1432,7 +1593,7 @@ int hyq_compiler_export_qasm3(const hyq_compiler *comp, const hyq_native *nat,
         for (j = 0; j < nq; ++j) {
             int32_t q = j ? nat->q1[i] : nat->q0[i];
             double d = nat->idle_before ? nat->idle_before[2 * i + j] : 0.0;
-            qasm_idle(c, &b, q, d, dd && seen[q] && d >= c->o.dd_min_idle_us);
+            qasm_idle(c, &b, q, d, dd && seen[q] && dd_fits(c, q, d));
             seen[q] = 1;
         }
         sb_put(&b, "%s", qasm_name(g));
@@ -1464,7 +1625,7 @@ const char *hyq_compiler_error(const hyq_compiler *comp) { return comp ? comp->e
 void hyq_compiler_destroy(hyq_compiler *c) {
     if (!c) return;
     free(c->pairs); free(c->eps2); free(c->t1); free(c->t2); free(c->edge);
-    free(c->l2p); free(c->p2l); free(c->prev); free(c->dist); free(c->vis);
+    free(c->l2p); free(c->p2l); free(c->prev); free(c->path); free(c->dist); free(c->vis);
     free(c->run); free(c->ins_head); free(c->ins_tail); free(c->ins_next); free(c->pool.v);
     { int k; for (k = 0; k < P1_CACHE; ++k) { free(c->p1[k].P.v); free(c->p1[k].l2p); } }
     free(c->o_gate); free(c->o_q0); free(c->o_q1); free(c->o_ab); free(c->o_ptr); free(c->o_idx); free(c->o_layout);

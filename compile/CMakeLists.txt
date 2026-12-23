@@ -13,4 +13,7 @@ endif()
 enable_testing()
 add_executable(test_compile tests/test_compile.c)
 target_link_libraries(test_compile PRIVATE hyq_compile hyq_core m)
+if(DEFINED ENV{QISKIT_C_ROOT} AND EXISTS "$ENV{QISKIT_C_ROOT}/include/qiskit.h")
+    target_compile_definitions(test_compile PRIVATE HYQ_HAVE_QISKIT_C=1)  # test banner/paths match the library
+endif()
 add_test(NAME compile_kill_gate COMMAND test_compile)

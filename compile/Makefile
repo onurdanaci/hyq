@@ -32,7 +32,7 @@ $(BUILD)/libhyq_compile.a: $(BUILD)/hyq_compile.o
 	ar rcs $@ $^
 
 $(BUILD)/test_compile: tests/test_compile.c $(BUILD)/libhyq_compile.a $(BUILD)/libhyq_core.a
-	$(CC) $(CFLAGS) tests/test_compile.c $(BUILD)/libhyq_compile.a $(BUILD)/libhyq_core.a $(QK_LIBS) -lm -o $@
+	$(CC) $(CFLAGS) $(QK_CFLAGS) tests/test_compile.c $(BUILD)/libhyq_compile.a $(BUILD)/libhyq_core.a $(QK_LIBS) -lm -o $@
 
 test: $(BUILD)/test_compile
 	$(BUILD)/test_compile

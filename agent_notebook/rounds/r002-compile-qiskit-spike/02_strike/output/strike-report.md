@@ -119,3 +119,57 @@ All rows meet the gate of ‖Δψ‖ ≤ 1e-10 and ancilla ≤ 1e-12.
 - **1Q parametric fusion** covers co-axial affine RZ addition and constant-run re-synthesis. Pauli/Clifford pull-through of constants across parametric rotations is not implemented. That is a missed optimisation, not a correctness issue.
 - **Qiskit-path limits.** When `nparams > 64` the Qiskit path falls back to the built-in router, because the parser holds 64 symbols. Each affine angle holds at most 8 θ terms; overflow just stops fusion.
 - **`hyq_compiler_error`** is per compiler and not thread-safe. A compiler instance must not be shared across threads.
+
+---
+
+## Re-strike 1 (after Carbon `03_polemos` fail @ `54e7c34`: 4 hold / 8 broken)
+
+All fixes are in `compile/src/hyq_compile.c`, with test-build flags in `compile/Makefile` and `compile/CMakeLists.txt`; no header was touched.
+
+### Carbon's driver gives 10 hold / 2 broken, and both remaining failures are defects in the probe file
+These are in `compile/tests/test_polemos_compile.c`, which is Carbon's file; I did not edit it.
+
+- **P07, second half (SWAP):** the probe calls `hyq_compiler_destroy(c)` and *then* reads `nat->nops`. `nat` points into the destroyed compiler. ASan reports `heap-use-after-free` inside the probe on laptop-01 and laptop-02, and MallocScribble gives nops = 0x5555….
+- **P11, first half (300q line):** the probe fills `d.pairs[]` *before* `init_dev()`, whose first statement is `memset(d, 0, …)`. Every edge becomes (0,0), and `hyq_compiler_new` correctly rejects self-loops, returning NULL; then `hyq_compiler_run(NULL, …)` = −1. The audit's "path[256] truncation" diagnosis was never reached. The truncation was still a real limit and is fixed (see below).
+- **P11, second half on the Qiskit path:** "disconnected CX(0,2) returned 0". On edges (0,1),(2,3), Qiskit's layout can place logical 0 and 2 on one connected pair, so HYQ_OK is correct. Only the built-in router's trivial layout makes this unroutable. Truly unroutable programs are now `HYQ_E_UNSUPPORTED` on both paths (#9 below).
+- **Evidence:** with exactly those two probe lines corrected (scratch copy, not committed), P07 and P11 **hold** under ASan+UBSan on laptop-01 (gcc), laptop-02 (clang, built-in and Qiskit) and the Air (UBSan + Guard Malloc). Requested probe fixes: read `nat->nops` before destroy (P07), and move the edge loop after `init_dev` (P11).
+
+### Blockers and fixes
+| Blocker | Fix |
+|---|---|
+| #1 P01: hw validation | `bad_cal()` checks T1 > 0; 0 < T2, T2star ≤ 2·T1; ro_u, ro_d ∈ [0,1] with sum < 1; freq > 0; finite temperature; `native_mask ≠ 0`. It runs before `pairs[]` is read, and `npairs ≤ n(n−1)`. The allocation size is computed in `size_t`. |
+| #2 P02: QASM3 inf/nan | `!isfinite(theta)`, plus a pre-pass that binds every angle and rejects non-finite values before anything is emitted. |
+| #3 P03: trailing and spectator idles | The scheduler appends a terminal `RZ(0)` carrier per layout qubit that idles before the makespan T, carrying the window in `idle_before`. Touched qubits get DD-tagged when it fits; never-touched ground-state qubits do not. This needs a native virtual RZ, the same rule as the existing 2Q-split DD carrier; otherwise trailing idles are not representable in `hyq_native` (no ABI change). |
+| #4 P04: DD physics | DD pulses use native gates only: X = `x`, else `sx; sx`; Y = `y`, else `rz(−π/2); X; rz(π/2)`. Tagging and QASM3 require `dd_fits()`: the window reaches `dd_min_idle_us` **and** the whole sequence fits. Exposed by #3: XY4 on Eagle used to emit a raw `y`. |
+| #5 P05: zyz near π | Probe holds; no change. |
+| #6 P06: SX fold with `virtual_rz = 0`; S/SDG | If G† needs more physical pulses than G, the fold uses G·(P·P)^k with P a native self-inverse pulse (X, else Y). The unitary is exact and the pulse count scales exactly 3×/5×. `S`↔`SDG` is used only when native; otherwise it is synthesized. |
+| #7 P07: PRX, reverse SWAP | PRX lowering, both parametric and constant: U3(t,p,l) ≅ PRX(t, p+π/2)·RZ(p)·RZ(l). Without RZ, RZ(γ) ≅ PRX(π, γ/2)·PRX(π, 0). A native SWAP is placed on a reverse edge. A native SWAP now stays in the Qiskit `QkTarget`, and duplicate directed pairs are skipped there. |
+| #8 P08: twirl absorption, flags, RZ fusion | At opt_level 0, `merge_runs` re-synthesizes only runs containing a twirl/Clifford K_C1 (absorption without other optimization). Twirl dressings inherit FOLDED. `fuse_rz` runs again after `merge_runs`. |
+| #9 Qiskit C findings | A union-find routability pre-check returns `HYQ_E_UNSUPPORTED` when no layout can route (largest interaction component larger than the largest coupling component; covers npairs = 0). `noise_aware = 0` now passes zero error to the target. P09 (cache thrash) and P10 (10 affine terms, θ = 1e5) already held. **Residual:** the precision of `qk_param_str` is Qiskit's string formatting; the parsed coefficients are covered by the Qiskit-path state sweep (worst 3.5e-14). |
+| #10 P11/P12 | `path[256]` is replaced by an nq-sized buffer. `fold × |pass 1| ≤ 2^24` ops is checked before folding (INT32_MAX returns −1 immediately; the segment counter stays in range). `circ_hash` hashes only the fields the gate uses. |
+| Makefile/CMake | The test build gets `-DHYQ_HAVE_QISKIT_C=1` when `QISKIT_C_ROOT` is set, so the banner and paths match the library. |
+
+### New regression tests in my suite (each fails on the pre-fix source)
+- XY4 pulses native-only (no raw `y` on Heron).
+- Reverse-edge native SWAP compiles to 1 op.
+- CZ+PRX without RZ is exact.
+- CX(0,265) on a 300-qubit line.
+- Unroutable programs return UNSUPPORTED on both paths.
+- A fourth sweep topology, `synthetic_iqm_prx` (CZ + PRX + virtual RZ): 15,360 compiles in total.
+
+### Re-strike runs (final source)
+| Run | Host / Pass 1 | My kill gate | Carbon's driver | P07/P11 with probe defects corrected |
+|---|---|---|---|---|
+| [20261223T191228Z-laptop-01-restrike-final-asan-gcc](../../../../../runs/20261223T191228Z-laptop-01-restrike-final-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4, built-in | PASS (test + ASan): 15360 compiles, worst 1.55e-14, 0 failures | 10/2 (probe UAF + probe memset) | both HOLD |
+| [20261223T191305Z-laptop-02-restrike-final-asan-clang-builtin](../../../../../runs/20261223T191305Z-laptop-02-restrike-final-asan-clang-builtin/CONTEXT.md) | laptop-02 clang 23, built-in | PASS: worst 1.30e-14 | 10/2 (same) | both HOLD |
+| [20261223T191431Z-laptop-02-restrike-final2-asan-clang-qiskit](../../../../../runs/20261223T191431Z-laptop-02-restrike-final2-asan-clang-qiskit/CONTEXT.md) | laptop-02 clang 23, **Qiskit C 2.6.3** | PASS: worst 3.54e-14 | 10/2 (same; P11's Qiskit half is the layout point above) | P07 HOLD |
+
+Earlier runs of this re-strike, superseded by the table above:
+- [190948Z laptop-01](../../../../../runs/20261223T190948Z-laptop-01-restrike-asan-gcc/CONTEXT.md)
+- [191024Z laptop-02 built-in](../../../../../runs/20261223T191024Z-laptop-02-restrike-asan-clang-builtin/CONTEXT.md)
+- [191042Z laptop-02 Qiskit](../../../../../runs/20261223T191042Z-laptop-02-restrike-asan-clang-qiskit/CONTEXT.md)
+- [191322Z laptop-02 Qiskit](../../../../../runs/20261223T191322Z-laptop-02-restrike-final-asan-clang-qiskit/CONTEXT.md), before the `noise_aware` fix.
+
+Other checks:
+- **Air (clang 15):** `make -C compile test` passes; the driver gives 10/2 (same two). `check_boundaries.py` passes.
+- **Open:** alice3 unreachable.

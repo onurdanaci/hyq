@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T190948Z-laptop-01-restrike-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r002-compile-qiskit-spike",
+  "commit": "7152dd0",
+  "exit_code": 0,
+  "elapsed_seconds": 36.369,
+  "command": "sh ~/hyq_work/probefix/gate.sh gcc"
+}

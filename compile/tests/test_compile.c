@@ -44,7 +44,7 @@ static void topo_init(topo *t) {
     t->hw.t1 = t->t1; t->hw.eps1 = t->eps1; t->hw.pairs = t->pairs; t->hw.eps2 = t->eps2; t->hw.t2 = t->t2;
 }
 
-static topo T_HERON, T_EAGLE, T_OURENSE;
+static topo T_HERON, T_EAGLE, T_OURENSE, T_IQM;
 static void topo_set(topo *t, const char *name, int32_t nq, uint32_t mask, const int32_t *pairs, int32_t npairs) {
     memset(t, 0, sizeof(*t));
     t->name = name; t->nq = nq; t->npairs = npairs; t->mask = mask;
@@ -58,8 +58,11 @@ static void topos_build(void) {
     topo_set(&T_HERON, "synthetic_heron", 6, B(HYQ_CZ) | B(HYQ_RZZ) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X), heron, 6);
     topo_set(&T_EAGLE, "synthetic_eagle", 6, B(HYQ_ECR) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X), eagle, 6);
     topo_set(&T_OURENSE, "synthetic_ourense", 5, B(HYQ_CX) | B(HYQ_U3) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X), ourense, 4);
+    { static const int32_t iqm[] = {1, 0, 1, 2, 3, 2, 3, 4};               /* CZ + PRX (+ virtual RZ): IQM-style star/line */
+      topo_set(&T_IQM, "synthetic_iqm_prx", 5, B(HYQ_CZ) | B(HYQ_PRX) | B(HYQ_RZ), iqm, 4); }
 }
-static topo *TOPOS[3] = {&T_HERON, &T_EAGLE, &T_OURENSE};
+#define NTOPO 4
+static topo *TOPOS[NTOPO] = {&T_HERON, &T_EAGLE, &T_OURENSE, &T_IQM};
 
 /* ------------------------------------------------------------------ reference execution */
 static hyq_backend *g_ref;
@@ -187,7 +190,7 @@ static void sweep_state(void) {
     hyq_op body_ops[256], logic_ops[64];
     double *psi = (double *)malloc(sizeof(double) * 2 * (1u << NLOG));
     long runs = 0;
-    for (ti = 0; ti < 3; ++ti) for (pt = 0; pt < 2; ++pt) for (opt = 0; opt <= 3; ++opt) {
+    for (ti = 0; ti < NTOPO; ++ti) for (pt = 0; pt < 2; ++pt) for (opt = 0; opt <= 3; ++opt) {
         topo *t = TOPOS[ti]; hyq_compile_options o; hyq_compiler *c;
         hyq_compile_options_init(&o);
         o.opt_level = opt; o.pauli_twirl_2q = pt; o.seed = 1234u + (uint64_t)ti; o.noise_aware = opt & 1;
@@ -242,7 +245,7 @@ static void sweep_state(void) {
 static void test_fold_counts(void) {
     int ti, ci, f1q;
     hyq_op ops[64];
-    for (ti = 0; ti < 3; ++ti) for (f1q = 0; f1q < 2; ++f1q) for (ci = 0; ci < 6; ++ci) {
+    for (ti = 0; ti < NTOPO; ++ti) for (f1q = 0; f1q < 2; ++f1q) for (ci = 0; ci < 6; ++ci) {
         topo *t = TOPOS[ti]; hyq_compile_options o; hyq_compiler *c; hyq_circuit body;
         const hyq_native *n = NULL; size_t q2[3]; int nv[3], fi, k; size_t nf[3];
         static const int32_t folds[3] = {1, 3, 5};
@@ -384,7 +387,8 @@ static void test_qasm_dd(void) {
         CHECK(count_sub(buf, "gate ecr") == 1, "ecr defined");
         CHECK(strstr(buf, "delay[") != NULL, "delays emitted");
         if (dk == HYQ_DD_CPMG) CHECK(count_sub(buf, "\nx q[") >= 2, "CPMG pulses");
-        if (dk == HYQ_DD_XY4) CHECK(count_sub(buf, "\ny q[") >= 2, "XY4 pulses");
+        /* Heron has no native Y: XY4 Y pulses are rz(-pi/2); x; rz(pi/2) (polemos P04), never a raw y */
+        if (dk == HYQ_DD_XY4) CHECK(count_sub(buf, "\nx q[") >= 4 && count_sub(buf, "\ny q[") == 0, "XY4 pulses native-only");
         if (dk == HYQ_DD_XY4) printf("--- QASM3 sample (XY4, %zu bytes) ---\n%.600s...\n", w, buf);
         free(buf);
         hyq_compiler_destroy(c);
@@ -424,6 +428,87 @@ static void test_cache_content(void) {
     hyq_compiler_destroy(c);
 }
 
+/* native variants (r002 polemos P07): reverse-edge native SWAP; PRX without RZ for constant 1Q gates */
+static void test_native_variants(void) {
+    static const int32_t rev[] = {1, 0}, line[] = {0, 1};
+    topo t; hyq_compile_options o; hyq_compiler *c; const hyq_native *n = NULL; hyq_circuit circ; hyq_op ops[6];
+    double psi[2 * 4], anc = 0.0, err; int k;
+    memset(ops, 0, sizeof(ops));
+    for (k = 0; k < 6; ++k) { int j; for (j = 0; j < 3; ++j) ops[k].a[j].param = -1; }
+    hyq_compile_options_init(&o); o.opt_level = 1;
+    topo_set(&t, "swap_rev", 2, B(HYQ_SWAP) | B(HYQ_U3), rev, 1);
+    c = hyq_compiler_new(&t.hw, &o);
+    ops[0].gate = HYQ_SWAP; ops[0].q[0] = 0; ops[0].q[1] = 1;
+    circ.id = 7001; circ.nqubits = 2; circ.nparams = 0; circ.nops = 1; circ.ops = ops;
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_OK && n->nops == 1 && n->gate[0] == HYQ_SWAP &&
+          n->q0[0] == 1 && n->q1[0] == 0, "native SWAP on reverse edge is one op");
+    hyq_compiler_destroy(c);
+    /* CZ + PRX only (no RZ): constant H, S, RZ(0.3), RX(0.2) on q0, CZ, H on q1 */
+    topo_set(&t, "prx_only", 2, B(HYQ_CZ) | B(HYQ_PRX), line, 1);
+    c = hyq_compiler_new(&t.hw, &o);
+    ops[0].gate = HYQ_H; ops[0].q[0] = 0;
+    ops[1].gate = HYQ_S; ops[1].q[0] = 0;
+    ops[2].gate = HYQ_RZ; ops[2].q[0] = 0; ops[2].a[0].shift = 0.3;
+    ops[3].gate = HYQ_RX; ops[3].q[0] = 0; ops[3].a[0].shift = 0.2;
+    ops[4].gate = HYQ_CZ; ops[4].q[0] = 0; ops[4].q[1] = 1;
+    ops[5].gate = HYQ_H; ops[5].q[0] = 1;
+    circ.id = 7002; circ.nops = 6;
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_OK, "CZ+PRX (no RZ) compiles constant 1Q gates");
+    if (c && n && exact_state(&circ, NULL, psi) == HYQ_OK) {
+        size_t i; int only = 1;
+        for (i = 0; i < n->nops; ++i) only &= n->gate[i] == HYQ_PRX || n->gate[i] == HYQ_CZ;
+        err = compare(n, NULL, psi, &anc);
+        CHECK(only && err < 1e-12 && anc < 1e-12, "PRX-only lowering exact (err %.2e, native-only %d)", err, only);
+    }
+    hyq_compiler_destroy(c);
+}
+
+/* long routes (r002 polemos P11): CX(0, 265) on a 300-qubit line needs a 266-node path (old fixed path[256]) */
+static void test_long_route(void) {
+    static int32_t pairs[2 * 299]; static double t1[300], e1[300], e2[299], t2[299];
+    hyq_hardware hw; hyq_compile_options o; hyq_compiler *c; const hyq_native *n = NULL; hyq_circuit circ; hyq_op op;
+    int i, ok = 1; size_t k;
+    memset(&hw, 0, sizeof(hw)); memset(&op, 0, sizeof(op));
+    for (i = 0; i < 300; ++i) { t1[i] = 0.035; e1[i] = 2e-4; }
+    for (i = 0; i < 299; ++i) { pairs[2 * i] = i; pairs[2 * i + 1] = i + 1; e2[i] = 0.01; t2[i] = 0.3; }
+    hw.nqubits = 300; hw.npairs = 299; hw.native_mask = B(HYQ_CX) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X); hw.virtual_rz = 1;
+    hw.t1 = t1; hw.eps1 = e1; hw.pairs = pairs; hw.eps2 = e2; hw.t2 = t2;
+    hyq_compile_options_init(&o);
+    c = hyq_compiler_new(&hw, &o);
+    CHECK(c != NULL, "300q line compiler");
+    op.gate = HYQ_CX; op.q[0] = 0; op.q[1] = 265; op.a[0].param = op.a[1].param = op.a[2].param = -1;
+    circ.id = 7100; circ.nqubits = 270; circ.nparams = 0; circ.nops = 1; circ.ops = &op;
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_OK, "CX(0,265) on 300q line routes");
+    if (c && n) {
+        for (k = 0; k < n->nops; ++k) if (n->gate[k] == HYQ_CX && abs(n->q0[k] - n->q1[k]) != 1) ok = 0;
+        CHECK(ok && abs(n->layout[0] - n->layout[265]) <= 265, "every routed CX is on a line edge");
+    }
+    hyq_compiler_destroy(c);
+}
+
+/* unroutable programs (r002 polemos #9) are HYQ_E_UNSUPPORTED on both Pass-1 paths: an interaction chain of 3 on
+   two disconnected 2-qubit components, and any 2Q gate with npairs == 0 */
+static void test_unroutable(void) {
+    static const int32_t two[] = {0, 1, 2, 3};
+    topo t; hyq_compile_options o; hyq_compiler *c; const hyq_native *n = NULL; hyq_circuit circ; hyq_op ops[2];
+    int k, j;
+    memset(ops, 0, sizeof(ops));
+    for (k = 0; k < 2; ++k) for (j = 0; j < 3; ++j) ops[k].a[j].param = -1;
+    ops[0].gate = HYQ_CX; ops[0].q[0] = 0; ops[0].q[1] = 1;
+    ops[1].gate = HYQ_CX; ops[1].q[0] = 1; ops[1].q[1] = 2;
+    hyq_compile_options_init(&o);
+    topo_set(&t, "split", 4, B(HYQ_CX) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X), two, 2);
+    c = hyq_compiler_new(&t.hw, &o);
+    circ.id = 7200; circ.nqubits = 4; circ.nparams = 0; circ.nops = 2; circ.ops = ops;
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_E_UNSUPPORTED, "3-chain on split 2+2 map is UNSUPPORTED");
+    hyq_compiler_destroy(c);
+    topo_set(&t, "nopairs", 3, B(HYQ_CX) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X), two, 0);
+    c = hyq_compiler_new(&t.hw, &o);
+    circ.id = 7201; circ.nqubits = 3; circ.nops = 1;
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_E_UNSUPPORTED, "2Q gate with npairs == 0 is UNSUPPORTED");
+    hyq_compiler_destroy(c);
+}
+
 int main(void) {
     topos_build();
 #ifdef HYQ_HAVE_QISKIT_C
@@ -439,6 +524,9 @@ int main(void) {
     test_qasm_dd();
     test_twirl_keys();
     test_cache_content();
+    test_native_variants();
+    test_long_route();
+    test_unroutable();
     sweep_state();
     g_ref->destroy(g_ref->self);
     printf("compile checks: %ld, failures: %d\n", g_checks, g_fail);
