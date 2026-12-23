@@ -246,7 +246,7 @@ int hyq_gauss_newton_step(size_t m, size_t n, const double *J_row_major, const d
     const double *J = J_row_major, *r = residual;
     size_t rows, mn, i, j, k, it;
     int er = 0, status = HYQ_OK, *ec = NULL;
-    double jmax = 0.0, rmx = 0.0, sl, rdmax = 0.0, gn, jf, rf;
+    double jmax = 0.0, rmx = 0.0, rmn = 0.0, sl, rdmax = 0.0, gn, jf, rf;
     double *A = NULL, *Js = NULL, *rs = NULL, *b = NULL, *x = NULL, *e = NULL, *g = NULL, *y = NULL, *xc = NULL, *gc = NULL, *dk = NULL, *dl = NULL;
 
     if (!J || !r || !step_out || m == 0 || n == 0) return HYQ_E_ARG;
@@ -258,13 +258,25 @@ int hyq_gauss_newton_step(size_t m, size_t n, const double *J_row_major, const d
     if (rows < m || rows > SIZE_MAX / n || rows * n > SIZE_MAX / sizeof(double)) return HYQ_E_NUMERIC;
     mn = m * n;
     for (i = 0; i < mn; ++i) { if (!isfinite(J[i])) return HYQ_E_NUMERIC; if (fabs(J[i]) > jmax) jmax = fabs(J[i]); }
-    for (i = 0; i < m; ++i) { if (!isfinite(r[i])) return HYQ_E_NUMERIC; if (fabs(r[i]) > rmx) rmx = fabs(r[i]); }
+    for (i = 0; i < m; ++i) {
+        if (!isfinite(r[i])) return HYQ_E_NUMERIC;
+        if (fabs(r[i]) > rmx) rmx = fabs(r[i]);
+        if (r[i] != 0.0 && (rmn == 0.0 || fabs(r[i]) < rmn)) rmn = fabs(r[i]);
+    }
     if (jmax == 0.0) { /* J == 0: the damped step is exactly 0, the undamped system is singular */
         if (damping == 0.0) return HYQ_E_NUMERIC;
         for (k = 0; k < n; ++k) step_out[k] = 0.0;
         return HYQ_OK;
     }
-    if (rmx > 0.0) (void)frexp(rmx, &er);
+    /* r exponent (r004 re-audit W3-2): midway between the largest and smallest nonzero |r_i| so a residual spanning
+       > 1022 binades keeps its small entries normal; clamped so the largest scaled entry stays <= 2^500. A shift
+       of r by 2^s shifts er by exactly s (scale-equivariant) */
+    if (rmx > 0.0) {
+        int eh, el, sum;
+        (void)frexp(rmx, &eh); (void)frexp(rmn, &el);
+        sum = eh + el; er = sum >= 0 ? sum / 2 : -((1 - sum) / 2); /* floor(sum / 2) */
+        if (er < eh - 500) er = eh - 500;
+    }
     sl = sqrt(damping); /* finite: damping <= DBL_MAX */
 
     A = (double *)malloc(rows * n * sizeof(double));
@@ -282,8 +294,14 @@ int hyq_gauss_newton_step(size_t m, size_t n, const double *J_row_major, const d
     ec = (int *)malloc(n * sizeof(int));
     if (!A || !Js || !rs || !b || !x || !xc || !e || !g || !gc || !y || !dk || !dl || !ec) { status = HYQ_E_MEMORY; goto out; }
 
-    /* per-column exponents of the augmented column maxima */
-    for (k = 0; k < n; ++k) {
+    /* column exponents. Undamped (r004 re-audit W3-1): one exponent for every column, so R is J's own R up to a
+       power of two and Brief section 3's rank check |R_kk| <= 1e-14 max|R_ii| applies unchanged. Damped: per-column
+       exponents of the augmented column maxima max(max_i |J_ik|, sqrt(lambda)) */
+    if (damping == 0.0) {
+        int ej = 0;
+        (void)frexp(jmax, &ej);
+        for (k = 0; k < n; ++k) { ec[k] = ej; dk[k] = 0.0; dl[k] = 0.0; }
+    } else for (k = 0; k < n; ++k) {
         double cm = sl;
         for (i = 0; i < m; ++i) cm = fmax(cm, fabs(J[i * n + k]));
         ec[k] = 0;

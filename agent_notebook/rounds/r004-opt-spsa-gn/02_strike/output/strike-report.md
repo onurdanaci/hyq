@@ -128,3 +128,25 @@ Carbon's driver now gives **12 hold / 0 broken** on the Air (UBSan + Guard Mallo
 |---|---|---|
 | [20261223T195030Z-laptop-01-restrike2-asan-gcc](../../../../../runs/20261223T195030Z-laptop-01-restrike2-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4 | pass: test + ASan + driver **12/0**; gate 9.47e-12 |
 | [20261223T195033Z-laptop-02-restrike2-asan-clang](../../../../../runs/20261223T195033Z-laptop-02-restrike2-asan-clang/CONTEXT.md) | laptop-02 clang 23 | pass: test + ASan + driver **12/0**; gate 9.93e-12 |
+
+---
+
+## Re-strike 3 (after Carbon re-audit #2 @ `b96dd8d`: 12 hold / 1 broken; W3-1, W3-2)
+
+| Blocker | Fix (`opt/src/hyq_opt.c`) |
+|---|---|
+| W3-1 / P13a,b: per-column scaling at λ = 0 equilibrated away Brief §3's undamped rank check (diag(1, 1e-16) returned HYQ_OK; a rank-deficient 3×2 gave ne_rel 0.12) | Undamped, every column now shares one exponent `frexp(max|J|)`, so R is J's own R up to a power of two and `|R_kk| ≤ 1e-14·max|R_ii|` applies unchanged. Per-column exponents are used only when λ > 0. |
+| W3-2 / P13c: scaling r by its maximum alone flushed the small entries of a 330-decade residual to 0 under damping | The r exponent is floor((e_max + e_min)/2) over the nonzero \|r_i\|, clamped to ≥ e_max − 500 (Carbon's form). A shift of r by 2^s shifts it by exactly s, so bitwise scale-equivariance is kept. |
+
+- **Regressions in `test_opt.c`, all failing on `b96dd8d`:**
+  - undamped diag(1, 1e-16) → −3 with `step_out` untouched;
+  - the probe's rank-deficient 3×2 → −3 with `step_out` untouched;
+  - J = diag(1e-300, 1e30), r = (1e300, 1e-30), λ = 1 → (−1, −1e-60).
+- **Kill gate unchanged:** κ = 1e5 worst 9.93e-12; the bitwise equilibration test holds.
+
+| Run | Host | Result |
+|---|---|---|
+| [20261223T200201Z-laptop-01-restrike3-asan-gcc](../../../../../runs/20261223T200201Z-laptop-01-restrike3-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4 | test + ASan + driver **13/0** |
+| [20261223T200204Z-laptop-02-restrike3-asan-clang](../../../../../runs/20261223T200204Z-laptop-02-restrike3-asan-clang/CONTEXT.md) | laptop-02 clang 23 | test + ASan + driver **13/0** |
+
+Air (UBSan + Guard Malloc): driver **13/0**; `make -C opt test` all pass.

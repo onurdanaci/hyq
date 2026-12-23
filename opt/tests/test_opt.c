@@ -198,6 +198,17 @@ static void test_gauss_newton(void) {
           free(Jq); free(rq); free(Jt); free(rt);
       }
       printf("gn equilibration: bitwise scale-equivariant over 2^-540..2^500 (incl. 1e154/1e-165 regimes)\n"); }
+    /* undamped rank check on J's own R (r004 re-audit W3-1): diag(1, 1e-16) and a rank-deficient 3x2 are -3, untouched */
+    { const double Jd[4] = { 1.0, 0.0, 0.0, 1e-16 }, rd[2] = { 1.0, 1.0 };
+      const double Jk3[6] = { 1.0, 1.1e-15, 1.0, 2.3e-15, 1.0, 1.1e-15 }, rr3[3] = { 1.0, 0.3, -1.3 };
+      double sd[2] = { 7.0, 8.0 };
+      CHECK(hyq_gauss_newton_step(2, 2, Jd, rd, 0.0, sd) == HYQ_E_NUMERIC && sd[0] == 7.0 && sd[1] == 8.0, "undamped diag(1, 1e-16) rank-deficient");
+      CHECK(hyq_gauss_newton_step(3, 2, Jk3, rr3, 0.0, sd) == HYQ_E_NUMERIC && sd[0] == 7.0 && sd[1] == 8.0, "undamped 3x2 rank-deficient"); }
+    /* residual spanning 330 decades (r004 re-audit W3-2): J = diag(1e-300, 1e30), r = (1e300, 1e-30), lam = 1 -> (-1, -1e-60) */
+    { const double Jw[4] = { 1e-300, 0.0, 0.0, 1e30 }, rw[2] = { 1e300, 1e-30 };
+      double sw[2];
+      CHECK(hyq_gauss_newton_step(2, 2, Jw, rw, 1.0, sw) == HYQ_OK && fabs(sw[0] + 1.0) < 1e-15 && fabs(sw[1] / -1e-60 - 1.0) < 1e-14,
+            "wide-r damped step (%.17g, %.17g)", sw[0], sw[1]); }
     /* per-column damping (r004 re-audit W2-1/W2-2): diag(1e170, 1), r = (1, 1), lam = 1 -> s = (-1e-170 / (1 + 1e-340), -1/2) */
     { const double Jd[4] = { 1e170, 0.0, 0.0, 1.0 }, rd[2] = { 1.0, 1.0 };
       double sd[2];

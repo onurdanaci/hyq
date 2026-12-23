@@ -68,3 +68,5 @@
 - [20261223T195852Z-laptop-01-restrike2-asan-gcc](20261223T195852Z-laptop-01-restrike2-asan-gcc/CONTEXT.md) - laptop-01 (r002-compile-qiskit-spike): restrike2-asan-gcc [34.991s] (pass)
 - [20261223T195852Z-laptop-02-restrike2-asan-clang-qiskit](20261223T195852Z-laptop-02-restrike2-asan-clang-qiskit/CONTEXT.md) - laptop-02 (r002-compile-qiskit-spike): restrike2-asan-clang-qiskit [46.915s] (pass)
 - [20261223T195939Z-laptop-02-restrike2-asan-clang-builtin](20261223T195939Z-laptop-02-restrike2-asan-clang-builtin/CONTEXT.md) - laptop-02 (r002-compile-qiskit-spike): restrike2-asan-clang-builtin [15.305s] (pass)
+- [20261223T200201Z-laptop-01-restrike3-asan-gcc](20261223T200201Z-laptop-01-restrike3-asan-gcc/CONTEXT.md) - laptop-01 (r004-opt-spsa-gn): restrike3-asan-gcc [2.328s] (pass)
+- [20261223T200204Z-laptop-02-restrike3-asan-clang](20261223T200204Z-laptop-02-restrike3-asan-clang/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): restrike3-asan-clang [2.827s] (pass)
