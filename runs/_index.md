@@ -110,3 +110,7 @@
 - [20261223T230302Z-laptop-02-restrike1-ctest](20261223T230302Z-laptop-02-restrike1-ctest/CONTEXT.md) - laptop-02 (r009-alg-qkernel): restrike1-ctest [38.95s] (pass)
 - [20261223T231654Z-laptop-01-restrike2-gcc](20261223T231654Z-laptop-01-restrike2-gcc/CONTEXT.md) - laptop-01 (r009-alg-qkernel): restrike2-gcc [18.005s] (pass)
 - [20261223T231654Z-laptop-02-restrike2-clang](20261223T231654Z-laptop-02-restrike2-clang/CONTEXT.md) - laptop-02 (r009-alg-qkernel): restrike2-clang [8.443s] (pass)
+- [20261223T233622Z-laptop-01-strike-gcc](20261223T233622Z-laptop-01-strike-gcc/CONTEXT.md) - laptop-01 (r011-opt-cmaes-cobyla): strike-gcc [3.754s] (pass)
+- [20261223T233622Z-laptop-02-strike-clang](20261223T233622Z-laptop-02-strike-clang/CONTEXT.md) - laptop-02 (r011-opt-cmaes-cobyla): strike-clang [3.467s] (pass)
+- [20261223T233711Z-laptop-01-strike2-gcc](20261223T233711Z-laptop-01-strike2-gcc/CONTEXT.md) - laptop-01 (r011-opt-cmaes-cobyla): strike2-gcc [3.816s] (pass)
+- [20261223T233711Z-laptop-02-strike2-clang](20261223T233711Z-laptop-02-strike2-clang/CONTEXT.md) - laptop-02 (r011-opt-cmaes-cobyla): strike2-clang [2.834s] (pass)
