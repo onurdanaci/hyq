@@ -105,3 +105,6 @@
 - [20261223T223701Z-laptop-02-restrike1-clang](20261223T223701Z-laptop-02-restrike1-clang/CONTEXT.md) - laptop-02 (r008-alg-hhl): restrike1-clang [637.212s] (pass)
 - [20261223T224759Z-laptop-01-restrike1-gcc2](20261223T224759Z-laptop-01-restrike1-gcc2/CONTEXT.md) - laptop-01 (r008-alg-hhl): restrike1-gcc2 [17.434s] (pass)
 - [20261223T224759Z-laptop-02-restrike1-clang2](20261223T224759Z-laptop-02-restrike1-clang2/CONTEXT.md) - laptop-02 (r008-alg-hhl): restrike1-clang2 [9.234s] (pass)
+- [20261223T230230Z-laptop-01-restrike1-gcc](20261223T230230Z-laptop-01-restrike1-gcc/CONTEXT.md) - laptop-01 (r009-alg-qkernel): restrike1-gcc [17.869s] (pass)
+- [20261223T230230Z-laptop-02-restrike1-clang](20261223T230230Z-laptop-02-restrike1-clang/CONTEXT.md) - laptop-02 (r009-alg-qkernel): restrike1-clang [9.169s] (pass)
+- [20261223T230302Z-laptop-02-restrike1-ctest](20261223T230302Z-laptop-02-restrike1-ctest/CONTEXT.md) - laptop-02 (r009-alg-qkernel): restrike1-ctest [38.95s] (pass)

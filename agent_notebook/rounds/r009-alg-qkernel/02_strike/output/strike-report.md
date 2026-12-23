@@ -124,3 +124,58 @@ Before coding, I checked two circuit identities numerically (laptop-01, numpy):
 - [laptop-02 clang, normal + ASan+UBSan, 161/0](../../../../../runs/20261223T222736Z-laptop-02-strike-qkernel-clang/summary.md)
 - [laptop-02 ASan re-run + root ctest 11/11, final tree](../../../../../runs/20261223T222819Z-laptop-02-strike-qkernel-root-ctest/summary.md)
 - Air: clang UBSan + libgmalloc, 161/0, run locally.
+
+---
+
+## Re-strike 1 (answers Carbon's `03_polemos` fail at `e2e1bc0`)
+
+All 5 blockers and 3 mediums are fixed in `alg/src/qkernel.c`. `include/hyq/*.h`, the build files and other rounds' sources are untouched.
+- **Carbon's probe `alg/tests/test_polemos_qkernel.c` (unmodified): 46 hold / 0 broken** on Air (UBSan + gmalloc), laptop-01 (gcc ASan+UBSan) and laptop-02 (clang ASan+UBSan), with no sanitizer findings. Before the fix it was 33 hold / 13 broken, plus the UBSan abort.
+- **My suite `test_qkernel`: 209 checks / 0 failures** on all three hosts. It was 161; 48 checks were added in `test_restrike1`, which runs last so the original gates keep their random data. Every original gate number is unchanged.
+
+The ridge solver, the PSD clip and the SMO step below replace the descriptions in "Classical post-processing" above (KRR was Cholesky then Householder QR; the clip was `V max(L, 0) V^T`; the SMO step used a `tau` floor).
+
+| # | Finding | Fix |
+|---|---|---|
+| B1 | `s->K` uninitialized when N = 1 (no pair items) | K is allocated zeroed with `K_ii = 1` in the constructor (FIDELITY and PROJECTED), so the item-less path reads `K = [1]`. |
+| B2 | `qk_adjoint` looped `a < 3`: `INT32_MAX + nf` signed overflow | The shift now loops over `a < qk_nang(gate)`, where `param < nf` is validated. Unused slots are reset by a new `qk_clean` (`param = -1`, `scale = shift = 0`) on every forward, adjoint, PROJECTED copy and swap-path op, so caller garbage never reaches an emitted circuit. |
+| B3 | Trap #30: KRR RMSE `(f - y)^2` and Householder `alpha * vk` | KRR runs on `y / max\|y\|`. The returned values are `f * ymax`, and the RMSE is `ymax * rmax * sqrt(mean((r / rmax)^2))`. The Householder path is gone (see B5). |
+| B4 | SMO `C = 1/(2 lambda)` overflow and underflow; `qc <= 0` stall reported as converged | `C = 0.5 / lambda`; the SVM constructor rejects `lambda` when C is not finite (`lambda < 2.8e-309`). The two-variable step is the exact line minimizer `num / qc`. When `qc <= 0` it steps to the box endpoint (±Inf, then clipped) instead of LIBSVM's `tau = 1e-12` floor, which advanced only about `num / tau` per iteration at C = 5e19. `report().converged` is now 0 when SMO hits its iteration cap. |
+| B5 | `qk_ridge` erases `lambda <= 1.1e-16` and has no rank check | The new solve uses the eigen-decomposition `K_tr = V diag(w) V^T`, so `c_i / (w_i + lambda)` never rounds lambda into `1 + lambda`. Let `sc = max\|w\|` and `rt = 64 n eps sc`. If `\|w_i + lambda\| <= rt` and `w_i >= -rt`, the direction is numerically null and lambda is below resolution, so that component is dropped. This is the ridgeless (pseudo-inverse) limit lambda → 0+, the same rank rule as numpy `pinv`. If `w_i ~ -lambda` for an indefinite K, the call returns `HYQ_E_NUMERIC` ("singular kernel system"). |
+| M1 | Trap #32: `fmax(NaN)` in `qk_seig`, `qk_psd`, `qk_finish` | The Jacobi max uses `!(x <= mx)`, which propagates NaN. `qk_psd` and `qk_ridge` reject non-finite input and eigenvalues. GRAM error is `lmin < 0 ? -lmin : 0` after an `isfinite` check. The SMO bias bounds and the Helstrom `emax` use comparisons, not `fmin`/`fmax`. |
+| M2 | Trap #31: Helstrom accepted NaN, negative or Inf `var` | Every AVERAGES reply with `var != NULL` is checked: any non-finite or negative entry gives a sticky `HYQ_E_NUMERIC`. `ref_sim` variances are never negative (Welford `m2 >= 0`, `phat` in [0, 1]), so the strict test is safe. |
+| M3 | `hyq_circuit.id` repeats on a reused heap address | The id is a content hash of the feature-map ops (gate, qubits, masks, used angle slots), kind, task, `n_q`, N, nf, M and copies, plus the training X, y and w (swap classifier only, where they are compiled into the circuit), mixed with the handle address and seed. It is clamped so that it is never 0 and `tag + 2` cannot wrap. |
+| NB | COUNTS key order; edge-case tests | The keys need no fix: `p_0` sums every key equal to 0, and the counts-sum check bounds each count. The edge cases (N = 1, extreme lambda and y, unused `a[]`) are now in `test_restrike1`. |
+
+**Two further defects found while fixing B4, both needed for the C = 5e19 duplicate-row probe.**
+1. **The PSD clip rebuilt K even when nothing needed clipping.** `clip_psd = 1` (the default) rebuilt `K_tr = V max(w, 0) V^T` in full. That rounded `K_ii = 1` to 0.99999999999999989 and split bit-equal entries (K02 vs K12). The clip now removes only resolvable negative eigenvalues (`w < -rt`) as the rank update `K -= sum w_k v_k v_k^T`. A K that is PSD to working precision is left bit-exact; my suite checks this, and the probe's `psd_clip_indefinite` still holds.
+2. **FMA contraction broke exact cancellation.** clang contracts by default on arm64 (`-ffp-contract=on`). It turned `y_i K_ti dai + y_j K_tj daj` into an FMA, so equal `±C K` products (C = 5e19) left a residue of about 1e3, and the decision sum absorbed b into the 1.5e19 terms. The products are now separate statements (C99 never contracts across statements; gcc in `-std=c99` mode does not contract at all), and b is added after the kernel sum (`qk_dec`).
+- Also: **identical feature rows give K = 1 exactly**, by the same rule as `K_ii = 1` (identical inputs prepare identical states). The simulator's `1 - O(eps)` is no longer a numerically null direction for SMO or ridge to fit. The file header documents this.
+
+**New regression checks in `test_qkernel.c` (`test_restrike1`, identical on all hosts).**
+- N = 1 GRAM (FIDELITY and PROJECTED) gives `[1]`. N = 1 KRR gives prediction 1 and RMSE 1.
+- The KRR eigen solve matches Gaussian elimination on exact statevector K to 3.6e-14.
+- Scaling y by 1e-200, 1e-100, 1, 1e100 and 1e200 scales predictions and RMSE exactly (to 1e-13).
+- Duplicate rows with lambda = 1e-19, 1e-30 and 1e-300 give the projection fit: prediction 1.5 and RMSE sqrt(1/6).
+- Rank-4 1-qubit KRR (M = 7): `\|pred(1e-9) - pred(1e-19)\| = 4e-7`, and `pred(1e-19) == pred(1e-40)` bit for bit.
+- A singular indefinite `K + lambda I` returns `E_NUMERIC`. The non-singular indefinite case matches Gaussian elimination.
+- SVM:
+
+  | lambda | Result |
+  |---|---|
+  | 1e308 (C = 5e-309) | Margins keep their signs |
+  | 1e-309 | Constructor returns NULL |
+  | 3e-308 | Constructs |
+  | 1e-20, with x0 == x1 under opposite labels | f = 1 exactly, train error 1/3 |
+- `var` set to NaN, -0.25 or Inf gives a sticky `E_NUMERIC`; 0.01 is accepted.
+- `INT32_MAX` in unused angle slots: the circuit is emitted clean.
+- Circuit ids are distinct and non-zero over 8 new/destroy/new cycles.
+- `clip_psd` on a singular PSD K is a bit-exact no-op.
+
+**Test-side correction.** The Helstrom shots check bounded the standard error by `1/sqrt(shots)`. `ref_sim` reports the unbiased `4 p (1-p) / (shots - 1)`, so the true bound is `1/sqrt(shots - 1)`; the check now uses that. It surfaced when an early placement of `test_restrike1` shifted that case's random data to `<Z Z> ~ 0`. With the block moved last, the printed value is again 7.068e-3.
+
+**Runs (re-strike 1):**
+- [laptop-01 gcc, normal + ASan+UBSan, 209/0, probe 46/0](../../../../../runs/20261223T230230Z-laptop-01-restrike1-gcc/summary.md)
+- [laptop-02 clang, normal + ASan+UBSan, 209/0, probe 46/0](../../../../../runs/20261223T230230Z-laptop-02-restrike1-clang/summary.md)
+- [laptop-02 root ctest 11/11 (clang, Release)](../../../../../runs/20261223T230302Z-laptop-02-restrike1-ctest/summary.md)
+- Air: clang UBSan + libgmalloc, suite 209/0, probe 46/0, run locally.

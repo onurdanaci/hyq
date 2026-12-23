@@ -4,7 +4,8 @@
    HYQ_KERNEL_FIDELITY: one parametric circuit on n_q qubits with 2 nfeatures parameters, U(theta[0..nf-1]) followed
      by the reverse-order adjoint U^dagger(theta[nf..2nf-1]) (S <-> SDG, SX -> [X, SX], rotations negated,
      PRX(-t, +p), U3(-t, -l, -p)); item theta = [x_j, x_i]; observable |0><0| = 2^-n_q sum_S Z_S (n_q <= 10) or the
-     COUNTS key-0 frequency (n_q > 10, shots > 0). K_ij = clamp(p_0, 0, 1)^fidelity_copies, K_ii = 1.
+     COUNTS key-0 frequency (n_q > 10, shots > 0). K_ij = clamp(p_0, 0, 1)^fidelity_copies, K_ii = 1 (and K_ij = 1
+     when rows x_i, x_j are identical).
    HYQ_KERNEL_PROJECTED: per sample 3 adjacent AVERAGES items sharing (feature_map, x_i), tails H (X), SDG;H (Y),
      none (Z), observables Z_q; K_ij = exp(-gamma |v_i - v_j|^2), v = (<X_q>, <Y_q>, <Z_q>).
    HYQ_KERNEL_SWAP_CLASSIFIER (Blank et al., arXiv:1909.02611): qubits anc = 0, idx (k = max(1, ceil log2 M)),
@@ -18,6 +19,7 @@
    Pure C99, no mutable global state. */
 #include "hyq/alg.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +43,7 @@ typedef struct {
     size_t *pi, *pj, npair;
     int use_counts;
     double *K, *vals; size_t nvals; double err;
-    int awaiting; uint64_t req_counter;
+    int awaiting, conv; uint64_t req_counter;
     int phase, status; uint32_t flags;
     hyq_report rep_buf;
     char err_s[256];
@@ -57,6 +59,16 @@ static int qk_popc(uint64_t v) { int c = 0; while (v) { v &= v - 1; ++c; } retur
 static int qk_ctz(uint64_t v) { int c = 0; if (!v) return 64; while (!(v & 1ULL)) { v >>= 1; ++c; } return c; }
 static int qk_is2q(int32_t g) { return g == HYQ_CX || g == HYQ_CZ || g == HYQ_ECR || g == HYQ_SWAP || g == HYQ_RZZ; }
 static int qk_nang(int32_t g) { return g == HYQ_U3 ? 3 : g == HYQ_PRX ? 2 : (g == HYQ_RX || g == HYQ_RY || g == HYQ_RZ || g == HYQ_RZZ || g == HYQ_PAULI_ROT) ? 1 : 0; }
+
+/* unused angle slots (a >= qk_nang) are reset so no copied or adjointed op carries caller garbage */
+static hyq_op qk_clean(hyq_op o) {
+    int a;
+    for (a = qk_nang(o.gate); a < 3; ++a) { o.a[a].param = -1; o.a[a].scale = 0.0; o.a[a].shift = 0.0; }
+    return o;
+}
+/* order-sensitive 64-bit content hash (circuit ids) */
+static uint64_t qk_h64(uint64_t h, uint64_t v) { return qk_mix(h ^ qk_mix(v)); }
+static uint64_t qk_hd(uint64_t h, double d) { uint64_t u; if (d == 0.0) d = 0.0; memcpy(&u, &d, sizeof(u)); return qk_h64(h, u); }
 
 static int qk_fail(qk_t *s, int code, const char *msg) {
     s->status = code; s->phase = QK_FAILED;
@@ -179,7 +191,7 @@ static int qk_emit_swap(qk_em *e, const qk_sw *P) {
         const hyq_op *o0 = &P->fm->ops[i];
         for (r = 0; r < nc; ++r) {
             const int32_t base = dbase + r * nq;
-            hyq_op o = qk_remap(*o0, base);
+            hyq_op o = qk_remap(qk_clean(*o0), base);
             if (qk_nang(o.gate) == 0) { qk_put(e, o); continue; }
             if (o.gate == HYQ_PRX || o.gate == HYQ_U3) {
                 /* circuit order: PRX = RZ(-a1), RX(a0), RZ(a1);  U3 = RZ(a2), RY(a0), RZ(a1) */
@@ -239,8 +251,8 @@ static void qk_seig(double *A, size_t n, double *w, double *V) {
     for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) V[i * n + j] = i == j ? 1.0 : 0.0;
     for (sw = 0; sw < QK_JACOBI_SWEEPS; ++sw) {
         double off = 0.0, tot = 0.0, mx = 0.0;
-        for (i = 0; i < n * n; ++i) mx = fmax(mx, fabs(A[i]));
-        if (!(mx > 0.0)) break;
+        for (i = 0; i < n * n; ++i) if (!(fabs(A[i]) <= mx)) mx = fabs(A[i]); /* NaN propagates into mx */
+        if (!(mx > 0.0) || !isfinite(mx)) break;
         for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) { const double a = A[i * n + j] / mx; tot += a * a; if (i != j) off += a * a; }
         if (!(off > 1e-30 * tot)) break;
         for (p = 0; p < n; ++p) for (q = p + 1; q < n; ++q) {
@@ -257,89 +269,76 @@ static void qk_seig(double *A, size_t n, double *w, double *V) {
     }
     for (i = 0; i < n; ++i) w[i] = A[i * n + i];
 }
-/* eigen-decompose the leading n x n block of K (row stride ld): lambda_min in *lmin; clip => K block = V max(L, 0) V^T */
+/* eigen-decompose the leading n x n block of K (row stride ld): lambda_min in *lmin; clip => negative spectrum removed */
 static int qk_psd(double *K, size_t ld, size_t n, int clip, double *lmin) {
     double *A = (double *)malloc((2 * n * n + n) * sizeof(double)), *V, *w;
     size_t i, j, k;
     if (!A) return HYQ_E_MEMORY;
     V = A + n * n; w = V + n * n;
-    for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) A[i * n + j] = 0.5 * (K[i * ld + j] + K[j * ld + i]);
+    for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) {
+        A[i * n + j] = 0.5 * (K[i * ld + j] + K[j * ld + i]);
+        if (!isfinite(A[i * n + j])) { free(A); return HYQ_E_NUMERIC; }
+    }
     qk_seig(A, n, w, V);
     *lmin = HUGE_VAL;
-    for (i = 0; i < n; ++i) if (w[i] < *lmin) *lmin = w[i];
-    if (clip) {
-        for (i = 0; i < n; ++i) if (w[i] < 0.0) w[i] = 0.0;
-        for (i = 0; i < n; ++i) for (j = i; j < n; ++j) {
-            double acc = 0.0;
-            for (k = 0; k < n; ++k) acc += V[i * n + k] * w[k] * V[j * n + k];
-            K[i * ld + j] = K[j * ld + i] = acc;
-        }
+    for (i = 0; i < n; ++i) { if (!isfinite(w[i])) { free(A); return HYQ_E_NUMERIC; } if (w[i] < *lmin) *lmin = w[i]; }
+    if (clip) { /* remove only resolvable negative eigenvalues, as the rank update K -= sum w_k v_k v_k^T: a K that
+                   is PSD to working precision is left bit-exact (no V diag(w) V^T re-rounding of K_ii = 1 or of
+                   equal entries) */
+        double sc = 0.0, rt;
+        for (k = 0; k < n; ++k) if (fabs(w[k]) > sc) sc = fabs(w[k]);
+        rt = 64.0 * (double)n * DBL_EPSILON * sc;
+        for (k = 0; k < n; ++k) if (w[k] < -rt) for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) K[i * ld + j] -= w[k] * V[i * n + k] * V[j * n + k];
+        for (i = 0; i < n; ++i) for (j = i + 1; j < n; ++j) K[i * ld + j] = K[j * ld + i] = 0.5 * (K[i * ld + j] + K[j * ld + i]);
     }
     free(A);
     return HYQ_OK;
 }
-/* solve (K_tr + lam I) a = y: Cholesky, Householder QR when not positive definite */
+/* solve (K_tr + lam I) a = y by the symmetric eigen-decomposition K_tr = V diag(w) V^T (no 1 + lam rounding of the
+   regularizer into the matrix, no Householder alpha * v_k products). Callers pass y scaled to max |y| = 1.
+   With sc = max |w| (lam when K_tr == 0) and rt = 64 n DBL_EPSILON:
+     |w_i + lam| >  rt sc                 -> c_i / (w_i + lam)
+     |w_i + lam| <= rt sc, w_i >= -rt sc  -> 0: w_i is numerically null and lam is below resolution, so the
+                                             ridgeless (pseudo-inverse) limit lam -> 0+ is returned
+     otherwise (w_i ~ -lam, indefinite)   -> HYQ_E_NUMERIC (singular kernel system) */
 static int qk_ridge(const double *K, size_t ld, size_t n, double lam, const double *y, double *a) {
-    double *L = (double *)malloc((n * n + n) * sizeof(double)), *v;
+    double *A = (double *)malloc((2 * n * n + 2 * n) * sizeof(double)), *V, *w, *c, sc = 0.0, rt;
     size_t i, j, k;
-    int pd = 1;
-    if (!L) return HYQ_E_MEMORY;
-    v = L + n * n;
-    for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) L[i * n + j] = K[i * ld + j] + (i == j ? lam : 0.0);
-    for (j = 0; j < n && pd; ++j) {
-        double d = L[j * n + j];
-        for (k = 0; k < j; ++k) d -= L[j * n + k] * L[j * n + k];
-        if (!(d > 0.0)) { pd = 0; break; }
-        d = sqrt(d); L[j * n + j] = d;
-        for (i = j + 1; i < n; ++i) {
-            double s = L[i * n + j];
-            for (k = 0; k < j; ++k) s -= L[i * n + k] * L[j * n + k];
-            L[i * n + j] = s / d;
-        }
+    if (!A) return HYQ_E_MEMORY;
+    V = A + n * n; w = V + n * n; c = w + n;
+    for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) {
+        A[i * n + j] = 0.5 * (K[i * ld + j] + K[j * ld + i]);
+        if (!isfinite(A[i * n + j])) { free(A); return HYQ_E_NUMERIC; }
     }
-    if (pd) {
-        for (i = 0; i < n; ++i) { double s = y[i]; for (k = 0; k < i; ++k) s -= L[i * n + k] * v[k]; v[i] = s / L[i * n + i]; }
-        for (i = n; i-- > 0;) { double s = v[i]; for (k = i + 1; k < n; ++k) s -= L[k * n + i] * a[k]; a[i] = s / L[i * n + i]; }
-        free(L);
-        return HYQ_OK;
+    qk_seig(A, n, w, V);
+    for (i = 0; i < n; ++i) { if (!isfinite(w[i])) { free(A); return HYQ_E_NUMERIC; } if (fabs(w[i]) > sc) sc = fabs(w[i]); }
+    if (!(sc > 0.0)) sc = lam;
+    rt = 64.0 * (double)n * DBL_EPSILON * sc;
+    for (i = 0; i < n; ++i) {
+        const double den = w[i] + lam;
+        double acc = 0.0;
+        for (k = 0; k < n; ++k) acc += V[k * n + i] * y[k];
+        if (fabs(den) > rt) c[i] = acc / den;
+        else if (w[i] >= -rt) c[i] = 0.0;
+        else { free(A); return HYQ_E_NUMERIC; }
     }
-    /* Householder QR: Q^T applied to y in place, back substitution on R */
-    for (i = 0; i < n; ++i) { for (j = 0; j < n; ++j) L[i * n + j] = K[i * ld + j] + (i == j ? lam : 0.0); v[i] = y[i]; }
-    for (k = 0; k < n; ++k) {
-        double nrm = 0.0, mx = 0.0, alpha, vk, beta;
-        for (i = k; i < n; ++i) mx = fmax(mx, fabs(L[i * n + k]));
-        if (!(mx > 0.0)) { free(L); return HYQ_E_NUMERIC; }
-        for (i = k; i < n; ++i) { const double t = L[i * n + k] / mx; nrm += t * t; }
-        nrm = mx * sqrt(nrm);
-        alpha = L[k * n + k] > 0.0 ? -nrm : nrm;
-        vk = L[k * n + k] - alpha; /* Householder vector u = (vk, L[k+1..n-1][k]) */
-        beta = -1.0 / (alpha * vk);  /* 2 / |u|^2 */
-        L[k * n + k] = vk;
-        for (j = k + 1; j < n; ++j) {
-            double s = 0.0;
-            for (i = k; i < n; ++i) s += L[i * n + k] * L[i * n + j];
-            s *= beta;
-            for (i = k; i < n; ++i) L[i * n + j] -= s * L[i * n + k];
-        }
-        { double s = 0.0; for (i = k; i < n; ++i) s += L[i * n + k] * v[i]; s *= beta; for (i = k; i < n; ++i) v[i] -= s * L[i * n + k]; }
-        L[k * n + k] = alpha;
-    }
-    for (i = n; i-- > 0;) {
-        double s = v[i];
-        for (k = i + 1; k < n; ++k) s -= L[i * n + k] * a[k];
-        if (L[i * n + i] == 0.0) { free(L); return HYQ_E_NUMERIC; }
-        a[i] = s / L[i * n + i];
-    }
-    free(L);
+    for (k = 0; k < n; ++k) { double acc = 0.0; for (i = 0; i < n; ++i) acc += V[k * n + i] * c[i]; a[k] = acc; }
+    free(A);
+    for (k = 0; k < n; ++k) if (!isfinite(a[k])) return HYQ_E_NUMERIC;
     return HYQ_OK;
 }
-/* dual SVM by SMO (maximal-violating-pair working set, LIBSVM two-variable update); f(x) = sum a_m y_m K(x, x_m) + b */
-static int qk_smo(const double *K, size_t ld, size_t n, const double *y, double C, double *a, double *b) {
+/* dual SVM by SMO (maximal-violating-pair working set, LIBSVM two-variable update); f(x) = sum a_m y_m K(x, x_m) + b.
+   The two-variable step is the exact line minimizer num / qc; when qc <= 0 the objective along the line is linear
+   (or concave), so the step goes straight to the box endpoint (+-Inf, then clipped) instead of LIBSVM's tau floor,
+   which crawls at ~num / tau per iteration when C is large. *conv = 0 when the iteration cap is hit. */
+#define QK_STEP(num, qc) ((qc) > 0.0 ? (num) / (qc) : (num) > 0.0 ? HUGE_VAL : (num) < 0.0 ? -HUGE_VAL : 0.0)
+static int qk_smo(const double *K, size_t ld, size_t n, const double *y, double C, double *a, double *b, int *conv) {
     double *G = (double *)malloc(n * sizeof(double)), ub = HUGE_VAL, lb = -HUGE_VAL, sfree = 0.0;
-    const double eps = 1e-8, tau = 1e-12;
+    const double eps = 1e-8;
     size_t t, it, nfree = 0, maxit = 100000 + 1000 * n;
     if (!G) return HYQ_E_MEMORY;
     for (t = 0; t < n; ++t) { a[t] = 0.0; G[t] = -1.0; }
+    *conv = 0;
     for (it = 0; it < maxit; ++it) {
         double gmax = -HUGE_VAL, gmin = HUGE_VAL, qc, dai, daj, oi, oj;
         size_t i = n, j = n;
@@ -350,13 +349,13 @@ static int qk_smo(const double *K, size_t ld, size_t n, const double *y, double 
             if (up && v > gmax) { gmax = v; i = t; }
             if (low && v < gmin) { gmin = v; j = t; }
         }
-        if (i == n || j == n || gmax - gmin < eps) break;
+        if (i == n || j == n || gmax - gmin < eps) { *conv = 1; break; }
         oi = a[i]; oj = a[j];
         if (y[i] != y[j]) {
             const double qij = y[i] * y[j] * K[i * ld + j], diff = a[i] - a[j];
             double delta;
-            qc = K[i * ld + i] + K[j * ld + j] + 2.0 * qij; if (qc <= 0.0) qc = tau;
-            delta = (-G[i] - G[j]) / qc;
+            qc = K[i * ld + i] + K[j * ld + j] + 2.0 * qij;
+            delta = QK_STEP(-G[i] - G[j], qc);
             a[i] += delta; a[j] += delta;
             if (diff > 0.0) { if (a[j] < 0.0) { a[j] = 0.0; a[i] = diff; } }
             else { if (a[i] < 0.0) { a[i] = 0.0; a[j] = -diff; } }
@@ -365,8 +364,8 @@ static int qk_smo(const double *K, size_t ld, size_t n, const double *y, double 
         } else {
             const double qij = y[i] * y[j] * K[i * ld + j], sum = a[i] + a[j];
             double delta;
-            qc = K[i * ld + i] + K[j * ld + j] - 2.0 * qij; if (qc <= 0.0) qc = tau;
-            delta = (G[i] - G[j]) / qc;
+            qc = K[i * ld + i] + K[j * ld + j] - 2.0 * qij;
+            delta = QK_STEP(G[i] - G[j], qc);
             a[i] -= delta; a[j] += delta;
             if (sum > C) { if (a[i] > C) { a[i] = C; a[j] = sum - C; } }
             else { if (a[j] < 0.0) { a[j] = 0.0; a[i] = sum; } }
@@ -374,12 +373,18 @@ static int qk_smo(const double *K, size_t ld, size_t n, const double *y, double 
             else { if (a[i] < 0.0) { a[i] = 0.0; a[j] = sum; } }
         }
         dai = a[i] - oi; daj = a[j] - oj;
-        for (t = 0; t < n; ++t) G[t] += y[t] * (y[i] * K[t * ld + i] * dai + y[j] * K[t * ld + j] * daj);
+        if (!isfinite(dai) || !isfinite(daj)) { free(G); return HYQ_E_NUMERIC; }
+        for (t = 0; t < n; ++t) { /* separate statements: no FMA contraction, so equal +-C K terms cancel exactly */
+            const double gi = y[i] * K[t * ld + i] * dai;
+            const double gj = y[j] * K[t * ld + j] * daj;
+            G[t] += y[t] * (gi + gj);
+        }
     }
     for (t = 0; t < n; ++t) {
         const double yg = y[t] * G[t];
-        if (a[t] >= C) { if (y[t] < 0.0) ub = fmin(ub, yg); else lb = fmax(lb, yg); }
-        else if (a[t] <= 0.0) { if (y[t] > 0.0) ub = fmin(ub, yg); else lb = fmax(lb, yg); }
+        if (!isfinite(yg)) { free(G); return HYQ_E_NUMERIC; }
+        if (a[t] >= C) { if (y[t] < 0.0) { if (yg < ub) ub = yg; } else if (yg > lb) lb = yg; }
+        else if (a[t] <= 0.0) { if (y[t] > 0.0) { if (yg < ub) ub = yg; } else if (yg > lb) lb = yg; }
         else { ++nfree; sfree += yg; }
     }
     if (nfree > 0) *b = -sfree / (double)nfree;
@@ -404,6 +409,14 @@ static int qk_next(void *self, const hyq_request **out) {
     return HYQ_NEED_DATA;
 }
 
+/* decision value sum_m c_m K_m + b, c_m = a_m y_m (SVM, y != NULL) or a_m (KRR, b = 0); each product is its own
+   statement (no FMA contraction) and b is added last, so exactly cancelling +-C K pairs cannot absorb b */
+static double qk_dec(const double *a, const double *y, const double *Krow, size_t M, double b) {
+    double f = 0.0; size_t m;
+    for (m = 0; m < M; ++m) { const double c = y ? a[m] * y[m] : a[m]; const double t = c * Krow[m]; f += t; }
+    return f + b;
+}
+
 static int qk_finish(qk_t *s) {
     const size_t N = s->N, M = s->M, nout = s->nout, off = (M < N) ? M : 0;
     const int32_t task = s->o.task_kind;
@@ -413,27 +426,41 @@ static int qk_finish(qk_t *s) {
         double lmin = 0.0;
         rc = qk_psd(s->K, N, N, s->o.clip_psd, &lmin);
         if (rc < 0) return qk_fail(s, rc, "hyq_qkernel: out of memory");
+        if (rc < 0) return qk_fail(s, rc, rc == HYQ_E_MEMORY ? "hyq_qkernel: out of memory" : "hyq_qkernel: non-finite Gram matrix");
         memcpy(s->vals, s->K, N * N * sizeof(double));
-        s->err = fmax(0.0, -lmin);
+        if (!isfinite(lmin)) return qk_fail(s, HYQ_E_NUMERIC, "hyq_qkernel: non-finite Gram eigenvalue");
+        s->err = lmin < 0.0 ? -lmin : 0.0;
     } else if (task == HYQ_KERNEL_TASK_KRR || task == HYQ_KERNEL_TASK_SVM) {
-        double *a = (double *)calloc(M, sizeof(double)), b = 0.0, acc = 0.0, lmin;
+        /* KRR works on y / ymax (Trap #30): a, predictions and residuals are O(1) quantities rescaled at the end */
+        double *a = (double *)calloc(2 * M, sizeof(double)), *ys, b = 0.0, acc = 0.0, lmin, ymax = 1.0, rmax = 0.0;
         if (!a) return qk_fail(s, HYQ_E_MEMORY, "hyq_qkernel: out of memory");
-        if (s->o.clip_psd) { rc = qk_psd(s->K, N, M, 1, &lmin); if (rc < 0) { free(a); return qk_fail(s, rc, "hyq_qkernel: out of memory"); } }
-        if (task == HYQ_KERNEL_TASK_KRR) rc = qk_ridge(s->K, N, M, s->o.reg_lambda, s->y, a);
-        else rc = qk_smo(s->K, N, M, s->y, 1.0 / (2.0 * s->o.reg_lambda), a, &b);
+        ys = a + M;
+        if (s->o.clip_psd) {
+            rc = qk_psd(s->K, N, M, 1, &lmin);
+            if (rc < 0) { free(a); return qk_fail(s, rc, rc == HYQ_E_MEMORY ? "hyq_qkernel: out of memory" : "hyq_qkernel: non-finite Gram matrix"); }
+        }
+        if (task == HYQ_KERNEL_TASK_KRR) {
+            ymax = 0.0;
+            for (m = 0; m < M; ++m) if (fabs(s->y[m]) > ymax) ymax = fabs(s->y[m]);
+            if (ymax > 0.0) { for (m = 0; m < M; ++m) ys[m] = s->y[m] / ymax; rc = qk_ridge(s->K, N, M, s->o.reg_lambda, ys, a); }
+            else rc = HYQ_OK; /* y == 0: a = 0 */
+        } else {
+            rc = qk_smo(s->K, N, M, s->y, 0.5 / s->o.reg_lambda, a, &b, &s->conv);
+        }
         if (rc < 0) { free(a); return qk_fail(s, rc, rc == HYQ_E_MEMORY ? "hyq_qkernel: out of memory" : "hyq_qkernel: singular kernel system"); }
         for (i = 0; i < nout; ++i) {
-            double f = (task == HYQ_KERNEL_TASK_SVM) ? b : 0.0;
-            for (m = 0; m < M; ++m) f += (task == HYQ_KERNEL_TASK_SVM ? a[m] * s->y[m] : a[m]) * s->K[(off + i) * N + m];
-            s->vals[i] = f;
+            const double f = qk_dec(a, task == HYQ_KERNEL_TASK_SVM ? s->y : NULL, s->K + (off + i) * N, M, b);
+            s->vals[i] = (task == HYQ_KERNEL_TASK_KRR) ? f * ymax : f;
         }
-        for (i = 0; i < M; ++i) { /* training error */
-            double f = (task == HYQ_KERNEL_TASK_SVM) ? b : 0.0;
-            for (m = 0; m < M; ++m) f += (task == HYQ_KERNEL_TASK_SVM ? a[m] * s->y[m] : a[m]) * s->K[i * N + m];
-            if (task == HYQ_KERNEL_TASK_KRR) acc += (f - s->y[i]) * (f - s->y[i]);
+        for (i = 0; i < M; ++i) { /* training error; KRR: residual r_i = f_i - ys_i overwrites ys_i */
+            const double f = qk_dec(a, task == HYQ_KERNEL_TASK_SVM ? s->y : NULL, s->K + i * N, M, b);
+            if (task == HYQ_KERNEL_TASK_KRR) { ys[i] = f - ys[i]; if (!(fabs(ys[i]) <= rmax)) rmax = fabs(ys[i]); }
             else acc += (f * s->y[i] > 0.0) ? 0.0 : 1.0;
         }
-        s->err = task == HYQ_KERNEL_TASK_KRR ? sqrt(acc / (double)M) : acc / (double)M;
+        if (task == HYQ_KERNEL_TASK_KRR) { /* RMSE = ymax rmax sqrt(mean((r / rmax)^2)); NaN / Inf rmax fails below */
+            if (rmax > 0.0 && isfinite(rmax)) { for (i = 0; i < M; ++i) { const double r = ys[i] / rmax; acc += r * r; } s->err = ymax * (rmax * sqrt(acc / (double)M)); }
+            else s->err = (rmax == 0.0) ? 0.0 : rmax;
+        } else s->err = acc / (double)M;
         free(a);
     }
     for (i = 0; i < s->nvals; ++i) if (!isfinite(s->vals[i])) return qk_fail(s, HYQ_E_NUMERIC, "hyq_qkernel: non-finite output");
@@ -469,6 +496,7 @@ static int qk_feed(void *self, const hyq_reply *rep) {
         } else {
             if (!r->mean) return qk_fail(s, HYQ_E_BACKEND, "hyq_qkernel: AVERAGES result without means");
             for (i = 0; i < s->nobs; ++i) if (!isfinite(r->mean[i])) return qk_fail(s, HYQ_E_NUMERIC, "hyq_qkernel: non-finite expectation value");
+            if (r->var) for (i = 0; i < s->nobs; ++i) if (!isfinite(r->var[i]) || r->var[i] < 0.0) return qk_fail(s, HYQ_E_NUMERIC, "hyq_qkernel: negative or non-finite variance");
         }
         s->flags |= r->flags;
     }
@@ -482,6 +510,12 @@ static int qk_feed(void *self, const hyq_reply *rep) {
             else p0 = r->mean[0];
             p0 = p0 < 0.0 ? 0.0 : p0 > 1.0 ? 1.0 : p0;
             p0 = pow(p0, (double)s->o.fidelity_copies);
+            { /* identical feature vectors prepare identical states: K = 1 exactly, as for K_ii (no O(eps) rounding
+                 residue for SMO / ridge to fit along a numerically null direction) */
+                const double *xi = s->X + s->pi[k] * s->nf, *xj = s->X + s->pj[k] * s->nf; size_t f;
+                for (f = 0; f < s->nf && xi[f] == xj[f]; ++f) {}
+                if (f == s->nf) p0 = 1.0;
+            }
             s->K[s->pi[k] * N + s->pj[k]] = s->K[s->pj[k] * N + s->pi[k]] = p0;
         }
     } else if (s->o.kernel_kind == HYQ_KERNEL_PROJECTED) {
@@ -503,9 +537,9 @@ static int qk_feed(void *self, const hyq_reply *rep) {
             const hyq_result *r = &rep->results[k];
             s->vals[k] = r->mean[0];
             if (s->o.shots_per_entry) {
-                double se = (r->var && isfinite(r->var[0]) && r->var[0] >= 0.0) ? sqrt(r->var[0])
-                          : sqrt(fmax(0.0, 1.0 - r->mean[0] * r->mean[0]) / (double)s->o.shots_per_entry);
-                emax = fmax(emax, se);
+                const double q = 1.0 - r->mean[0] * r->mean[0];
+                const double se = r->var ? sqrt(r->var[0]) : sqrt((q > 0.0 ? q : 0.0) / (double)s->o.shots_per_entry);
+                if (se > emax) emax = se;
             }
         }
         s->err = emax;
@@ -521,7 +555,7 @@ static int qk_report(void *self, hyq_report *out) {
     s->rep_buf.nvalues = s->nvals; s->rep_buf.values = s->vals;
     s->rep_buf.error = s->err;
     s->rep_buf.problem_size = s->rep_buf.quantum_size = (uint64_t)s->N;
-    s->rep_buf.converged = 1;
+    s->rep_buf.converged = s->conv;
     s->rep_buf.flags = s->flags;
     *out = s->rep_buf;
     return HYQ_OK;
@@ -556,7 +590,8 @@ void hyq_qkernel_options_init(hyq_qkernel_options *opts) {
 /* FIDELITY: adjoint of one feature-map op (params shifted by nf) appended to e */
 static void qk_adjoint(qk_em *e, hyq_op o, int32_t nf) {
     int a;
-    for (a = 0; a < 3; ++a) if (o.a[a].param >= 0) o.a[a].param += nf;
+    o = qk_clean(o);
+    for (a = 0; a < qk_nang(o.gate); ++a) if (o.a[a].param >= 0) o.a[a].param += nf; /* param < nf validated: no overflow */
     switch (o.gate) {
     case HYQ_S: o.gate = HYQ_SDG; qk_put(e, o); return;
     case HYQ_SDG: o.gate = HYQ_S; qk_put(e, o); return;
@@ -594,6 +629,7 @@ hyq_alg *hyq_qkernel_new(const hyq_circuit *feature_map, const double *X_row_maj
     if (opts->fidelity_copies < 1 || (opts->clip_psd != 0 && opts->clip_psd != 1)) return NULL;
     if (kind == HYQ_KERNEL_PROJECTED && (!(opts->rbf_gamma > 0.0) || !isfinite(opts->rbf_gamma))) return NULL;
     if ((task == HYQ_KERNEL_TASK_KRR || task == HYQ_KERNEL_TASK_SVM) && (!(opts->reg_lambda > 0.0) || !isfinite(opts->reg_lambda))) return NULL;
+    if (task == HYQ_KERNEL_TASK_SVM && !isfinite(0.5 / opts->reg_lambda)) return NULL; /* C = 1 / (2 lambda) must be finite */
     if (task != HYQ_KERNEL_TASK_GRAM_ONLY && (!y_optional || M == 0 || M > N)) return NULL;
     if (M > N) return NULL;
     if (opts->sample_weights) {
@@ -641,8 +677,29 @@ hyq_alg *hyq_qkernel_new(const hyq_circuit *feature_map, const double *X_row_maj
             s->w[i] = opts->sample_weights ? opts->sample_weights[i] : 1.0 / (double)M;
         }
     }
-    tag = qk_mix((uint64_t)(uintptr_t)s ^ 0x514BULL ^ opts->seed);
+    /* circuit ids: content hash of everything the emitted circuits depend on (feature map, kind, sizes, training
+       data, weights, copies) mixed with the handle address and seed, so a reused heap address cannot repeat an id
+       for a different circuit; never 0 and tag + 2 cannot wrap (PROJECTED tails use tag + 1, tag + 2) */
+    {
+        uint64_t h = qk_h64(0x514BULL, (uint64_t)(uintptr_t)s);
+        h = qk_h64(h, opts->seed); h = qk_h64(h, (uint64_t)(uint32_t)kind); h = qk_h64(h, (uint64_t)(uint32_t)task);
+        h = qk_h64(h, (uint64_t)(uint32_t)nq); h = qk_h64(h, (uint64_t)N); h = qk_h64(h, (uint64_t)nf); h = qk_h64(h, (uint64_t)M);
+        h = qk_h64(h, (uint64_t)(uint32_t)opts->fidelity_copies);
+        for (i = 0; i < feature_map->nops; ++i) {
+            const hyq_op o = qk_clean(feature_map->ops[i]); int a;
+            h = qk_h64(h, (uint64_t)(uint32_t)o.gate); h = qk_h64(h, (uint64_t)(uint32_t)o.q[0]); h = qk_h64(h, (uint64_t)(uint32_t)o.q[1]);
+            if (o.gate == HYQ_PAULI_ROT) { h = qk_h64(h, o.x); h = qk_h64(h, o.z); }
+            for (a = 0; a < qk_nang(o.gate); ++a) { h = qk_h64(h, (uint64_t)(uint32_t)o.a[a].param); h = qk_hd(h, o.a[a].scale); h = qk_hd(h, o.a[a].shift); }
+        }
+        if (kind == HYQ_KERNEL_SWAP_CLASSIFIER) { /* training data is compiled into the circuit */
+            for (i = 0; i < M * nf; ++i) h = qk_hd(h, X_row_major[i]);
+            for (i = 0; i < M; ++i) { h = qk_hd(h, s->y[i]); h = qk_hd(h, s->w[i]); }
+        }
+        tag = h;
+        if (tag == 0 || tag > UINT64_MAX - 3) tag = (tag >> 1) | 1ULL;
+    }
     s->circ.id = tag;
+    s->conv = 1;
     s->nvals = task == HYQ_KERNEL_TASK_GRAM_ONLY ? N * N : s->nout;
     s->vals = (double *)calloc(s->nvals ? s->nvals : 1, sizeof(double));
     if (!s->vals) goto fail;
@@ -650,8 +707,9 @@ hyq_alg *hyq_qkernel_new(const hyq_circuit *feature_map, const double *X_row_maj
     if (kind == HYQ_KERNEL_FIDELITY) {
         qk_em e; size_t p;
         const size_t nfo = feature_map->nops;
-        s->K = (double *)malloc(N * N * sizeof(double));
+        s->K = (double *)calloc(N * N, sizeof(double));
         if (!s->K) goto fail;
+        for (i = 0; i < N; ++i) s->K[i * N + i] = 1.0; /* N == 1 (or no pairs) has no items: K = I is final */
         /* pairs */
         if (task == HYQ_KERNEL_TASK_GRAM_ONLY) s->npair = N * (N - 1) / 2;
         else s->npair = M * (M - 1) / 2 + (N - M) * M;
@@ -668,12 +726,12 @@ hyq_alg *hyq_qkernel_new(const hyq_circuit *feature_map, const double *X_row_maj
             memcpy(s->thetas + p * 2 * nf + nf, s->X + s->pi[p] * nf, nf * sizeof(double));
         }
         e.o = NULL; e.n = 0; e.bad = 0;
-        for (i = 0; i < nfo; ++i) qk_put(&e, feature_map->ops[i]);
+        for (i = 0; i < nfo; ++i) qk_put(&e, qk_clean(feature_map->ops[i]));
         for (i = nfo; i-- > 0;) qk_adjoint(&e, feature_map->ops[i], (int32_t)nf);
         s->cops = (hyq_op *)malloc((e.n ? e.n : 1) * sizeof(hyq_op));
         if (!s->cops) goto fail;
         k = e.n; e.o = s->cops; e.n = 0; e.bad = 0;
-        for (i = 0; i < nfo; ++i) qk_put(&e, feature_map->ops[i]);
+        for (i = 0; i < nfo; ++i) qk_put(&e, qk_clean(feature_map->ops[i]));
         for (i = nfo; i-- > 0;) qk_adjoint(&e, feature_map->ops[i], (int32_t)nf);
         if (e.bad || e.n != k) goto fail;
         s->circ.nqubits = nq; s->circ.nparams = (int32_t)(2 * nf); s->circ.nops = e.n; s->circ.ops = s->cops;
@@ -697,12 +755,12 @@ hyq_alg *hyq_qkernel_new(const hyq_circuit *feature_map, const double *X_row_maj
         }
     } else if (kind == HYQ_KERNEL_PROJECTED) {
         size_t nt = 0;
-        s->K = (double *)malloc(N * N * sizeof(double));
+        s->K = (double *)calloc(N * N, sizeof(double));
         s->cops = (hyq_op *)malloc((feature_map->nops ? feature_map->nops : 1) * sizeof(hyq_op));
         s->tops = (hyq_op *)malloc(3 * (size_t)nq * sizeof(hyq_op));
         s->oterms = (hyq_pauli *)malloc((size_t)nq * sizeof(hyq_pauli)); s->obs = (hyq_observable *)malloc((size_t)nq * sizeof(hyq_observable));
         if (!s->K || !s->cops || !s->tops || !s->oterms || !s->obs) goto fail;
-        if (feature_map->nops) memcpy(s->cops, feature_map->ops, feature_map->nops * sizeof(hyq_op));
+        for (i = 0; i < feature_map->nops; ++i) s->cops[i] = qk_clean(feature_map->ops[i]);
         s->circ.nqubits = nq; s->circ.nparams = (int32_t)nf; s->circ.nops = feature_map->nops; s->circ.ops = s->cops;
         for (i = 0; i < (size_t)nq; ++i) s->tops[nt++] = qk_op(HYQ_H, (int32_t)i, -1, 0.0);
         s->tails[0].id = tag + 1; s->tails[0].nqubits = nq; s->tails[0].nparams = 0; s->tails[0].nops = (size_t)nq; s->tails[0].ops = s->tops;

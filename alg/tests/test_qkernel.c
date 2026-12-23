@@ -158,7 +158,7 @@ static void helstrom_case(hyq_backend *be, const char *name, const hyq_circuit *
         CHECK(maxd <= 1e-12, "%s: <Z_anc Z_label> matches sum w y |<phi|phi~>|^(2 n_c) (%.3e)", name, maxd);
         CHECK(r.err == 0.0 && (r.flags & HYQ_FLAG_EXACT), "%s: exact, error 0", name);
     } else {
-        CHECK(r.err > 0.0 && r.err <= 1.0 / sqrt((double)shots) + 1e-12, "%s: shot std-error %.3e", name, r.err);
+        CHECK(r.err > 0.0 && r.err <= 1.0 / sqrt((double)shots - 1.0) + 1e-12, "%s: shot std-error %.3e (unbiased: <= 1/sqrt(shots - 1))", name, r.err);
         CHECK(maxd <= 5.0 * r.err, "%s: shots within 5 std-errors (%.3e vs %.3e)", name, maxd, r.err);
         CHECK((r.flags & (HYQ_FLAG_EXACT | HYQ_FLAG_SYNTHETIC_SHOTS)) == 0, "%s: real shots", name);
     }
@@ -415,6 +415,151 @@ static void test_faults(void) {
     }
 }
 
+/* re-strike 1 regressions (r009 03_polemos fail e2e1bc0): every check has an independent reference */
+static int feed3(hyq_alg *a, const double *p, const double *var) { /* one-shot manual reply for a 3-item AVERAGES request */
+    const hyq_request *rq; hyq_reply rp; hyq_result res[3]; int k;
+    if (!a || a->next(a->self, &rq) != HYQ_NEED_DATA || rq->nitems != 3) return -99;
+    memset(&rp, 0, sizeof(rp)); memset(res, 0, sizeof(res));
+    for (k = 0; k < 3; ++k) { res[k].mean = &p[k]; res[k].var = var ? &var[k] : NULL; }
+    rp.request_id = rq->id; rp.nitems = 3; rp.results = res;
+    return a->feed(a->self, &rp);
+}
+static void test_restrike1(hyq_backend *be) {
+    hyq_qkernel_options o; run_t r, r0; size_t i, j;
+    { /* #1 N = 1: no pair items, K = [1] */
+        static const double X1[2] = {0.3, -0.7}, y1[1] = {2.0};
+        hyq_qkernel_options_init(&o); o.clip_psd = 0;
+        r = run_k(be, &fmA, X1, 1, NULL, &o);
+        CHECK(r.rc == HYQ_OK && r.nv == 1 && r.vals[0] == 1.0 && r.err == 0.0, "N=1 FIDELITY GRAM K = [1] (got %.17g)", r.vals[0]);
+        o.kernel_kind = HYQ_KERNEL_PROJECTED; r = run_k(be, &fmA, X1, 1, NULL, &o);
+        CHECK(r.rc == HYQ_OK && r.nv == 1 && r.vals[0] == 1.0, "N=1 PROJECTED GRAM K = [1]");
+        hyq_qkernel_options_init(&o); o.task_kind = HYQ_KERNEL_TASK_KRR; o.n_train = 1; o.reg_lambda = 1.0; o.clip_psd = 0;
+        r = run_k(be, &fmA, X1, 1, y1, &o);
+        CHECK(r.rc == HYQ_OK && r.nv == 1 && fabs(r.vals[0] - 1.0) < 1e-15 && fabs(r.err - 1.0) < 1e-15, "N=1 KRR: a = y / (1 + lam), pred 1, RMSE 1 (%.17g, %.17g)", r.vals[0], r.err);
+    }
+    { /* #3/#5 KRR: eigen solve vs Gaussian elimination on exact K; Trap #30 scale invariance in y */
+        double X[9 * 2], y[5], ys[5], K[81], A[25], b[5], pred[4], mx = 0.0; double sc[5] = {1e-200, 1e-100, 1.0, 1e100, 1e200}; int t;
+        for (i = 0; i < 18; ++i) X[i] = 2.0 * urand() - 1.0;
+        for (i = 0; i < 5; ++i) y[i] = 2.0 * urand() - 1.0;
+        exact_K(be, &fmB, X, 9, 1, K);
+        for (i = 0; i < 5; ++i) { b[i] = y[i]; for (j = 0; j < 5; ++j) A[i * 5 + j] = K[i * 9 + j] + (i == j ? 1e-3 : 0.0); }
+        gsolve(A, b, 5);
+        for (i = 0; i < 4; ++i) { pred[i] = 0.0; for (j = 0; j < 5; ++j) pred[i] += b[j] * K[(5 + i) * 9 + j]; }
+        hyq_qkernel_options_init(&o); o.task_kind = HYQ_KERNEL_TASK_KRR; o.n_train = 5; o.reg_lambda = 1e-3; o.clip_psd = 0;
+        r0 = run_k(be, &fmB, X, 9, y, &o);
+        for (i = 0; i < 4; ++i) mx = fmax(mx, fabs(r0.vals[i] - pred[i]));
+        printf("qkernel re-strike KRR eigen solve vs Gaussian elimination on exact K: max |dpred| = %.3e\n", mx);
+        CHECK(r0.rc == HYQ_OK && r0.nv == 4 && mx < 1e-10, "KRR eigen solve = (K + lam I)^-1 y reference (%.3e)", mx);
+        for (t = 0; t < 5; ++t) {
+            double dv = 0.0;
+            for (i = 0; i < 5; ++i) ys[i] = y[i] * sc[t];
+            r = run_k(be, &fmB, X, 9, ys, &o);
+            for (i = 0; i < 4 && r.rc == HYQ_OK; ++i) dv = fmax(dv, fabs(r.vals[i] / sc[t] - r0.vals[i]));
+            CHECK(r.rc == HYQ_OK && dv < 1e-13 && fabs(r.err / sc[t] - r0.err) < 1e-13 * r0.err && r.err > 0.0, "KRR y * %.0e: predictions and RMSE scale exactly (%.3e)", sc[t], dv);
+        }
+    }
+    { /* #5 ridgeless limit: duplicate training rows; lam below resolution returns the pseudo-inverse fit */
+        double X[4 * 2], y3[3] = {1.0, 2.0, 3.0}; double lams[3] = {1e-19, 1e-30, 1e-300}; int t;
+        X[0] = 0.3; X[1] = -0.4; X[2] = 0.3; X[3] = -0.4; X[4] = -0.8; X[5] = 0.6; X[6] = 0.3; X[7] = -0.4;
+        for (t = 0; t < 3; ++t) {
+            hyq_qkernel_options_init(&o); o.task_kind = HYQ_KERNEL_TASK_KRR; o.n_train = 3; o.reg_lambda = lams[t]; o.clip_psd = 0;
+            r = run_k(be, &fmB, X, 4, y3, &o);
+            CHECK(r.rc == HYQ_OK && fabs(r.vals[0] - 1.5) < 1e-9 && fabs(r.err - sqrt(0.5 / 3.0)) < 1e-9,
+                  "duplicate rows lam=%.0e: projection fit (1.5, 1.5, 3), pred 1.5 (%.12g), RMSE sqrt(1/6) (%.12g)", lams[t], r.vals[0], r.err);
+        }
+    }
+    { /* #5 1-qubit fidelity features span 4 real dims: rank(K_tr) = 4 < 7 */
+        double X[9 * 2], y[7]; run_t ra, rb, rc; double d1 = 0.0, d2 = 0.0;
+        for (i = 0; i < 18; ++i) X[i] = 2.0 * urand() - 1.0;
+        for (i = 0; i < 7; ++i) y[i] = 2.0 * urand() - 1.0;
+        hyq_qkernel_options_init(&o); o.task_kind = HYQ_KERNEL_TASK_KRR; o.n_train = 7; o.clip_psd = 0;
+        o.reg_lambda = 1e-9; ra = run_k(be, &fmA, X, 9, y, &o);
+        o.reg_lambda = 1e-19; rb = run_k(be, &fmA, X, 9, y, &o);
+        o.reg_lambda = 1e-40; rc = run_k(be, &fmA, X, 9, y, &o);
+        for (i = 0; i < 2; ++i) { d1 = fmax(d1, fabs(ra.vals[i] - rb.vals[i])); d2 = fmax(d2, fabs(rb.vals[i] - rc.vals[i])); }
+        printf("qkernel re-strike rank-4 KRR (M=7): |pred(1e-9) - pred(1e-19)| = %.3e, |pred(1e-19) - pred(1e-40)| = %.3e\n", d1, d2);
+        CHECK(ra.rc == HYQ_OK && rb.rc == HYQ_OK && rc.rc == HYQ_OK && d1 < 1e-5 && d2 < 1e-14, "rank-deficient KRR: tiny lam converges to the lam -> 0+ limit");
+    }
+    { /* #5 genuinely singular indefinite system: lam = -lambda_min of K = [[1,.9,0],[.9,1,.9],[0,.9,1]] */
+        static const double X3[6] = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6}, y3[3] = {1.0, -0.5, 2.0}; const double p[3] = {0.9, 0.0, 0.9};
+        hyq_alg *a; hyq_report rep; double A[9] = {1.1, 0.9, 0.0, 0.9, 1.1, 0.9, 0.0, 0.9, 1.1}, b[3] = {1.0, -0.5, 2.0};
+        hyq_qkernel_options_init(&o); o.task_kind = HYQ_KERNEL_TASK_KRR; o.n_train = 3; o.clip_psd = 0; o.reg_lambda = 0.9 * sqrt(2.0) - 1.0;
+        a = hyq_qkernel_new(&fmA, X3, 3, 2, y3, &o);
+        CHECK(feed3(a, p, NULL) == HYQ_E_NUMERIC, "KRR with K_tr + lam I singular (indefinite K) -> E_NUMERIC");
+        if (a) a->destroy(a->self);
+        o.reg_lambda = 0.1; a = hyq_qkernel_new(&fmA, X3, 3, 2, y3, &o);
+        gsolve(A, b, 3);
+        CHECK(feed3(a, p, NULL) == HYQ_DONE && a->report(a->self, &rep) == HYQ_OK && fabs(rep.values[0] - (1.1 * b[0] + 0.9 * b[1]) + 0.1 * b[0]) < 1e-12,
+              "indefinite non-singular KRR (eigenvalues -0.173, 1.1, 2.373) = Gaussian elimination");
+        if (a) a->destroy(a->self);
+    }
+    { /* #4 SMO: C = 1/(2 lam) never overflows / collapses; qc = 0 pair jumps to the box endpoint */
+        static hyq_op ry; hyq_circuit fry; static const double Xo[4] = {0.0, 3.14159265358979323846, 0.0, 3.14159265358979323846}, y2[2] = {1.0, -1.0};
+        static const double X4[8] = {0.2, 0.3, 0.2, 0.3, -0.6, -0.6, -0.6, -0.6}, y3[3] = {1.0, -1.0, 1.0};
+        hyq_alg *a;
+        ry = par(mk(HYQ_RY, 0, -1, 0.0), 0, 0, 1.0, 0.0);
+        fry.id = 9101; fry.nqubits = 1; fry.nparams = 1; fry.nops = 1; fry.ops = &ry;
+        hyq_qkernel_options_init(&o); o.task_kind = HYQ_KERNEL_TASK_SVM; o.n_train = 2; o.reg_lambda = 1e308;
+        r = run_k(be, &fry, Xo, 4, y2, &o);
+        CHECK(r.rc == HYQ_OK && r.vals[0] > 0.0 && r.vals[1] < 0.0 && r.err == 0.0, "SVM lam=1e308 (C = 5e-309): margins (%.3e, %.3e) keep their signs", r.vals[0], r.vals[1]);
+        o.reg_lambda = 1e-309; a = hyq_qkernel_new(&fry, Xo, 4, 1, y2, &o);
+        CHECK(a == NULL, "SVM lam=1e-309: C = 1/(2 lam) overflows -> NULL"); if (a) a->destroy(a->self);
+        o.reg_lambda = 3e-308; a = hyq_qkernel_new(&fry, Xo, 4, 1, y2, &o);
+        CHECK(a != NULL, "SVM lam=3e-308 (C = 1.7e307 finite) constructs"); if (a) a->destroy(a->self);
+        hyq_qkernel_options_init(&o); o.task_kind = HYQ_KERNEL_TASK_SVM; o.n_train = 3; o.reg_lambda = 1e-20;
+        r = run_k(be, &fmA, X4, 4, y3, &o); /* x0 == x1 with opposite labels: dual optimum a = (C, C, 0), f = b = 1 */
+        CHECK(r.rc == HYQ_OK && r.vals[0] == 1.0 && fabs(r.err - 1.0 / 3.0) < 1e-15, "SVM lam=1e-20, x0 == x1 opposite labels: f = 1 exactly (%.17g), train error 1/3", r.vals[0]);
+    }
+    { /* #6/#7 corrupt variances are rejected, valid ones accepted */
+        const double p[3] = {0.5, 0.5, 0.5}; const double bad[3] = {NAN, -0.25, INFINITY}; double v[3]; int t; hyq_alg *a; const hyq_request *rq;
+        static const double X3[6] = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6};
+        for (t = 0; t < 4; ++t) {
+            v[0] = v[1] = v[2] = 0.01; if (t < 3) v[1] = bad[t];
+            hyq_qkernel_options_init(&o); a = hyq_qkernel_new(&fmA, X3, 3, 2, NULL, &o);
+            CHECK(feed3(a, p, v) == (t < 3 ? HYQ_E_NUMERIC : HYQ_DONE), "AVERAGES var %s -> %s", t == 0 ? "NaN" : t == 1 ? "-0.25" : t == 2 ? "Inf" : "0.01", t < 3 ? "E_NUMERIC" : "DONE");
+            if (a) { if (t < 3) CHECK(a->next(a->self, &rq) == HYQ_E_NUMERIC, "variance failure is sticky"); a->destroy(a->self); }
+        }
+    }
+    { /* #2 unused angle slots carrying INT32_MAX never reach the adjoint arithmetic; emitted ops are clean */
+        hyq_op ops[3]; hyq_circuit fm; hyq_alg *a; const hyq_request *rq; static const double X2[4] = {0.4, -0.2, 0.7, 0.1}; int bad = 0, k;
+        ops[0] = mk(HYQ_H, 0, -1, 0.0); ops[0].a[0].param = INT32_MAX; ops[0].a[1].param = INT32_MAX; ops[0].a[2].param = INT32_MAX - 1;
+        ops[1] = par(mk(HYQ_RX, 0, -1, 0.0), 0, 1, 1.0, 0.0); ops[1].a[1].param = INT32_MAX; ops[1].a[2].param = INT32_MAX;
+        ops[2] = par(mk(HYQ_PRX, 0, -1, 0.0), 0, 0, 0.5, 0.1); ops[2] = par(ops[2], 1, 1, 1.0, 0.0); ops[2].a[2].param = INT32_MAX;
+        fm.id = 9102; fm.nqubits = 1; fm.nparams = 2; fm.nops = 3; fm.ops = ops;
+        hyq_qkernel_options_init(&o); a = hyq_qkernel_new(&fm, X2, 2, 2, NULL, &o);
+        if (a && a->next(a->self, &rq) == HYQ_NEED_DATA) {
+            const hyq_circuit *c = rq->items[0].circuit; size_t q;
+            for (q = 0; q < c->nops; ++q) {
+                const int na = c->ops[q].gate == HYQ_PRX ? 2 : c->ops[q].gate == HYQ_RX ? 1 : 0;
+                for (k = 0; k < 3; ++k) { const int32_t pp = c->ops[q].a[k].param; if (k >= na ? pp != -1 : (pp < -1 || pp >= c->nparams)) bad = 1; }
+            }
+            CHECK(c->nops == 6 && !bad, "INT32_MAX in unused angle slots: 6 ops, unused slots reset to -1, used params < 2 nf");
+        } else CHECK(0, "INT32_MAX in unused angle slots: constructs");
+        if (a) a->destroy(a->self);
+    }
+    { /* #8 circuit ids: content-hashed, non-zero, distinct across reused heap addresses */
+        static const double X[6] = {0.1, 0.2, -0.4, 0.5, 0.7, -0.3}, ya[2] = {1.0, -1.0}, yb[2] = {-1.0, 1.0}; int t, coll = 0, zero = 0; hyq_alg *a; const hyq_request *rq;
+        for (t = 0; t < 8; ++t) {
+            uint64_t id1 = 0, id2 = 0;
+            hyq_qkernel_options_init(&o); o.kernel_kind = HYQ_KERNEL_SWAP_CLASSIFIER; o.task_kind = HYQ_KERNEL_TASK_HELSTROM; o.n_train = 2;
+            a = hyq_qkernel_new(&fmA, X, 3, 2, ya, &o); if (a && a->next(a->self, &rq) == HYQ_NEED_DATA) id1 = rq->items[0].circuit->id; if (a) a->destroy(a->self);
+            a = hyq_qkernel_new(&fmA, X, 3, 2, yb, &o); if (a && a->next(a->self, &rq) == HYQ_NEED_DATA) id2 = rq->items[0].circuit->id; if (a) a->destroy(a->self);
+            zero |= id1 == 0 || id2 == 0; coll |= id1 == id2;
+        }
+        CHECK(!zero && !coll, "new/destroy/new with different labels: distinct non-zero circuit ids");
+    }
+    { /* PSD clip is a no-op (bit-exact) on a K that is PSD to working precision */
+        double X[6 * 2]; run_t rc0, rc1; int same = 1;
+        for (i = 0; i < 12; ++i) X[i] = 2.0 * urand() - 1.0;
+        X[10] = X[0]; X[11] = X[1]; /* duplicate row: exactly singular K */
+        hyq_qkernel_options_init(&o); o.clip_psd = 0; rc0 = run_k(be, &fmB, X, 6, NULL, &o);
+        o.clip_psd = 1; rc1 = run_k(be, &fmB, X, 6, NULL, &o);
+        for (i = 0; i < 36; ++i) same &= rc0.vals[i] == rc1.vals[i];
+        CHECK(rc0.rc == HYQ_OK && rc1.rc == HYQ_OK && same && rc0.vals[5 * 6 + 0] == 1.0 && rc1.vals[0] == 1.0,
+              "clip_psd on a PSD (singular) K leaves every entry bit-exact; duplicate rows give K = 1 exactly");
+    }
+}
+
 int main(void) {
     hyq_backend *be = hyq_ref_statevector_new(11);
     if (!be) { printf("FAIL: hyq_ref_statevector_new\n"); return 1; }
@@ -501,6 +646,7 @@ int main(void) {
     learn_gate(be, "XOR sign(x0 x1)", 1, HYQ_KERNEL_PROJECTED, HYQ_KERNEL_TASK_SVM, 2.0, 0.005, 2.0);
     learn_gate(be, "sin(1.5x0)cos(x1)+.3x0x1", 2, HYQ_KERNEL_FIDELITY, HYQ_KERNEL_TASK_KRR, 2, 5e-4, 2.0);
     learn_gate(be, "sin(1.5x0)cos(x1)+.3x0x1", 2, HYQ_KERNEL_PROJECTED, HYQ_KERNEL_TASK_KRR, 2.0, 1e-4, 2.0);
+    test_restrike1(be);
     be->destroy(be->self);
     printf("qkernel checks: %ld, failures: %d\n", g_checks, g_fail);
     printf("R009 KILL GATE: %s\n", g_fail ? "FAIL" : "PASS");
