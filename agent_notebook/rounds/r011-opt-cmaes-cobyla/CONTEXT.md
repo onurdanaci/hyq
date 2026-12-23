@@ -1,7 +1,7 @@
 ---
 title: "r011: Phase 4B CMA-ES & COBYLA Classical Optimizers"
 description: "Implement pure-C99 hyq_cmaes_new and hyq_cobyla_new in opt/src/cmaes_cobyla.c closing deferred r004b stubs"
-status: briefed
+status: in-polemos
 phase: "4"
 target_dir: "opt"
 strike_agent: "claude-opus-hitman"
