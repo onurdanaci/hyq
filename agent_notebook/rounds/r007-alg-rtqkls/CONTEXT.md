@@ -1,7 +1,7 @@
 ---
 title: "r007: Phase 3A RT-QKLS Real-Time Quantum Krylov Linear Solver"
 description: "Build hyq_rtqkls with semigroup Hadamard tests, A^2 normal equations, and SVD-whitened solve"
-status: briefed
+status: in-polemos
 phase: "3"
 target_dir: "alg"
 strike_agent: "claude-opus-hitman"
