@@ -223,7 +223,7 @@ static u4 swap_frame(const u4 *a) { u4 s = g4(HYQ_SWAP), t = u4_mul(&s, a); retu
 
 /* ------------------------------------------------------------------ compiler object */
 enum { TG_CX = 0, TG_CZ = 1, TG_ECR = 2, TG_N = 3 };
-#define P1_CACHE 4
+#define P1_CACHE_MAX 65536 /* Pass-1 cache entries; FIFO eviction only beyond this (r002 re-audit P14) */
 /* Pass 1 cache: Pass 1 runs once per (body id, has_tail, tail id, content hash) per compiler, so layout[] and the
    Pass 1 gate list are invariant across fold / twirl_instance even when the Pass 1 backend (qk_transpile) is not
    bit-reproducible between calls (Rust HashMap iteration order). */
@@ -245,8 +245,8 @@ struct hyq_compiler {
     int      pc_ok[TG_N + 1];
     int      pc_out[TG_N + 1][16];
     int      pc_sgn[TG_N + 1][16];
-    p1entry  p1[P1_CACHE];
-    int      p1_next;
+    p1entry *p1;              /* growable: every (body, tail) of a ZNE batch keeps its layout across folds */
+    size_t   p1n, p1cap, p1_next;
     int32_t *l2p, *p2l, *prev, *path; /* path: [nq] routing scratch (r002 polemos P11) */
     double  *dist;
     int     *vis;
@@ -432,6 +432,20 @@ static int emit_u3_aff(hyq_compiler *c, opv *v, int32_t q, aff t, aff p, aff l) 
         /* RZ(p) RY(t) RZ(l) ~ PRX(t, p + pi/2) RZ(p) RZ(l)   (time order: RZ(l), RZ(p), PRX) */
         a[0] = l; if ((s = push(v, op_nat(HYQ_RZ, q, -1, 1, a))) < 0) return s;
         a[0] = p; if ((s = push(v, op_nat(HYQ_RZ, q, -1, 1, a))) < 0) return s;
+        a[0] = t; a[1] = aff_addc(p, HQ_PI / 2); return push(v, op_nat(HYQ_PRX, q, -1, 2, a));
+    }
+    if (nat_has(c, HYQ_PRX)) {
+        /* PRX-only (r002 re-audit P15): PRX(pi, g/2) PRX(pi, 0) = -RZ(g) (time order PRX(pi, 0) first), so
+           RZ(p) RY(t) RZ(l) ~ PRX(t, p + pi/2) RZ(p + l) = PRX(t, p + pi/2) PRX(pi, (p + l)/2) PRX(pi, 0) */
+        aff pl; int k, nz;
+        const aff *zs[2]; zs[0] = &l; zs[1] = &p;
+        if (aff_add(&l, &p, &pl)) { zs[0] = &pl; nz = 1; } else nz = 2; /* term budget overflow: two RZ lowerings */
+        for (k = 0; k < nz; ++k) {
+            if (aff_isc(zs[k]) && zs[k]->off == 0.0) continue;
+            a[0] = aff_c(HQ_PI); a[1] = aff_c(0.0);             if ((s = push(v, op_nat(HYQ_PRX, q, -1, 2, a))) < 0) return s;
+            a[0] = aff_c(HQ_PI); a[1] = aff_scale(*zs[k], 0.5); if ((s = push(v, op_nat(HYQ_PRX, q, -1, 2, a))) < 0) return s;
+        }
+        if (aff_isc(&t) && t.off == 0.0) return HYQ_OK;
         a[0] = t; a[1] = aff_addc(p, HQ_PI / 2); return push(v, op_nat(HYQ_PRX, q, -1, 2, a));
     }
     return fail(c, HYQ_E_UNSUPPORTED, "native_mask cannot express a parametric 1Q rotation");
@@ -710,28 +724,53 @@ static int32_t hyq_of_name(const char *n) {
 
 /* union-find helpers for the routability pre-check */
 static int32_t uf_find(int32_t *p, int32_t x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
-static int32_t uf_maxcomp(int32_t *p, int32_t *cnt, int32_t n) {
+/* component sizes of the union-find forest over [0, n) that are >= minsz, descending; returns their count */
+static int32_t uf_sizes(int32_t *p, int32_t *cnt, int32_t n, int32_t minsz, int32_t *out) {
     int32_t i, m = 0;
     for (i = 0; i < n; ++i) cnt[i] = 0;
-    for (i = 0; i < n; ++i) { int32_t r = uf_find(p, i); if (++cnt[r] > m) m = cnt[r]; }
+    for (i = 0; i < n; ++i) ++cnt[uf_find(p, i)];
+    for (i = 0; i < n; ++i) if (cnt[i] >= minsz) {
+        int32_t j = m++;
+        while (j > 0 && out[j - 1] < cnt[i]) { out[j] = out[j - 1]; --j; }
+        out[j] = cnt[i];
+    }
     return m;
 }
-/* Necessary routability condition (r002 polemos #9): the largest connected component of the logical interaction
-   graph must fit in the largest connected component of the (undirected) coupling map. Returns 1 routable, 0 not,
-   <0 on allocation failure. Covers npairs == 0 with any 2Q gate. */
+/* exact bin packing of items (descending) into bins by DFS, bounded by *budget nodes:
+   1 packs, 0 cannot pack, -1 budget exhausted (undecided) */
+static int pack_dfs(const int32_t *item, int32_t ni, int32_t *bin, int32_t nb, int32_t i, long *budget) {
+    int32_t b, j;
+    if (i == ni) return 1;
+    if (--*budget < 0) return -1;
+    for (b = 0; b < nb; ++b) {
+        int r;
+        if (bin[b] < item[i]) continue;
+        for (j = 0; j < b; ++j) if (bin[j] == bin[b]) break;
+        if (j < b) continue;                      /* a bin with this remaining capacity was tried already */
+        bin[b] -= item[i]; r = pack_dfs(item, ni, bin, nb, i + 1, budget); bin[b] += item[i];
+        if (r != 0) return r;
+    }
+    return 0;
+}
+/* Necessary routability condition (r002 polemos #9, re-audit P15): each connected component of the logical
+   interaction graph must sit inside one connected component of the (undirected) coupling map, so the logical
+   component sizes (>= 2) must bin-pack into the hardware component sizes (isolated logical qubits fit anywhere;
+   nlogical <= nphysical is checked elsewhere). Exact up to a search budget; an undecided search counts as
+   routable, so the check never rejects a routable circuit. Returns 1 routable, 0 not, <0 on allocation failure. */
 static int qk_routable(const hyq_compiler *c, const opv *L) {
-    int32_t *p = (int32_t *)malloc((size_t)c->nq * 2 * sizeof(int32_t)), *cnt, i, mc, ml;
-    size_t k;
+    int32_t *p = (int32_t *)malloc((size_t)c->nq * 4 * sizeof(int32_t)), *cnt, *hc, *lc, i, nh, nl;
+    long budget = 1L << 20; size_t k; int r;
     if (!p) return HYQ_E_MEMORY;
-    cnt = p + c->nq;
+    cnt = p + c->nq; hc = cnt + c->nq; lc = hc + c->nq;
     for (i = 0; i < c->nq; ++i) p[i] = i;
     for (i = 0; i < c->npairs; ++i) p[uf_find(p, c->pairs[2 * i])] = uf_find(p, c->pairs[2 * i + 1]);
-    mc = uf_maxcomp(p, cnt, c->nq);
+    nh = uf_sizes(p, cnt, c->nq, 2, hc);
     for (i = 0; i < c->nq; ++i) p[i] = i;
     for (k = 0; k < L->n; ++k) if (L->v[k].kind == K_A2) p[uf_find(p, L->v[k].q0)] = uf_find(p, L->v[k].q1);
-    ml = uf_maxcomp(p, cnt, c->nlog);
+    nl = uf_sizes(p, cnt, c->nlog, 2, lc);
+    r = pack_dfs(lc, nl, hc, nh, 0, &budget);
     free(p);
-    return ml <= mc;
+    return r != 0;
 }
 
 static int qk_pass1(hyq_compiler *c, const opv *L, opv *P) {
@@ -823,7 +862,7 @@ static int qk_pass1(hyq_compiler *c, const opv *L, opv *P) {
             if (s >= 0) {
                 op = op_nat(hg, (int32_t)in.qubits[0], is2q(hg) ? (int32_t)in.qubits[1] : -1, na, a);
                 if (is2q(hg) && edge_of(c, op.q0, op.q1) < 0) {
-                    if ((hg == HYQ_CZ || hg == HYQ_RZZ) && edge_of(c, op.q1, op.q0) >= 0) { int32_t t = op.q0; op.q0 = op.q1; op.q1 = t; }
+                    if ((hg == HYQ_CZ || hg == HYQ_RZZ || hg == HYQ_SWAP) && edge_of(c, op.q1, op.q0) >= 0) { int32_t t = op.q0; op.q0 = op.q1; op.q1 = t; }
                     else s = fail(c, HYQ_E_BACKEND, "qk: output 2Q gate off the directed coupling map");
                 }
                 if (s >= 0) s = opv_push(P, &op);
@@ -1449,11 +1488,11 @@ int hyq_compiler_run(void *compiler_self, const hyq_circuit *body, const hyq_cir
     memset(&L, 0, sizeof(L)); memset(&P, 0, sizeof(P)); memset(&F, 0, sizeof(F)); memset(&T, 0, sizeof(T));
     /* Pass 1: optimize & route (independent of fold / twirl_instance => layout invariant; cached) */
     {
-        uint64_t h = circ_hash(0xcbf29ce484222325ULL, body); int k, hit = -1;
+        uint64_t h = circ_hash(0xcbf29ce484222325ULL, body); int k; size_t j; long hit = -1;
         if (tail) h = circ_hash(fnv(h, 0x7a11ULL), tail);
-        for (k = 0; k < P1_CACHE; ++k)
-            if (c->p1[k].valid && c->p1[k].body_id == c->k_body && c->p1[k].has_tail == c->k_has_tail &&
-                c->p1[k].tail_id == c->k_tail && c->p1[k].hash == h) { hit = k; break; }
+        for (j = 0; j < c->p1n; ++j)
+            if (c->p1[j].valid && c->p1[j].body_id == c->k_body && c->p1[j].has_tail == c->k_has_tail &&
+                c->p1[j].tail_id == c->k_tail && c->p1[j].hash == h) { hit = (long)j; break; }
         if (hit >= 0) {
             s = opv_copy(&P, &c->p1[hit].P);
             for (k = 0; k < c->nlog; ++k) c->l2p[k] = c->p1[hit].l2p[k];
@@ -1467,8 +1506,16 @@ int hyq_compiler_run(void *compiler_self, const hyq_circuit *body, const hyq_cir
             if (s >= 0) s = route_and_lower(c, &L, &P);
 #endif
             if (s >= 0) s = optimize(c, &P, c->o.opt_level >= 1);
-            e = &c->p1[c->p1_next];
+            e = NULL;
+            if (s >= 0 && c->p1n == c->p1cap && c->p1cap < P1_CACHE_MAX) {
+                const size_t nc = c->p1cap ? 2 * c->p1cap : 8;
+                p1entry *g = (p1entry *)realloc(c->p1, nc * sizeof(p1entry));
+                if (!g) s = HYQ_E_MEMORY;
+                else { memset(g + c->p1cap, 0, (nc - c->p1cap) * sizeof(p1entry)); c->p1 = g; c->p1cap = nc; }
+            }
             if (s >= 0) {
+                if (c->p1n < c->p1cap) e = &c->p1[c->p1n++];
+                else { e = &c->p1[c->p1_next]; c->p1_next = (c->p1_next + 1) % c->p1cap; }
                 e->valid = 0;
                 if (!e->l2p) e->l2p = (int32_t *)malloc((size_t)c->nq * sizeof(int32_t));
                 if (!e->l2p) s = HYQ_E_MEMORY;
@@ -1476,7 +1523,6 @@ int hyq_compiler_run(void *compiler_self, const hyq_circuit *body, const hyq_cir
                 if (s >= 0) {
                     for (k = 0; k < c->nlog; ++k) e->l2p[k] = c->l2p[k];
                     e->body_id = c->k_body; e->has_tail = c->k_has_tail; e->tail_id = c->k_tail; e->hash = h; e->valid = 1;
-                    c->p1_next = (c->p1_next + 1) % P1_CACHE;
                 }
             }
         }
@@ -1627,7 +1673,7 @@ void hyq_compiler_destroy(hyq_compiler *c) {
     free(c->pairs); free(c->eps2); free(c->t1); free(c->t2); free(c->edge);
     free(c->l2p); free(c->p2l); free(c->prev); free(c->path); free(c->dist); free(c->vis);
     free(c->run); free(c->ins_head); free(c->ins_tail); free(c->ins_next); free(c->pool.v);
-    { int k; for (k = 0; k < P1_CACHE; ++k) { free(c->p1[k].P.v); free(c->p1[k].l2p); } }
+    { size_t k; for (k = 0; k < c->p1n; ++k) { free(c->p1[k].P.v); free(c->p1[k].l2p); } free(c->p1); }
     free(c->o_gate); free(c->o_q0); free(c->o_q1); free(c->o_ab); free(c->o_ptr); free(c->o_idx); free(c->o_layout);
     free(c->o_flags); free(c->o_idle); free(c->o_coef); free(c->o_off);
     free(c);

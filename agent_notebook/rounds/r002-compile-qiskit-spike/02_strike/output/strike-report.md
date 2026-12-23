@@ -173,3 +173,35 @@ Earlier runs of this re-strike, superseded by the table above:
 Other checks:
 - **Air (clang 15):** `make -C compile test` passes; the driver gives 10/2 (same two). `check_boundaries.py` passes.
 - **Open:** alice3 unreachable.
+
+---
+
+## Re-strike 2 (after Carbon re-audit #1 @ `05b8599`: built-in 15/1, Qiskit C 14/2; Wave-2 P14, P15)
+
+| Blocker | Fix (`compile/src/hyq_compile.c`) |
+|---|---|
+| P14 (Qiskit C): the 4-entry Pass-1 FIFO evicts between ZNE folds once a batch has ≥ 5 (body, tail) pairs, so the non-reproducible `qk_transpile` re-runs and `layout[]` drifts | The Pass-1 cache is now a growable array (doubling from 8, up to `P1_CACHE_MAX = 65536` entries; FIFO eviction only beyond that cap). It is freed in `hyq_compiler_destroy`. |
+| P15 part 1 (Qiskit C): `qk_routable` compared only the largest components, so 2+2 logical pairs on a 3+1 map passed the pre-check and `qk_transpile` failed with −4 | Exact bin-packing of the logical component sizes (≥ 2) into the hardware component sizes, by DFS with equal-capacity symmetry pruning and a 2^20-node budget. An undecided search counts as routable, so the pre-check never rejects a routable circuit. |
+| P15 part 2 (both): parametric 1Q on pure CZ + PRX (no RZ) returned −2 | New `emit_u3_aff` branch. PRX(π, γ/2)·PRX(π, 0) = −RZ(γ), so U3(t, p, l) = PRX(t, p + π/2)·RZ(p + l) is lowered to PRX(π, 0), PRX(π, (p+l)/2), PRX(t, p+π/2) (time order). Zero constant angles are skipped; if the affine-term budget overflows, it falls back to two RZ lowerings. |
+| `qk_pass1` reverse SWAP | A symmetric native SWAP from `qk_transpile` is flipped onto the reverse directed edge, like CZ and RZZ (`|| hg == HYQ_SWAP`). |
+
+**Regressions in `compile/tests/test_compile.c`** (`test_wave2`; 197 new checks; the RNG state is saved and restored, so the audited random sweep is unchanged):
+- **CZ+PRX parametric RZ / RY / U3 / RX / RZZ / H:** compiled at opt 0–3 × fold {1, 3}; exact against the reference state vector (err < 1e-12, native-only PRX/CZ).
+- **Component packing:**
+  - 2+2 on a 3+1 map → HYQ_E_UNSUPPORTED;
+  - 3-chain on 3+1 → OK;
+  - 2+2 on 2+2 → OK.
+- **Pass-1 cache:** 10 tails × folds {1, 3, 5}, run fold-major on ourense; `layout[]` must be invariant per (body, tail).
+- **Against the previous source (laptop-02, Qiskit C 2.6.3):**
+  - 9 failures: 8 PRX-parametric and 1 packing (2+2 on 3+1).
+  - The 10-tail cache check did **not** reproduce the drift there. `qk_transpile`'s HashMap non-determinism is intermittent, so Carbon's P14 (40 bodies × 5 tails) remains the discriminating probe.
+
+| Run | Host | Result |
+|---|---|---|
+| [20261223T195852Z-laptop-01-restrike2-asan-gcc](../../../../../runs/20261223T195852Z-laptop-01-restrike2-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4, built-in | test + ASan 23,966,263/0; Carbon driver ASan+UBSan **16/0** |
+| [20261223T195939Z-laptop-02-restrike2-asan-clang-builtin](../../../../../runs/20261223T195939Z-laptop-02-restrike2-asan-clang-builtin/CONTEXT.md) | laptop-02 clang 23, built-in | test + ASan 23,966,263/0; driver **16/0** |
+| [20261223T195852Z-laptop-02-restrike2-asan-clang-qiskit](../../../../../runs/20261223T195852Z-laptop-02-restrike2-asan-clang-qiskit/CONTEXT.md) | laptop-02 clang 23, Qiskit C 2.6.3 | test + ASan 17,016,685/0; driver **16/0** |
+
+Air (clang 15, UBSan + Guard Malloc, built-in): `make -C compile test` 23,966,263/0; Carbon driver **16/0**.
+
+The non-blocking advisories (`zyz()` near θ = π; 2Q `DD_PULSE` flag with `virtual_rz == 0`) are not changed in this re-strike.

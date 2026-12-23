@@ -509,6 +509,88 @@ static void test_unroutable(void) {
     hyq_compiler_destroy(c);
 }
 
+/* r002 re-audit Wave-2 (P14, P15): parametric PRX-only lowering, component packing, Pass-1 cache with many tails */
+static void test_wave2(void) {
+    static const int32_t line[] = {0, 1}, map31[] = {0, 1, 1, 2}, map22[] = {0, 1, 2, 3};
+    topo t; hyq_compile_options o; hyq_compiler *c; const hyq_native *n = NULL; hyq_circuit circ; hyq_op ops[8];
+    double psi[2 * 4], th[2], anc, err; int k, j, lvl, fold, rep;
+    const uint64_t rs_saved = rs; /* keep the downstream sweep's random stream unchanged */
+    /* (1) CZ + PRX without RZ: parametric RZ / RY / U3 / RX lowered exactly (old: HYQ_E_UNSUPPORTED) */
+    memset(ops, 0, sizeof(ops));
+    for (k = 0; k < 8; ++k) for (j = 0; j < 3; ++j) ops[k].a[j] = ang(-1, 0, 0);
+    ops[0].gate = HYQ_RZ; ops[0].q[0] = 0; ops[0].a[0] = ang(0, 1.0, 0.0);
+    ops[1].gate = HYQ_RY; ops[1].q[0] = 0; ops[1].a[0] = ang(1, 1.3, 0.2);
+    ops[2].gate = HYQ_U3; ops[2].q[0] = 1; ops[2].a[0] = ang(0, 1.0, 0.0); ops[2].a[1] = ang(1, 1.0, 0.0); ops[2].a[2] = ang(0, -1.0, 0.4);
+    ops[3].gate = HYQ_CZ; ops[3].q[0] = 0; ops[3].q[1] = 1;
+    ops[4].gate = HYQ_RX; ops[4].q[0] = 1; ops[4].a[0] = ang(1, -0.7, 0.0);
+    ops[5].gate = HYQ_RZZ; ops[5].q[0] = 1; ops[5].q[1] = 0; ops[5].a[0] = ang(0, 2.0, -0.1);
+    ops[6].gate = HYQ_H; ops[6].q[0] = 1;
+    circ.id = 7300; circ.nqubits = 2; circ.nparams = 2; circ.nops = 7; circ.ops = ops;
+    topo_set(&t, "prx_only_param", 2, B(HYQ_CZ) | B(HYQ_PRX), line, 1);
+    for (lvl = 0; lvl <= 3; ++lvl) for (fold = 1; fold <= 3; fold += 2) {
+        hyq_compile_options_init(&o); o.opt_level = lvl;
+        c = hyq_compiler_new(&t.hw, &o);
+        for (rep = 0; rep < 4; ++rep) {
+            int rc, only = 1; size_t i;
+            th[0] = urand() * 6.0 - 3.0; th[1] = urand() * 6.0 - 3.0;
+            rc = c ? hyq_compiler_run(c, &circ, NULL, fold, 0, &n) : -99;
+            CHECK(rc == HYQ_OK, "CZ+PRX parametric 1Q compiles (opt %d fold %d rc %d)", lvl, fold, rc);
+            if (rc != HYQ_OK || exact_state(&circ, th, psi) != HYQ_OK) break;
+            for (i = 0; i < n->nops; ++i) only &= n->gate[i] == HYQ_PRX || n->gate[i] == HYQ_CZ;
+            anc = 0.0; err = compare(n, th, psi, &anc);
+            CHECK(only && err < 1e-12 && anc < 1e-12, "CZ+PRX parametric exact (opt %d fold %d err %.2e native-only %d)", lvl, fold, err, only);
+        }
+        hyq_compiler_destroy(c);
+    }
+    /* (2) component packing: 2+2 logical pairs cannot sit on a 3+1 map; 3-chain on 3+1 and 2+2 on 2+2 can */
+    memset(ops, 0, sizeof(ops));
+    for (k = 0; k < 8; ++k) for (j = 0; j < 3; ++j) ops[k].a[j] = ang(-1, 0, 0);
+    ops[0].gate = HYQ_CX; ops[0].q[0] = 0; ops[0].q[1] = 1;
+    ops[1].gate = HYQ_CX; ops[1].q[0] = 2; ops[1].q[1] = 3;
+    circ.id = 7310; circ.nqubits = 4; circ.nparams = 0; circ.nops = 2; circ.ops = ops;
+    hyq_compile_options_init(&o);
+    topo_set(&t, "map31", 4, B(HYQ_CX) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X), map31, 2);
+    c = hyq_compiler_new(&t.hw, &o);
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_E_UNSUPPORTED, "2+2 pairs on a 3+1 map are UNSUPPORTED");
+    ops[1].q[0] = 1; ops[1].q[1] = 2; circ.id = 7311;
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_OK, "3-chain on a 3+1 map routes");
+    hyq_compiler_destroy(c);
+    topo_set(&t, "map22", 4, B(HYQ_CX) | B(HYQ_SX) | B(HYQ_RZ) | B(HYQ_X), map22, 2);
+    c = hyq_compiler_new(&t.hw, &o);
+    ops[1].q[0] = 2; ops[1].q[1] = 3; circ.id = 7312;
+    CHECK(c && hyq_compiler_run(c, &circ, NULL, 1, 0, &n) == HYQ_OK, "2+2 pairs on a 2+2 map route");
+    hyq_compiler_destroy(c);
+    /* (3) Pass-1 cache: 10 tails per body, folds interleaved fold-major (a 4-entry FIFO evicted every tail) */
+    {
+        enum { NT = 10 };
+        hyq_op body[4], tails[NT][1]; hyq_circuit tc[NT]; int32_t lay[NT][5]; int f;
+        memset(body, 0, sizeof(body));
+        for (k = 0; k < 4; ++k) for (j = 0; j < 3; ++j) body[k].a[j] = ang(-1, 0, 0);
+        body[0].gate = HYQ_CX; body[0].q[0] = 0; body[0].q[1] = 4;
+        body[1].gate = HYQ_CX; body[1].q[0] = 1; body[1].q[1] = 3;
+        body[2].gate = HYQ_CX; body[2].q[0] = 2; body[2].q[1] = 0;
+        body[3].gate = HYQ_CX; body[3].q[0] = 4; body[3].q[1] = 1;
+        circ.id = 7320; circ.nqubits = 5; circ.nparams = 0; circ.nops = 4; circ.ops = body;
+        for (k = 0; k < NT; ++k) {
+            tails[k][0] = mk1(k & 1 ? HYQ_H : HYQ_SX, k % 5);
+            tc[k].id = 7400 + (uint64_t)k; tc[k].nqubits = 5; tc[k].nparams = 0; tc[k].nops = 1; tc[k].ops = tails[k];
+        }
+        hyq_compile_options_init(&o);
+        c = hyq_compiler_new(&T_OURENSE.hw, &o);
+        for (f = 0; f < 3; ++f) for (k = 0; k < NT; ++k) {
+            const int rc = c ? hyq_compiler_run(c, &circ, &tc[k], 2 * f + 1, 0, &n) : -99;
+            CHECK(rc == HYQ_OK, "cache: body + tail %d fold %d rc %d", k, 2 * f + 1, rc);
+            if (rc != HYQ_OK) continue;
+            for (j = 0; j < 5; ++j) {
+                if (f == 0) lay[k][j] = n->layout[j];
+                else CHECK(n->layout[j] == lay[k][j], "cache: tail %d fold %d layout[%d] %d drifted from %d", k, 2 * f + 1, j, n->layout[j], lay[k][j]);
+            }
+        }
+        hyq_compiler_destroy(c);
+    }
+    rs = rs_saved;
+}
+
 int main(void) {
     topos_build();
 #ifdef HYQ_HAVE_QISKIT_C
@@ -527,6 +609,7 @@ int main(void) {
     test_native_variants();
     test_long_route();
     test_unroutable();
+    test_wave2();
     sweep_state();
     g_ref->destroy(g_ref->self);
     printf("compile checks: %ld, failures: %d\n", g_checks, g_fail);

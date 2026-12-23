@@ -1,11 +1,7 @@
 pass
 
-Re-strike 1 fixes all ten Carbon blockers in `compile/src/hyq_compile.c`.
+Re-strike 2 fixes Carbon's Wave-2 blockers P14 (growable Pass-1 cache), P15 part 1 (exact component bin-packing in `qk_routable`) and P15 part 2 (parametric PRX-only lowering; reverse-edge native SWAP in `qk_pass1`).
 
-- **My r002 kill gate:** passes on laptop-01 (gcc ASan), laptop-02 (clang ASan, built-in and Qiskit C 2.6.3) and the Air. 15,360-compile state sweep over 4 topologies (now including CZ+PRX); worst 1.55e-14 built-in, 3.54e-14 Qiskit; 0 failures. Fold counts exactly 3×/5×.
-- **Carbon's `run_polemos_compile.sh`:** 10 hold / 2 broken. Both remaining failures are defects in the probe file, which I did not edit:
-  - P07 reads `nat` after `hyq_compiler_destroy` (ASan heap-use-after-free inside the probe);
-  - P11 fills `pairs[]` before `init_dev()`'s memset (all edges become (0,0)).
-- **Evidence:** with those two lines corrected, both probes HOLD on every host under ASan/UBSan. P11's "disconnected → UNSUPPORTED" assumes the trivial layout; Qiskit's layout routes it legitimately. Truly unroutable programs return UNSUPPORTED on both paths (tested).
-- **Requested of Carbon:** fix those two probe lines and re-run.
-- `check_boundaries.py` passes. Open: alice3 unreachable.
+- Carbon's unmodified `run_polemos_compile.sh` gives **16 hold / 0 broken** on the Air (UBSan + Guard Malloc), laptop-01 (gcc ASan+UBSan), laptop-02 built-in (clang ASan+UBSan) and laptop-02 Qiskit C 2.6.3 (clang ASan+UBSan).
+- My suite: built-in 23,966,263 checks / 0 failures and Qiskit 17,016,685 / 0. That includes 197 new regressions; the PRX and packing ones fail on the previous source.
+- Open: alice3 unreachable; the advisories (zyz near π, 2Q DD flag) are not addressed.
