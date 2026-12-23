@@ -5,7 +5,7 @@
      by the reverse-order adjoint U^dagger(theta[nf..2nf-1]) (S <-> SDG, SX -> [X, SX], rotations negated,
      PRX(-t, +p), U3(-t, -l, -p)); item theta = [x_j, x_i]; observable |0><0| = 2^-n_q sum_S Z_S (n_q <= 10) or the
      COUNTS key-0 frequency (n_q > 10, shots > 0). K_ij = clamp(p_0, 0, 1)^fidelity_copies, K_ii = 1 (and K_ij = 1
-     when rows x_i, x_j are identical).
+     for identical rows x_i == x_j, only on exact noiseless replies).
    HYQ_KERNEL_PROJECTED: per sample 3 adjacent AVERAGES items sharing (feature_map, x_i), tails H (X), SDG;H (Y),
      none (Z), observables Z_q; K_ij = exp(-gamma |v_i - v_j|^2), v = (<X_q>, <Y_q>, <Z_q>).
    HYQ_KERNEL_SWAP_CLASSIFIER (Blank et al., arXiv:1909.02611): qubits anc = 0, idx (k = max(1, ceil log2 M)),
@@ -230,7 +230,7 @@ static int qk_emit_swap(qk_em *e, const qk_sw *P) {
         qk_put(e, qk_op(HYQ_H, label, -1, 0.0));
     }
     /* test copies, bound through the item theta */
-    for (r = 0; r < nc; ++r) for (i = 0; i < P->fm->nops; ++i) qk_put(e, qk_remap(P->fm->ops[i], tbase + r * nq));
+    for (r = 0; r < nc; ++r) for (i = 0; i < P->fm->nops; ++i) qk_put(e, qk_remap(qk_clean(P->fm->ops[i]), tbase + r * nq));
     /* swap test */
     qk_put(e, qk_op(HYQ_H, 0, -1, 0.0));
     for (r = 0; r < nc; ++r) for (q = 0; q < nq; ++q) {
@@ -425,7 +425,6 @@ static int qk_finish(qk_t *s) {
     if (task == HYQ_KERNEL_TASK_GRAM_ONLY) {
         double lmin = 0.0;
         rc = qk_psd(s->K, N, N, s->o.clip_psd, &lmin);
-        if (rc < 0) return qk_fail(s, rc, "hyq_qkernel: out of memory");
         if (rc < 0) return qk_fail(s, rc, rc == HYQ_E_MEMORY ? "hyq_qkernel: out of memory" : "hyq_qkernel: non-finite Gram matrix");
         memcpy(s->vals, s->K, N * N * sizeof(double));
         if (!isfinite(lmin)) return qk_fail(s, HYQ_E_NUMERIC, "hyq_qkernel: non-finite Gram eigenvalue");
@@ -510,8 +509,10 @@ static int qk_feed(void *self, const hyq_reply *rep) {
             else p0 = r->mean[0];
             p0 = p0 < 0.0 ? 0.0 : p0 > 1.0 ? 1.0 : p0;
             p0 = pow(p0, (double)s->o.fidelity_copies);
-            { /* identical feature vectors prepare identical states: K = 1 exactly, as for K_ii (no O(eps) rounding
-                 residue for SMO / ridge to fit along a numerically null direction) */
+            if (!s->use_counts && s->o.shots_per_entry == 0 && (r->flags & (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)) == (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)) {
+                /* exact noiseless reply only: identical feature vectors prepare identical states, so K = 1 exactly
+                   (no O(eps) rounding residue for SMO / ridge to fit along a numerically null direction). Sampled
+                   or noisy replies are the measurement and pass through untouched (Honesty Rule #1). */
                 const double *xi = s->X + s->pi[k] * s->nf, *xj = s->X + s->pj[k] * s->nf; size_t f;
                 for (f = 0; f < s->nf && xi[f] == xj[f]; ++f) {}
                 if (f == s->nf) p0 = 1.0;

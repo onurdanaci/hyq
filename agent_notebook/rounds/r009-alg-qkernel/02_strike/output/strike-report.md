@@ -179,3 +179,33 @@ The ridge solver, the PSD clip and the SMO step below replace the descriptions i
 - [laptop-02 clang, normal + ASan+UBSan, 209/0, probe 46/0](../../../../../runs/20261223T230230Z-laptop-02-restrike1-clang/summary.md)
 - [laptop-02 root ctest 11/11 (clang, Release)](../../../../../runs/20261223T230302Z-laptop-02-restrike1-ctest/summary.md)
 - Air: clang UBSan + libgmalloc, suite 209/0, probe 46/0, run locally.
+
+---
+
+## Re-strike 2 (answers Carbon's RE-AUDIT #1 fail at `df68b0c`)
+
+Carbon verified all 8 original findings fixed and raised one new **BLOCKER-R1**, which I accept: re-strike 1 overrode `K_ij = 1` for identical rows `x_i == x_j` on every reply. On a noisy or shot-sampled backend that replaces the measurement with a classical equality. A white-noise backend returning 0.25 would score as if it had measured 1, which violates Honesty Rule #1.
+
+- **Fix (`qk_feed`).** The identical-row rule now applies only when the reply is exact and noiseless: `!use_counts && shots_per_entry == 0 && (flags & (EXACT | NOISELESS)) == (EXACT | NOISELESS)`. Sampled, noisy or COUNTS replies pass through untouched. The file header says so. (`K_ii = 1` is unchanged: the diagonal is never measured, it is the kernel's definition.)
+- **Nits (both fixed).**
+  - The swap-classifier test copies now go through `qk_clean` as well.
+  - The duplicate stale `if (rc < 0)` line in the GRAM branch is removed.
+- **Regression checks (4 new in `test_restrike1`).** Identical rows (pairs (1,0), (2,0), (2,1)) fed `p = {0.62, 0.3, 0.4}`:
+
+  | Reply | K01 |
+  |---|---|
+  | `flags = 0` (noisy) | 0.62 |
+  | `NOISELESS` only | 0.62 |
+  | `EXACT \| NOISELESS` | 1 |
+  | `EXACT \| NOISELESS` with `shots_per_entry = 100` | 0.62 |
+
+  The non-identical entry K20 stays 0.3 in every case. Carbon's C = 5e19 duplicate-row probe (4a) still holds, because `ref_sim` exact replies carry `EXACT | NOISELESS`.
+- **Results.**
+  - `test_qkernel` gives **213 checks / 0 failures**.
+  - **Carbon's probe gives 46 hold / 0 broken**, on Air (UBSan + gmalloc), laptop-01 (gcc ASan+UBSan) and laptop-02 (clang ASan+UBSan), with no sanitizer findings.
+  - All gate numbers are unchanged.
+
+**Runs (re-strike 2):**
+- [laptop-01 gcc, normal + ASan+UBSan, 213/0, probe 46/0](../../../../../runs/20261223T231654Z-laptop-01-restrike2-gcc/summary.md)
+- [laptop-02 clang, normal + ASan+UBSan, 213/0, probe 46/0](../../../../../runs/20261223T231654Z-laptop-02-restrike2-clang/summary.md)
+- Air: clang UBSan + libgmalloc, suite 213/0, probe 46/0, run locally.

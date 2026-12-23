@@ -416,14 +416,15 @@ static void test_faults(void) {
 }
 
 /* re-strike 1 regressions (r009 03_polemos fail e2e1bc0): every check has an independent reference */
-static int feed3(hyq_alg *a, const double *p, const double *var) { /* one-shot manual reply for a 3-item AVERAGES request */
+static int feed3f(hyq_alg *a, const double *p, const double *var, uint32_t flags) { /* one-shot manual reply for a 3-item AVERAGES request */
     const hyq_request *rq; hyq_reply rp; hyq_result res[3]; int k;
     if (!a || a->next(a->self, &rq) != HYQ_NEED_DATA || rq->nitems != 3) return -99;
     memset(&rp, 0, sizeof(rp)); memset(res, 0, sizeof(res));
-    for (k = 0; k < 3; ++k) { res[k].mean = &p[k]; res[k].var = var ? &var[k] : NULL; }
+    for (k = 0; k < 3; ++k) { res[k].mean = &p[k]; res[k].var = var ? &var[k] : NULL; res[k].flags = flags; }
     rp.request_id = rq->id; rp.nitems = 3; rp.results = res;
     return a->feed(a->self, &rp);
 }
+static int feed3(hyq_alg *a, const double *p, const double *var) { return feed3f(a, p, var, 0u); }
 static void test_restrike1(hyq_backend *be) {
     hyq_qkernel_options o; run_t r, r0; size_t i, j;
     { /* #1 N = 1: no pair items, K = [1] */
@@ -547,6 +548,24 @@ static void test_restrike1(hyq_backend *be) {
             zero |= id1 == 0 || id2 == 0; coll |= id1 == id2;
         }
         CHECK(!zero && !coll, "new/destroy/new with different labels: distinct non-zero circuit ids");
+    }
+    { /* re-strike 2 (BLOCKER-R1): the x_i == x_j -> K = 1 rule applies only to exact noiseless replies */
+        static const double Xd[6] = {0.3, -0.4, 0.3, -0.4, 0.7, 0.1}; const double p[3] = {0.62, 0.3, 0.4}; /* pairs (1,0), (2,0), (2,1) */
+        const uint32_t fl[3] = {0u, HYQ_FLAG_NOISELESS, HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS}; const char *nm[3] = {"flags 0 (noisy)", "NOISELESS only", "EXACT|NOISELESS"};
+        int t; hyq_alg *a; hyq_report rep;
+        for (t = 0; t < 3; ++t) {
+            const double want = t == 2 ? 1.0 : 0.62;
+            hyq_qkernel_options_init(&o); o.clip_psd = 0; a = hyq_qkernel_new(&fmA, Xd, 3, 2, NULL, &o);
+            CHECK(feed3f(a, p, NULL, fl[t]) == HYQ_DONE && a->report(a->self, &rep) == HYQ_OK && rep.values[1] == want && rep.values[3] == want && rep.values[2] == 0.3,
+                  "identical rows, reply %s: K01 = %.2f (measured value kept unless exact noiseless)", nm[t], want);
+            if (a) a->destroy(a->self);
+        }
+        { /* shots: a sampled K01 for identical rows is the measurement, not 1 */
+            hyq_qkernel_options_init(&o); o.clip_psd = 0; o.shots_per_entry = 100; a = hyq_qkernel_new(&fmA, Xd, 3, 2, NULL, &o);
+            CHECK(feed3f(a, p, NULL, HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS) == HYQ_DONE && a->report(a->self, &rep) == HYQ_OK && rep.values[1] == 0.62,
+                  "identical rows with shots_per_entry > 0: sampled K01 = 0.62 kept");
+            if (a) a->destroy(a->self);
+        }
     }
     { /* PSD clip is a no-op (bit-exact) on a K that is PSD to working precision */
         double X[6 * 2]; run_t rc0, rc1; int same = 1;
