@@ -24,3 +24,7 @@ Thumbs.db
 .env.*
 *.pem
 *.key
+
+# Claude Code runtime & local settings
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
