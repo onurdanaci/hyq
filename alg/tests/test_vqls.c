@@ -150,6 +150,36 @@ static void test_options_and_errors(void) {
       CHECK(hyq_vqls_new(&q.csr, q.b, &o) == NULL, "duplicate entries summing to Inf"); }
 }
 
+/* r005 re-audit BUG1 / BUG2: overflowing column norm rejected; unrepresentable steps never HYQ_OK with Inf / NaN */
+static void test_extreme_scales(hyq_backend *be) {
+    size_t rp1[3] = {0, 1, 3}, rp2[3] = {0, 1, 2}; int32_t ci1[3] = {0, 0, 1}, ci2[2] = {0, 1};
+    double v1[3] = {1.5e308, 1.5e308, 1.0}, b1[2] = {1.0, 1.0};
+    double vs[2] = {1e-310, 1.0}, bs[2] = {1e-310, 1.0}, vn[2] = {3e-308, 1.0}, bn[2] = {100.0, 1.0};
+    hyq_csr c1 = {2, 2, rp1, ci1, v1}, cs = {2, 2, rp2, ci2, vs}, cn = {2, 2, rp2, ci2, vn};
+    hyq_vqls_options o; hyq_alg *a; hyq_report rep; int rc;
+    hyq_vqls_options_init(&o);
+    a = hyq_vqls_new(&c1, b1, &o);
+    CHECK(a == NULL, "column 2-norm overflowing binary64 is rejected");
+    if (a) a->destroy(a->self);
+    /* subnormal column, trained: x = (1, 1) is representable and recovered */
+    o.refine_passes = 4; a = hyq_vqls_new(&cs, bs, &o);
+    rc = a ? hyq_run(a, be, NULL, NULL) : -99;
+    if (rc == HYQ_OK && a->report(a->self, &rep) == HYQ_OK)
+        CHECK(isfinite(rep.values[0]) && isfinite(rep.values[1]) && rep.error <= 1e-6, "subnormal column solve: x = (%.6g, %.6g) err %.2e", rep.values[0], rep.values[1], rep.error);
+    else CHECK(rc < 0, "subnormal column: error code rather than a non-finite HYQ_OK (%d)", rc);
+    if (a) a->destroy(a->self);
+    /* x0 = 100 / 3e-308 overflows: HYQ_E_NUMERIC (also with refinement), report never non-finite */
+    { int r, ok = 1; for (r = 0; r <= 2; r += 2) { o.refine_passes = r; a = hyq_vqls_new(&cn, bn, &o); rc = a ? hyq_run(a, be, NULL, NULL) : -99;
+        ok &= rc == HYQ_E_NUMERIC && a && strstr(a->error(a->self), "not") != NULL && a->report(a->self, &rep) == HYQ_E_NUMERIC; if (a) a->destroy(a->self); }
+      CHECK(ok, "unrepresentable solution -> HYQ_E_NUMERIC (sticky, report refuses)"); }
+    /* untrained random control on the subnormal system: any outcome but a non-finite HYQ_OK */
+    { uint64_t sd; int ok = 1; o.max_iters = 0; o.refine_passes = 0;
+      for (sd = 1; sd <= 16; ++sd) { o.seed = sd; a = hyq_vqls_new(&cs, bs, &o); rc = a ? hyq_run(a, be, NULL, NULL) : -99;
+          if (rc == HYQ_OK && a->report(a->self, &rep) == HYQ_OK) ok &= isfinite(rep.values[0]) && isfinite(rep.values[1]) && isfinite(rep.error);
+          if (a) a->destroy(a->self); }
+      CHECK(ok, "max_iters = 0 on the subnormal system never returns HYQ_OK with Inf / NaN"); }
+}
+
 static void test_b_zero(hyq_backend *be) {
     prob_t p; hyq_vqls_options o; hyq_alg *a; const hyq_request *rq = NULL; hyq_report rep; size_t i; int z = 1;
     hyq_vqls_options_init(&o);
@@ -393,6 +423,7 @@ int main(void) {
     if (!be) { printf("FAIL: hyq_ref_statevector_new\n"); return 1; }
     test_options_and_errors();
     test_b_zero(be);
+    test_extreme_scales(be);
     test_structure_and_tomography(be);
     test_coverage(be);
     test_purification_state(be);

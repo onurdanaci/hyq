@@ -1,5 +1,7 @@
 pass
 
+Re-strike 1 (2026-12-23): BUG1 + BUG2 fixed in `alg/src/vqls.c`. `test_polemos_vqls.c` 37/0, `test_vqls` 4778/0 (ASan+UBSan on laptop-01 gcc / laptop-02 clang; UBSan+Guard Malloc on the Air). See strike-report.md "Re-strike 1".
+
 `hyq_vqls` is implemented in `alg/src/vqls.c` and passes its kill gate on the Air, laptop-01 (gcc ASan+UBSan) and laptop-02 (clang ASan+UBSan): 4774 checks / 0 failures, bitwise-identical numbers.
 
 - Brief gates:

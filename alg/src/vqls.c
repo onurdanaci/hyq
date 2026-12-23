@@ -208,16 +208,24 @@ static int vq_queue_trial(vqls_t *s) {
     return 0;
 }
 
-static void vq_finish_pass(vqls_t *s) {
-    const size_t N = s->N; size_t j; double ww, a;
-    double *y = s->w, *wy = s->wm; /* scratch of length D >= N */
-    for (j = 0; j < N; ++j) y[j] = s->v_best[j] / s->c[j];
-    vq_matvec(s->A, N, N, y, wy);
+/* memoryless 1-D update from this pass only: y = v_best / c, w = A y = A_hat v_best (formed in the equilibrated
+   system, so it cannot overflow), x += alpha y with each entry formed as (alpha v_j) / c_j. A non-finite alpha or
+   update means the step is not representable (r005 re-audit BUG2): HYQ_E_NUMERIC, never HYQ_OK with Inf / NaN. */
+static int vq_finish_pass(vqls_t *s) {
+    const size_t N = s->N, D = s->D; size_t i, j; double ww, a;
+    double *wy = s->wm, *xn = s->w; /* scratch of length D >= N */
+    for (i = 0; i < N; ++i) { double t = 0.0; for (j = 0; j < N; ++j) t += s->Ap[i * D + j] * s->v_best[j]; wy[i] = t; }
     ww = vq_dot(wy, wy, N);
     a = ww > 0.0 ? vq_dot(s->ro, wy, N) / ww : 0.0;
-    if (isfinite(a)) for (j = 0; j < N; ++j) s->x[j] += a * y[j]; /* memoryless 1-D update from this pass only */
+    if (!isfinite(a)) return vq_fail(s, HYQ_E_NUMERIC, "hyq_vqls: refinement scale alpha is not finite");
+    for (j = 0; j < N; ++j) {
+        xn[j] = s->x[j] + (a * s->v_best[j]) / s->c[j];
+        if (!isfinite(xn[j])) return vq_fail(s, HYQ_E_NUMERIC, "hyq_vqls: solution update overflows (x not representable in binary64)");
+    }
+    memcpy(s->x, xn, N * sizeof(double));
     ++s->pass;
     s->phase = PH_START_PASS;
+    return HYQ_OK;
 }
 
 /* advance the state machine until an evaluation is queued or the run ends */
@@ -228,6 +236,7 @@ static int vq_advance(vqls_t *s) {
             vq_matvec(s->A, N, N, s->x, s->ro);
             for (i = 0; i < N; ++i) s->ro[i] = s->b[i] - s->ro[i];
             s->rnorm_outer = vq_nrm(s->ro, N);
+            if (!isfinite(s->rnorm_outer)) return vq_fail(s, HYQ_E_NUMERIC, "hyq_vqls: residual b - A x is not finite");
             if (s->pass > s->o.refine_passes || s->rnorm_outer <= s->o.tol * s->bnorm || !(s->rnorm_outer > 0.0)) { s->phase = PH_DONE; return 0; }
             for (i = 0; i < D; ++i) s->bh[i] = i < N ? s->ro[i] / s->rnorm_outer : 0.0;
             s->restart = 0; s->iter = 0; s->stall = 0; s->lam = s->o.gn_damping; s->rn_best = HUGE_VAL;
@@ -239,7 +248,7 @@ static int vq_advance(vqls_t *s) {
             memcpy(s->v, s->qv, s->D * sizeof(double));
             s->rn = vq_resid(s, s->v, s->w, s->r, NULL);
             if (s->rn < s->rn_best) { s->rn_best = s->rn; memcpy(s->v_best, s->v, s->D * sizeof(double)); memcpy(s->th_best, s->th, s->np * sizeof(double)); }
-            if (s->iter >= s->o.max_iters || s->rn <= s->o.tol) { vq_finish_pass(s); continue; }
+            if (s->iter >= s->o.max_iters || s->rn <= s->o.tol) { if (vq_finish_pass(s) < 0) return s->status; continue; }
             vq_queue_shifts(s);
             return 0;
         }
@@ -289,7 +298,7 @@ static int vq_advance(vqls_t *s) {
             /* one GN iteration done (accepted, or all trials rejected) */
             ++s->iter;
             if (!accepted || (rn_old - s->rn) < VQ_STALL_REL * rn_old) ++s->stall; else s->stall = 0;
-            if (s->iter >= s->o.max_iters || s->rn <= s->o.tol) { vq_finish_pass(s); continue; }
+            if (s->iter >= s->o.max_iters || s->rn <= s->o.tol) { if (vq_finish_pass(s) < 0) return s->status; continue; }
             if (s->stall >= VQ_STALL_STEPS && s->rn > (s->o.tol > VQ_STALL_REL ? s->o.tol : VQ_STALL_REL)) {
                 ++s->restart; s->stall = 0; s->lam = s->o.gn_damping; /* best (theta, v) kept; no vector mixing */
                 vq_random_theta(s, s->th);
@@ -363,6 +372,7 @@ static int vq_report(void *self, hyq_report *out) {
         vq_matvec(s->A, s->N, s->N, s->x, s->xr);
         for (i = 0; i < s->N; ++i) s->xr[i] -= s->b[i];
         rn = vq_nrm(s->xr, s->N) / s->bnorm;
+        if (!isfinite(rn)) return vq_fail(s, HYQ_E_NUMERIC, "hyq_vqls: final residual is not finite");
     }
     memcpy(s->xr, s->x, s->N * sizeof(double));
     s->rep_buf.error = rn;
@@ -458,6 +468,7 @@ hyq_alg *hyq_vqls_new(const hyq_csr *A, const double *b, const hyq_vqls_options 
         double cj; size_t r0;
         for (r0 = 0; r0 < N; ++r0) s->xr[r0] = s->A[r0 * N + j];
         cj = vq_nrm(s->xr, N);
+        if (!isfinite(cj)) { vq_destroy(s); return NULL; } /* column 2-norm overflows binary64 (r005 re-audit BUG1) */
         if (!(cj > 0.0)) { if (s->bnorm > 0.0) { vq_destroy(s); return NULL; } cj = 1.0; } /* singular column */
         s->c[j] = cj;
     }

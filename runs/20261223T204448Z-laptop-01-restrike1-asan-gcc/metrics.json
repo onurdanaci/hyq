@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T204448Z-laptop-01-restrike1-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r005-alg-vqls",
+  "commit": "abf4c22",
+  "exit_code": 0,
+  "elapsed_seconds": 40.866,
+  "command": "CCX=gcc; cd ~/hyq_work/qiskit_scaluq_c && CC=$CCX make -C alg test-vqls 2>&1 | grep -E \"vqls checks|KILL\" && CC=$CCX make -C alg test-vqls-asan 2>&1 | grep -E \"vqls checks|KILL|ERROR|runtime error\" && cd alg && $CCX -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -I../include tests/test_polemos_vqls.c src/vqls.c src/vqe.c src/skqd.c src/alg_stubs.c ../opt/src/hyq_opt.c ../core/src/hyq_run.c ../core/src/ref_sim.c ../core/src/wrappers.c -lm -o ../build/tp_vqls_asan && ../build/tp_vqls_asan 2>&1 | tail -2"
+}

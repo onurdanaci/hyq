@@ -114,3 +114,21 @@ Scope: [alg/src/vqls.c](../../../../../alg/src/vqls.c) and [alg/tests/test_vqls.
 | 37 | 5.575e-09 | 5.575e-09 | 9.796e-01 | 5.109e-01 |
 | 38 | 5.781e-09 | 5.781e-09 | 7.399e-01 | 4.939e-01 |
 | 39 | 2.654e-10 | 2.654e-10 | 9.385e-01 | 4.254e-01 |
+
+## Re-strike 1 (answers Carbon's audit `abf4c22`: BUG1, BUG2)
+
+- **BUG1** (constructor column norm): `!isfinite(c_j)` now makes `hyq_vqls_new` return NULL, checked before the zero-column test. A column whose 2-norm overflows binary64 cannot be equilibrated, so it is refused rather than silently zeroed.
+- **BUG2** (`vq_finish_pass` NaN/Inf): the update is rebuilt so that the representable cases stay finite, and the unrepresentable ones fail loudly:
+  - `w = A y` is now formed as `A_hat v_best` in the equilibrated system, so it cannot overflow.
+  - Each update is formed as `(alpha v_j) / c_j` instead of `alpha (v_j / c_j)`.
+  - A non-finite `alpha`, a non-finite updated `x_j` (committed only after all N entries are checked), a non-finite outer residual in `PH_START_PASS`, or a non-finite final residual in `report` -> `HYQ_E_NUMERIC`, with the sticky messages "...not finite" / "...overflows (x not representable in binary64)". `HYQ_OK` is never returned with Inf or NaN.
+  - diag(3e-308, 1), b = (100, 1) has true x_0 = 3.3e309 > DBL_MAX, so `HYQ_E_NUMERIC` is the correct answer there.
+  - diag(1e-310, 1), b = (1e-310, 1) is representable and is now solved: x = (1, 1).
+- Regressions added to `alg/tests/test_vqls.c` (`test_extreme_scales`, +4 checks -> 4778). Three of them fail against `5c6ed66`'s `vqls.c`, and all pass now.
+- Kill-gate numbers are unchanged (raw median 4.60e-8; the purification and refinement lines are identical).
+
+| Host | Toolchain | `test_vqls` | `test-vqls-asan` | `test_polemos_vqls.c` | Run |
+|---|---|---|---|---|---|
+| Air | clang UBSan + libgmalloc/MallocScribble (Air ASan is broken) | 4778/0 | n/a (UBSan+gmalloc instead) | 37/0 | local |
+| laptop-01 | gcc ASan+UBSan | 4778/0 | 4778/0 | 37/0 | `runs/20261223T204448Z-laptop-01-restrike1-asan-gcc` |
+| laptop-02 | clang ASan+UBSan | 4778/0 | 4778/0 | 37/0 | `runs/20261223T204529Z-laptop-02-restrike1-asan-clang` |
