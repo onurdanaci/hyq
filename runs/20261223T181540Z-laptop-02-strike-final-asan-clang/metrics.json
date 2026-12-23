@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T181540Z-laptop-02-strike-final-asan-clang",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r004-opt-spsa-gn",
+  "commit": "f103022",
+  "exit_code": 0,
+  "elapsed_seconds": 2.106,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && export PATH=/opt/homebrew/opt/llvm/bin:$PATH && clang --version | head -1 && make -C opt clean && CC=clang make -C opt test && CC=clang make -C opt test-asan && CC=clang make -C opt test-ubsan"
+}
