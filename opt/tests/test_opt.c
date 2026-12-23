@@ -174,6 +174,36 @@ static void test_gauss_newton(void) {
     v = gn_case("ill-conditioned damped", 60, 16, 1e5, 1e-8, 0, 50); if (v > worst) worst = v;
     v = gn_case("ill-conditioned big", 200, 64, 1e5, 0.0, 0, 10); if (v > worst) worst = v;
     printf("gn kill-gate worst normal-equation residual %.3e (gate 1e-11)\n", worst);
+
+    /* exact power-of-two equilibration: s(J 2^a, r 2^b, lam 4^a) == s(J, r, lam) 2^(b-a) bitwise */
+    { const int sh[4][2] = { { 500, 400 }, { -540, -500 }, { 300, -600 }, { -400, 520 } };
+      int q, t2;
+      for (t2 = 0; t2 < 2; ++t2) {
+          const size_t mm = t2 ? 6 : 30, nn = 12;
+          const double lamq = t2 ? 0.05 : 0.0;
+          double *Jq = make_J(mm, nn, 1e4, 77 + (uint64_t)t2), *rq = (double *)malloc(mm * sizeof(double));
+          double *Jt = (double *)malloc(mm * nn * sizeof(double)), *rt = (double *)malloc(mm * sizeof(double));
+          double s0[12], s1[12];
+          size_t i2;
+          for (i2 = 0; i2 < mm; ++i2) rq[i2] = gauss(99, i2);
+          CHECK(hyq_gauss_newton_step(mm, nn, Jq, rq, lamq, s0) == HYQ_OK, "scaling base");
+          for (q = 0; q < 4; ++q) {
+              if (ldexp(ldexp(lamq, 2 * sh[q][0]), -2 * sh[q][0]) != lamq) continue; /* scaled lam not representable */
+              for (i2 = 0; i2 < mm * nn; ++i2) Jt[i2] = ldexp(Jq[i2], sh[q][0]);
+              for (i2 = 0; i2 < mm; ++i2) rt[i2] = ldexp(rq[i2], sh[q][1]);
+              CHECK(hyq_gauss_newton_step(mm, nn, Jt, rt, ldexp(lamq, 2 * sh[q][0]), s1) == HYQ_OK, "scaled rc (shift %d,%d)", sh[q][0], sh[q][1]);
+              for (i2 = 0; i2 < nn; ++i2)
+                  CHECK(s1[i2] == ldexp(s0[i2], sh[q][1] - sh[q][0]), "scaled step not bitwise 2^(b-a) s (shift %d,%d)", sh[q][0], sh[q][1]);
+          }
+          free(Jq); free(rq); free(Jt); free(rt);
+      }
+      printf("gn equilibration: bitwise scale-equivariant over 2^-540..2^500 (incl. 1e154/1e-165 regimes)\n"); }
+    /* lam' overflow limit: s = -J^T r / lam */
+    { const double Jl[2] = { 1e-100, 2e-100 }, rl[1] = { 3e100 }; /* lam * 2^-2ej overflows -> limit branch */
+      double sl[2];
+      CHECK(hyq_gauss_newton_step(1, 2, Jl, rl, 1e300, sl) == HYQ_OK, "huge relative damping rc");
+      CHECK(fabs(sl[0] / -3e-300 - 1.0) < 1e-14 && fabs(sl[1] / -6e-300 - 1.0) < 1e-14,
+            "huge relative damping step (%.17g, %.17g)", sl[0], sl[1]); }
 }
 
 /* ------------------------------------------------------------------ SPSA */
@@ -289,6 +319,21 @@ static void test_spsa(void) {
         CHECK(opt->error(opt->self) && opt->error(opt->self)[0], "error string");
         opt->destroy(opt->self);
     }
+
+    /* c_k underflow / overflowing points: ask() fails with HYQ_E_NUMERIC and stays askable */
+    { hyq_spsa_options u = o;
+      double xz = 1.0;
+      hyq_opt *ou;
+      u.c = 1e-300; u.gamma = 100.0;
+      ou = hyq_spsa_new(1, &xz, &u);
+      if (ou) {
+          CHECK(ou->ask(ou->self, &np, &pts) == HYQ_NEED_DATA, "k=0 ask (c_0 = c)");
+          y[0] = 1.0; y[1] = 1.0;
+          CHECK(ou->tell(ou->self, y, NULL) == HYQ_OK, "k=0 tell");
+          CHECK(ou->ask(ou->self, &np, &pts) == HYQ_E_NUMERIC, "c_1 underflow -> HYQ_E_NUMERIC");
+          CHECK(ou->tell(ou->self, y, NULL) == HYQ_E_ARG, "no batch outstanding after failed ask");
+          ou->destroy(ou->self);
+      } }
 
     /* convergence: 8D noisy bowl, sigma = 0.05, keyed noise, <= 1000 evals (defaults except c, documented) */
     o.c = 0.3;

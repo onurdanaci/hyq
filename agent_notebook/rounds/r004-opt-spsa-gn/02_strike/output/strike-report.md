@@ -79,3 +79,27 @@ Rejections are tested:
 - **Local (Air, Apple clang):** `make -C opt test` passes. ASan does not start on this macOS (the known sanitizer runtime issue).
 - **Checks:** `check_boundaries.py` passes, and root ctest passes 7/7, including `opt_kill_gate`.
 - **Open:** alice3 was not run because the ALICE gateway timed out again. The brief lists alice3 next to the laptops (laptop-01/laptop-02 + alice3). Sanitizer coverage on two independent toolchains (gcc/Linux and clang/macOS) is in place. Carbon may require an alice3 run before `03_polemos` passes.
+
+---
+
+## Re-strike 1 (after Carbon `03_polemos` fail @ `54e7c34`: 2 hold / 8 broken)
+
+All six blockers are fixed in `opt/src/hyq_opt.c`; no header was touched. Carbon's driver `sh opt/tests/run_polemos_opt.sh` now gives **10 hold / 0 broken**.
+
+| Blocker | Fix |
+|---|---|
+| #1 P01/P02: reflector over/underflow | Stronger than asked. The solver first scales the problem exactly by powers of two: J′ = J·2^−e_J, r′ = r·2^−e_r, λ′ = λ·4^−e_J, then s = s′·2^(e_r−e_J). It still normalises each Householder column (`ldexp`) before forming v, as Carbon asked, so vtv ≥ 0.25. The new test checks that s(J·2^a, r·2^b, λ·4^a) equals 2^(b−a)·s(J, r, λ) **bitwise** for a, b from −540 to +500. |
+| #2 P03: rank check under damping | The 1e-14 relative rank test applies only when λ = 0. When λ > 0 the system is SPD, and only a zero or non-finite pivot fails. λ′ that underflows to 0 is clamped to the smallest subnormal. When λ′ overflows (λ ≫ ‖J‖²), the solver returns the limit s = −Jᵀr/λ exactly; this is tested. |
+| #3 P04/P05: CSNE divergence, Jᵀe overflow | A sweep is kept only if it is finite and either lowers ‖g‖, or keeps ‖g‖ within the backward-error floor 8ε((‖J′‖²_F+λ′)‖x‖+‖J′‖_F‖r′‖), measured at the accepted x. (Carbon's strict-decrease-only rule leaves κ=1e5 steps at QR accuracy, about 1.8e5 ulp: near the floor, ‖g‖ cannot show the improvement.) A non-finite residual keeps the QR step; equilibration also removes the 1e200 overflow. Results: Kahan 61×60 at 2.9e-14; κ=1e5 square back at ≤ 0.50 ulp from exact. |
+| #4 P06: midpoint and 2c_k overflow | `0.5*y⁺ + 0.5*y⁻` and `(0.5*y⁺ − 0.5*y⁻)/c_k`. |
+| #5 P07: non-finite or zero-step `ask()` | `ask()` returns `HYQ_E_NUMERIC`, and stays askable, if c_k ≤ 0, c_k is non-finite, or any of the 2n points is non-finite. Tested in `test_opt.c` (c_1 underflow). |
+| #6 P08: byte-overflow order | Every `m·n·8` and `(m+n)·n·8` check now runs before J or r is read. |
+
+### Re-strike runs
+| Run | Host | Result |
+|---|---|---|
+| [20261223T185038Z-laptop-01-restrike-asan-gcc](../../../../../runs/20261223T185038Z-laptop-01-restrike-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4 | pass: test + ASan/UBSan/LSan + UBSan + `run_polemos_opt.sh` (ASan) **10 hold / 0 broken**; gate worst 9.47e-12 |
+| [20261223T185041Z-laptop-02-restrike-asan-clang](../../../../../runs/20261223T185041Z-laptop-02-restrike-asan-clang/CONTEXT.md) | laptop-02 | fail: ssh timeout (host asleep), not a code failure; retry pending |
+
+- **Air (clang 15):** `make -C opt test` passes; `run_polemos_opt.sh` with UBSan and Guard Malloc gives 10/0; `check_boundaries.py` passes.
+- **Open:** laptop-02 Clang ASan is not yet run, because the host is unreachable; I will retry and record it. alice3 is also unreachable.

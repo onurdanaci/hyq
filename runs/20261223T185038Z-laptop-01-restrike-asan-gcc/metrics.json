@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T185038Z-laptop-01-restrike-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r004-opt-spsa-gn",
+  "commit": "54e7c34",
+  "exit_code": 0,
+  "elapsed_seconds": 3.086,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && make -C opt clean && CC=gcc make -C opt test && CC=gcc make -C opt test-asan && CC=gcc make -C opt test-ubsan && CC=gcc POLEMOS_SAN=address,undefined sh opt/tests/run_polemos_opt.sh"
+}

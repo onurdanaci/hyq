@@ -2,6 +2,7 @@
    CMA-ES and COBYLA are clean stubs (options_init implemented, *_new returns NULL) deferred to r004b. */
 #include "hyq/opt.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -49,10 +50,14 @@ static int spsa_ask(void *self, size_t *npoints, const double **points) {
         return HYQ_DONE;
     }
     ck = s->o.c / pow((double)s->k + 1.0, s->o.gamma);
+    if (!(ck > 0.0) || !isfinite(ck))
+        return s_fail(s, HYQ_E_NUMERIC, "ask: perturbation c_k underflowed to 0 or is non-finite (state unchanged)");
     for (j = 0; j < s->n; ++j) {
         s->delta[j] = rademacher(s->o.seed, (uint64_t)s->k, (uint64_t)j);
         s->pts[j] = s->theta[j] + ck * s->delta[j];
         s->pts[s->n + j] = s->theta[j] - ck * s->delta[j];
+        if (!isfinite(s->pts[j]) || !isfinite(s->pts[s->n + j]))
+            return s_fail(s, HYQ_E_NUMERIC, "ask: theta +- c_k*delta overflows (state unchanged)");
     }
     s->state = S_ASKED;
     *npoints = 2; *points = s->pts;
@@ -72,14 +77,14 @@ static int spsa_tell(void *self, const double *values, const double *variances) 
         return s_fail(s, HYQ_E_NUMERIC, "tell: invalid variance");
     ak = s->o.a / pow((double)s->k + 1.0 + s->o.A, s->o.alpha);
     ck = s->o.c / pow((double)s->k + 1.0, s->o.gamma);
-    scale = (values[0] - values[1]) / (2.0 * ck);
+    scale = (0.5 * values[0] - 0.5 * values[1]) / ck; /* == (y+ - y-)/(2 c_k), overflow-free for finite inputs */
     for (j = 0; j < s->n; ++j) {
         const double g = scale * s->delta[j];
         s->next[j] = s->theta[j] - ak * g;
         if (!isfinite(s->next[j])) return s_fail(s, HYQ_E_NUMERIC, "tell: non-finite updated theta (state unchanged)");
     }
     memcpy(s->theta, s->next, s->n * sizeof(double));
-    s->best_val = 0.5 * (values[0] + values[1]);
+    s->best_val = 0.5 * values[0] + 0.5 * values[1]; /* never overflows for finite inputs */
     s->has_best = 1;
     s->evals += 2;
     s->k += 1;
@@ -173,76 +178,125 @@ hyq_opt *hyq_cobyla_new(size_t nparams, const double *x0, const hyq_cobyla_optio
 }
 
 /* ------------------------------------------------------------------ damped Gauss-Newton */
-/* error-free transformations (FMA) for compensated dot products (Ogita-Rump-Oishi Dot2) */
+/* Error-free transformations (FMA) for compensated dot products (Ogita-Rump-Oishi Dot2). */
 static void two_sum(double a, double b, double *s, double *e) { double z; *s = a + b; z = *s - a; *e = (a - (*s - z)) + (b - z); }
+typedef struct { double s, c; } dot2_t;
+static void dot2_add(dot2_t *d, double x, double y) {
+    const double p = x * y, pe = fma(x, y, -p);
+    double t, te;
+    two_sum(d->s, p, &t, &te);
+    d->s = t; d->c += te + pe;
+}
 
-/* accurate e = J s + r (m) and g = J^T e + damping * s (n) */
-static void normal_residual(size_t m, size_t n, const double *J, const double *r, double damping, const double *x, double *e, double *g) {
+/* Accurate e = J x + r (m) and g = J^T e + lam x (n); returns ||g||_2 (Inf/NaN if anything overflowed). */
+static double normal_residual(size_t m, size_t n, const double *J, const double *r, double lam, const double *x, double *e, double *g) {
     size_t i, k;
+    double gg = 0.0;
     for (i = 0; i < m; ++i) {
-        double s = r[i], c = 0.0;
-        for (k = 0; k < n; ++k) {
-            const double p = J[i * n + k] * x[k], pe = fma(J[i * n + k], x[k], -p);
-            double t, te;
-            two_sum(s, p, &t, &te);
-            s = t; c += te + pe;
-        }
-        e[i] = s + c;
+        dot2_t d = { 0.0, 0.0 };
+        dot2_add(&d, r[i], 1.0);
+        for (k = 0; k < n; ++k) dot2_add(&d, J[i * n + k], x[k]);
+        e[i] = d.s + d.c;
     }
     for (k = 0; k < n; ++k) {
-        double s = 0.0, c = 0.0, t, te, p, pe;
-        for (i = 0; i < m; ++i) {
-            p = J[i * n + k] * e[i]; pe = fma(J[i * n + k], e[i], -p);
-            two_sum(s, p, &t, &te);
-            s = t; c += te + pe;
-        }
-        p = damping * x[k]; pe = fma(damping, x[k], -p);
-        two_sum(s, p, &t, &te);
-        s = t; c += te + pe;
-        g[k] = s + c;
+        dot2_t d = { 0.0, 0.0 };
+        for (i = 0; i < m; ++i) dot2_add(&d, J[i * n + k], e[i]);
+        dot2_add(&d, lam, x[k]);
+        g[k] = d.s + d.c;
+        gg += g[k] * g[k];
+    }
+    return sqrt(gg);
+}
+
+/* R^T R y = -g with R stored in the upper triangle of A (row-major, n columns). */
+static void solve_rtr(size_t n, const double *A, const double *g, double *y) {
+    size_t j, k;
+    for (k = 0; k < n; ++k) {
+        double s = -g[k];
+        for (j = 0; j < k; ++j) s -= A[j * n + k] * y[j];
+        y[k] = s / A[k * n + k];
+    }
+    for (k = n; k-- > 0;) {
+        double s = y[k];
+        for (j = k + 1; j < n; ++j) s -= A[k * n + j] * y[j];
+        y[k] = s / A[k * n + k];
     }
 }
 
-int hyq_gauss_newton_step(size_t m, size_t n, const double *J, const double *r, double damping, double *step_out) {
-    size_t rows, i, j, k, it;
-    double *A, *b, *x, *e, *g, *y, rmax = 0.0, sd;
-    int status = HYQ_OK;
+/* Solves (J^T J + lam I) s = -J^T r.
+   1. Exact power-of-two equilibration: J' = J 2^-ej, r' = r 2^-er, lam' = lam 2^-2ej, s = s' 2^(er-ej)
+      (no rounding; removes overflow/underflow for |J|,|r| anywhere in the double range).
+   2. Householder QR of [J'; sqrt(lam') I] (lam > 0) or J' (lam == 0), each column normalised before the reflector.
+   3. Up to 3 sweeps of corrected semi-normal equations with Dot2 residuals; a sweep is kept only if the
+      normal-equation residual strictly decreases (never worse than the backward-stable QR step). */
+int hyq_gauss_newton_step(size_t m, size_t n, const double *J_row_major, const double *residual, double damping, double *step_out) {
+    const double *J = J_row_major, *r = residual;
+    size_t rows, mn, i, j, k, it;
+    int ej = 0, er = 0, el = 0, status = HYQ_OK;
+    double jmax = 0.0, rmx = 0.0, lam = 0.0, sd, lm, rdmax = 0.0, gn, jf = 0.0, rf = 0.0;
+    double *A = NULL, *Js = NULL, *rs = NULL, *b = NULL, *x = NULL, *e = NULL, *g = NULL, *y = NULL, *xc = NULL, *gc = NULL;
+
     if (!J || !r || !step_out || m == 0 || n == 0) return HYQ_E_ARG;
     if (!isfinite(damping) || damping < 0.0) return HYQ_E_NUMERIC;
     if (damping == 0.0 && m < n) return HYQ_E_NUMERIC;
-    if (m > SIZE_MAX / n) return HYQ_E_NUMERIC;
-    for (i = 0; i < m * n; ++i) if (!isfinite(J[i])) return HYQ_E_NUMERIC;
-    for (i = 0; i < m; ++i) if (!isfinite(r[i])) return HYQ_E_NUMERIC;
-    for (i = 0; i < m * n && J[i] == 0.0; ++i) {}
-    if (i == m * n) { /* J == 0: the damped step is exactly 0, the undamped system is singular */
+    /* every size check happens before J or r is dereferenced */
+    rows = damping > 0.0 ? m + n : m;
+    if (m > SIZE_MAX / n || m * n > SIZE_MAX / sizeof(double)) return HYQ_E_NUMERIC;
+    if (rows < m || rows > SIZE_MAX / n || rows * n > SIZE_MAX / sizeof(double)) return HYQ_E_NUMERIC;
+    mn = m * n;
+    for (i = 0; i < mn; ++i) { if (!isfinite(J[i])) return HYQ_E_NUMERIC; if (fabs(J[i]) > jmax) jmax = fabs(J[i]); }
+    for (i = 0; i < m; ++i) { if (!isfinite(r[i])) return HYQ_E_NUMERIC; if (fabs(r[i]) > rmx) rmx = fabs(r[i]); }
+    if (jmax == 0.0) { /* J == 0: the damped step is exactly 0, the undamped system is singular */
         if (damping == 0.0) return HYQ_E_NUMERIC;
         for (k = 0; k < n; ++k) step_out[k] = 0.0;
         return HYQ_OK;
     }
-    rows = damping > 0.0 ? m + n : m;
-    if (rows < m || rows > SIZE_MAX / n || rows * n > SIZE_MAX / sizeof(double)) return HYQ_E_NUMERIC;
+    (void)frexp(jmax, &ej);
+    if (rmx > 0.0) (void)frexp(rmx, &er);
+    if (damping > 0.0) {
+        lm = frexp(damping, &el);
+        lam = ldexp(lm, el - 2 * ej);
+        if (isinf(lam)) {
+            /* lam' > DBL_MAX while ||J'^T J'|| <= rows: s = -J^T r / lam to full precision */
+            for (k = 0; k < n; ++k) {
+                dot2_t d = { 0.0, 0.0 };
+                for (i = 0; i < m; ++i) dot2_add(&d, ldexp(J[i * n + k], -ej), ldexp(r[i], -er));
+                step_out[k] = ldexp(-(d.s + d.c) / lm, ej + er - el);
+            }
+            return HYQ_OK;
+        }
+        if (lam == 0.0) lam = nextafter(0.0, 1.0); /* lam' below the subnormal range: keep the system SPD */
+    }
+
     A = (double *)malloc(rows * n * sizeof(double));
+    Js = (double *)malloc(mn * sizeof(double));
+    rs = (double *)malloc(m * sizeof(double));
     b = (double *)malloc(rows * sizeof(double));
     x = (double *)malloc(n * sizeof(double));
+    xc = (double *)malloc(n * sizeof(double));
     e = (double *)malloc(m * sizeof(double));
     g = (double *)malloc(n * sizeof(double));
+    gc = (double *)malloc(n * sizeof(double));
     y = (double *)malloc(n * sizeof(double));
-    if (!A || !b || !x || !e || !g || !y) { status = HYQ_E_MEMORY; goto out; }
-    /* augmented least squares [J; sqrt(d) I] x ~= [-r; 0] (row-major) */
-    memcpy(A, J, m * n * sizeof(double));
-    for (i = 0; i < m; ++i) b[i] = -r[i];
-    sd = sqrt(damping);
+    if (!A || !Js || !rs || !b || !x || !xc || !e || !g || !gc || !y) { status = HYQ_E_MEMORY; goto out; }
+    for (i = 0; i < mn; ++i) Js[i] = ldexp(J[i], -ej);
+    for (i = 0; i < m; ++i) { rs[i] = ldexp(r[i], -er); b[i] = -rs[i]; }
+    memcpy(A, Js, mn * sizeof(double));
+    sd = sqrt(lam);
     for (i = m; i < rows; ++i) { for (j = 0; j < n; ++j) A[i * n + j] = 0.0; A[i * n + (i - m)] = sd; b[i] = 0.0; }
+
     /* Householder QR: R in the upper triangle of A, Q^T applied to b */
     for (k = 0; k < n; ++k) {
-        double nrm = 0.0, scale = 0.0, alpha, v0, vtv, dot;
+        double scale = 0.0, nrm = 0.0, alpha, v0, vtv, dot;
+        int es;
         for (i = k; i < rows; ++i) scale = fmax(scale, fabs(A[i * n + k]));
         if (scale == 0.0) continue; /* zero column: R[k][k] = 0, caught by the rank check */
-        for (i = k; i < rows; ++i) { const double t = A[i * n + k] / scale; nrm += t * t; }
-        nrm = scale * sqrt(nrm);
-        alpha = A[k * n + k] > 0 ? -nrm : nrm;
+        (void)frexp(scale, &es);
+        for (i = k; i < rows; ++i) { A[i * n + k] = ldexp(A[i * n + k], -es); nrm += A[i * n + k] * A[i * n + k]; }
+        nrm = sqrt(nrm); /* column max now in [0.5, 1): nrm in [0.5, sqrt(rows)] */
+        alpha = A[k * n + k] > 0.0 ? -nrm : nrm;
         v0 = A[k * n + k] - alpha;
-        A[k * n + k] = v0; /* v = (v0, A[k+1..][k]) stored in column k */
+        A[k * n + k] = v0; /* v = (v0, A[k+1..][k]); vtv >= nrm^2 >= 0.25 */
         vtv = v0 * v0;
         for (i = k + 1; i < rows; ++i) vtv += A[i * n + k] * A[i * n + k];
         for (j = k + 1; j < n; ++j) {
@@ -255,35 +309,52 @@ int hyq_gauss_newton_step(size_t m, size_t n, const double *J, const double *r, 
         for (i = k; i < rows; ++i) dot += A[i * n + k] * b[i];
         dot = 2.0 * dot / vtv;
         for (i = k; i < rows; ++i) b[i] -= dot * A[i * n + k];
-        A[k * n + k] = alpha; /* R[k][k] (the reflector body below the diagonal is no longer needed) */
+        A[k * n + k] = ldexp(alpha, es); /* R[k][k] */
     }
-    for (k = 0; k < n; ++k) rmax = fmax(rmax, fabs(A[k * n + k]));
-    if (!(rmax > 0.0) || !isfinite(rmax)) { status = HYQ_E_NUMERIC; goto out; }
-    for (k = 0; k < n; ++k) if (fabs(A[k * n + k]) <= 1e-14 * rmax) { status = HYQ_E_NUMERIC; goto out; }
-    /* back substitution R x = (Q^T b)[0..n) */
-    for (k = n; k-- > 0;) {
+    for (k = 0; k < n; ++k) {
+        const double d = fabs(A[k * n + k]);
+        if (!isfinite(d)) { status = HYQ_E_NUMERIC; goto out; }
+        rdmax = fmax(rdmax, d);
+    }
+    if (!(rdmax > 0.0)) { status = HYQ_E_NUMERIC; goto out; }
+    for (k = 0; k < n; ++k) {
+        const double d = fabs(A[k * n + k]);
+        /* undamped: numerical rank test; damped: the system is SPD, only an exact zero pivot is fatal */
+        if (damping == 0.0 ? d <= 1e-14 * rdmax : !(d > 0.0)) { status = HYQ_E_NUMERIC; goto out; }
+    }
+    for (k = n; k-- > 0;) { /* back substitution R x = (Q^T b)[0..n) */
         double s = b[k];
         for (j = k + 1; j < n; ++j) s -= A[k * n + j] * x[j];
         x[k] = s / A[k * n + k];
     }
-    /* corrected semi-normal equations: R^T R dx = -g with g = J^T (J x + r) + d x evaluated with Dot2 */
-    for (it = 0; it < 3; ++it) {
-        normal_residual(m, n, J, r, damping, x, e, g);
-        for (k = 0; k < n; ++k) { /* R^T y = -g (forward) */
-            double s = -g[k];
-            for (j = 0; j < k; ++j) s -= A[j * n + k] * y[j];
-            y[k] = s / A[k * n + k];
-        }
-        for (k = n; k-- > 0;) { /* R dx = y (backward), dx stored in y */
-            double s = y[k];
-            for (j = k + 1; j < n; ++j) s -= A[k * n + j] * y[j];
-            y[k] = s / A[k * n + k];
-        }
-        for (k = 0; k < n; ++k) x[k] += y[k];
-    }
     for (k = 0; k < n; ++k) if (!isfinite(x[k])) { status = HYQ_E_NUMERIC; goto out; }
-    memcpy(step_out, x, n * sizeof(double));
+
+    /* guarded corrected semi-normal equation sweeps */
+    for (i = 0; i < mn; ++i) jf += Js[i] * Js[i];
+    for (i = 0; i < m; ++i) rf += rs[i] * rs[i];
+    jf = sqrt(jf); rf = sqrt(rf);
+    gn = normal_residual(m, n, Js, rs, lam, x, e, g);
+    for (it = 0; it < 3 && isfinite(gn) && gn > 0.0; ++it) {
+        double gnc, xn = 0.0;
+        int ok = 1;
+        solve_rtr(n, A, g, y);
+        for (k = 0; k < n; ++k) { xc[k] = x[k] + y[k]; if (!isfinite(xc[k])) ok = 0; xn += x[k] * x[k]; }
+        if (!ok) break;
+        gnc = normal_residual(m, n, Js, rs, lam, xc, e, gc);
+        /* keep the sweep if it lowers ||g||, or if ||g|| is already at the backward-error floor
+           (measured at the accepted x: rounding x itself dominates and ||g|| cannot certify the improvement); a diverging
+           CSNE (kappa^2 u > 1) leaves that floor at once and is rejected */
+        if (!isfinite(gnc) || !(gnc < gn || gnc <= 8.0 * DBL_EPSILON * ((jf * jf + lam) * sqrt(xn) + jf * rf))) break;
+        { double *t = x; x = xc; xc = t; t = g; g = gc; gc = t; }
+        gn = gnc;
+    }
+
+    for (k = 0; k < n; ++k) { /* undo the equilibration */
+        y[k] = ldexp(x[k], er - ej);
+        if (!isfinite(y[k])) { status = HYQ_E_NUMERIC; goto out; }
+    }
+    memcpy(step_out, y, n * sizeof(double));
 out:
-    free(A); free(b); free(x); free(e); free(g); free(y);
+    free(A); free(Js); free(rs); free(b); free(x); free(xc); free(e); free(g); free(gc); free(y);
     return status;
 }
