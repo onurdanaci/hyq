@@ -1,0 +1,21 @@
+"""hyq: stdlib-only ctypes bindings for the hyq C99 ABI (HYQ_ABI = 3).
+
+The shared library is located through $HYQ_LIB, else <repo>/build/libhyq.{dylib,so}. All 30 ABI struct sizes are
+checked at import.
+"""
+from __future__ import annotations
+
+from . import _abi
+from ._abi import HYQ_ABI, lib
+from .algorithms import (CMAES, COBYLA, HHL, RTQKLS, SKQD, SPSA, VQE, VQLS, Algorithm, Circuit, Csr,
+                         HyqOpt, Observable, QKernel, param, pauli_label, run, run_python_loop)
+from .backends import (ZNE, Backend, Compiler, ItemResult, NoiselessSim, NoisySim, PythonQpuBackend, ReadoutFix, Record,
+                       RefStatevector, Replay, Request, TransientBackendError, copy_reply, forward_to)
+from .hardware import Hardware
+from .report import Cost, HyqError, Report
+
+__all__ = ["HYQ_ABI", "lib", "Algorithm", "Backend", "CMAES", "COBYLA", "Circuit", "Compiler", "Cost", "Csr", "HHL",
+           "Hardware", "HyqError", "HyqOpt", "ItemResult", "NoiselessSim", "NoisySim", "Observable",
+           "PythonQpuBackend", "QKernel", "RTQKLS", "ReadoutFix", "Record", "RefStatevector",
+           "Replay", "Report", "Request", "SKQD", "SPSA", "TransientBackendError", "VQE", "VQLS", "ZNE", "copy_reply",
+           "forward_to", "param", "pauli_label", "run", "run_python_loop"]
