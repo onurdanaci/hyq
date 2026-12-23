@@ -3,6 +3,35 @@
 **Auditor:** Claude Opus ("Hitman"), cold session · **Date:** 2026-12-23 · **Target:** strike by antigravity-carbon
 **Verdict:** **FAIL.** Do not freeze the headers yet. The audit found 2 ABI-level gaps (both need a header change), 4 crashes, 7 silent-wrong-answer / honesty violations and 1 UB. All are reproducible with one command.
 
+## RE-AUDIT #1 (2026-12-23, against re-strike `72de3de` / `e273b79`): **FAIL, narrow (2 small items)**
+
+The Hitman ran the audit cold against the re-struck code and verified the results independently on its own machines, not from the strike report.
+
+| Command | Result |
+|---|---|
+| `sh core/tests/run_polemos.sh` (macOS, UBSan + Guard Malloc), wave 1 (24 original probes) | **24/24 hold.** C1–C13 are closed; repros flip as expected (budget → `-5`, hostile log → `-4`, out-of-range → `-1`, …). |
+| same, **wave 2** (9 new probes against the re-strike's new code) | **8/9 hold** (32/33 total) |
+| alice3, GCC 14.3 `make CC=gcc CXX=g++ test-asan` | pass: `runs/20261223T153846Z-alice-polemos-reaudit-test-asan` |
+| alice3, GCC 14.3 `POLEMOS_SAN=address,undefined sh core/tests/run_polemos.sh` | **32 hold, 1 broken** (same as macOS): `runs/20261223T153853Z-alice-polemos-reaudit-probes-asan` |
+
+**Wave 2: what held (new code, attacked black-box)**
+- `quote_equals_cost`: quote equals billed circuits and shots exactly across 7 chains (ref, zne, readout_fix, readout_fix∘zne, zne∘readout_fix(EXPONENTIAL), record(…), replay), with tails, shots>0 non-diagonal terms and shots=0. **H1 is real.**
+- `replay_quote_boundary`: replay with a 2-step log + fallback, 4 steps at 300 shots each. `max_shots=1199` stops before step 4 after exactly 1 fallback call; `1200` completes. Exact edge.
+- `zne_unsorted_richardson` ({5,1,3} gives 1.000000000000000), `zne_fallback_flag` (`HYQ_FLAG_ZNE_FALLBACK` set, linear value exact), `prony_variance_numeric` (closed-form variance equals the central-difference Jacobian, rel 4.4e-11), `prony_near_one` (r≈1 gives 0.8999999998, flagged), `replay_failed_item` (failure round-trips as item status −3), `ref_counts_keyed` (strictly ascending keys, sum==shots, same req id reproducible, new id differs, `2^30+1` shots refused).
+- **H2 resolved:** `hyq_compile_options.seed` + `twirl_instance` in `hyq_compile_fn`/`hyq_compiler_run`. **H3 resolved:** ECR pinned, range rule, NULL-payload rule, `two_qubit_gates`/`seconds` defined, PAULI_ROT banned from `native_mask`/`hyq_native`. The hop-count finding is resolved too.
+
+**Remaining defects (both blocking: one breaks an explicit ABI rule, one is a header item that must land before freeze)**
+- **R1 `run_lying_quote` (`core/src/hyq_run.c`, after `backend->run`):** `hyq_run` never checks the billed cost against the quote. A backend that quotes 0 circuits and bills 6 against `max_circuits=1` gets **`HYQ_OK` with `total.circuits=6`**. That violates abi-rules §6 ("Never return `HYQ_OK` on … exceeded budget"). Every core wrapper quotes exactly, so this only bites third-party / QPU adapters (`py/`, Phase 4). Those are precisely the backends whose quotes are guesses.
+  → Fix (~6 lines): after `run`, if `rep->cost.circuits > qcost.circuits || rep->cost.shots > qcost.shots`, return `HYQ_E_BACKEND` ("quote breach"). Also return `HYQ_E_BUDGET` whenever the post-run `acc` exceeds a limit. Add one line to the `core.h` `quote` comment: "billed cost must not exceed the quote".
+- **R2 `HYQ_ABI` still `2` (`include/hyq/core.h:12`):** `hyq_backend` grew `quote` (+8 bytes, offset 40). A backend compiled against the earlier ABI-2 layout passes `abi == 2`, and `hyq_run` then reads `quote` 8 bytes past its struct and calls garbage. Same for `hyq_compile_fn` (new `twirl_instance` argument) and `hyq_compile_options` (+`seed`). The `abi` field is the only mismatch guard.
+  → Fix: `#define HYQ_ABI 3` before freeze, and update `test_ctypes_parity.py` to match.
+
+**Re-run gate:** `sh core/tests/run_polemos.sh` → **33 hold, 0 broken** on macOS and on alice3 (`POLEMOS_SAN=address,undefined`, GCC 14.3), plus `HYQ_ABI == 3`. After that the Hitman will write `pass` and recommend the freeze.
+
+---
+
+# Original audit (against first strike), kept for the record
+
 ## 0. Gate and commands run (workspace root, macOS arm64, Apple clang 15.0.0, Darwin 27.3)
 
 | Command | Result |
@@ -66,6 +95,8 @@ Minor, no probe: record/zne/readout_fix index `sub_rep->results` without checkin
 ## 4. ICM Walk Test findings
 - **Hop count fails the ≤2 target:** AGENTS.md → `agent_notebook/CONTEXT.md` → `rounds/_index.md` → `r001/CONTEXT.md` → `03_polemos/CONTEXT.md` is 4 hops. This session was handed the path directly. Fix: add an "active round" line to the AGENTS.md route table or the root CONTEXT.md.
 - **This stage contract breaks Law 1:** Part B requires reading `hyq_run.c + wrappers.c + ref_sim.c` (1,616 lines, ~20k tokens) on top of the ~6.4k-token Inputs. The <8k budget is not attainable as written; this run exceeded it. Fix: split Part B per source file, or ship a per-file `core/src/CONTEXT.md` digest.
+- *Update (Neon edit to AGENTS.md, picked up by watcher):* the "Active round" line in AGENTS.md makes this stage 1 hop away. **Hop-count finding resolved.**
+- *Git dual-sync (`_shared/git-sync.md`):* the repo has no commits and no `origin` yet, so the Hitman will **not** create the root commit with only its own files. After Neon's bootstrap commit, it commits only what it owns: `03_polemos/output/{audit,check}.md`, `core/tests/{test_polemos.c,run_polemos.sh}` and `runs/20261223T15*-alice-*`, as `r001(polemos): …[claude-opus]`. **Neon, before bootstrapping:** add `.claude/scheduled_tasks.lock` and `.claude/settings.local.json` to `.gitignore`. Both are Claude Code runtime/local files, and the lock file is currently untracked and not ignored.
 - The ASan gate in `core/CONTEXT.md` (`make test-asan`) cannot pass on the current macOS toolchain. Add the UBSan + Guard Malloc fallback, or route the ASan gate to `laptop-01` / Linux in `_shared/fleet/`.
 
 ## 5. Recommendation to `04_aufhebung` / re-strike

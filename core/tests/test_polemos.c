@@ -670,6 +670,305 @@ static int p_capacity_16q(void) {
     HOLDS("16q COUNTS sum==shots; 17q -> HYQ_E_UNSUPPORTED");
 }
 
+/* ============================================ WAVE 2: re-strike probes */
+
+/* Mock with tunable data for ZNE: y(fold) per mode + additive perturbation g_pert[fold]. */
+enum { M2_POLY = 0, M2_ASYM, M2_CROSS, M2_SLOW };
+static double g_pert[16];
+static int    g_m2_mode;
+static int m2_run(void *self, const hyq_request *req, const hyq_reply **out) {
+    mock_t *m = (mock_t *)self;
+    size_t i, o, used = 0;
+    uint64_t shots = 0;
+    m->calls++;
+    if (req->nitems > 64) return HYQ_E_ARG;
+    for (i = 0; i < req->nitems; ++i) {
+        const hyq_item *it = &req->items[i];
+        hyq_result *r = &m->res[i];
+        double x = (double)it->fold, y;
+        memset(r, 0, sizeof(*r));
+        shots += it->shots;
+        if (g_m2_mode == M2_POLY) y = 1.0 + 0.1 * x + 0.01 * x * x;
+        else if (g_m2_mode == M2_ASYM) y = 0.2 + 0.7 * exp(-0.3 * x);
+        else if (g_m2_mode == M2_CROSS) y = 0.3 - 0.1 * x;
+        else y = 0.2 + 0.7 * exp(-1e-5 * x);
+        if (it->fold >= 0 && it->fold < 16) y += g_pert[it->fold];
+        r->mean = m->buf + used;
+        r->var = m->buf + used + it->nobs;
+        for (o = 0; o < it->nobs; ++o) { m->buf[used + o] = y; m->buf[used + it->nobs + o] = 1e-4; }
+        used += 2 * it->nobs;
+    }
+    m->rep.request_id = req->id; m->rep.nitems = req->nitems; m->rep.results = m->res;
+    m->rep.cost.circuits = req->nitems; m->rep.cost.shots = shots;
+    m->rep.cost.two_qubit_gates = 0; m->rep.cost.seconds = 0.0;
+    *out = &m->rep;
+    return HYQ_OK;
+}
+static int zne_m2(int mode, const int32_t *folds, size_t n, int32_t kind, double *mean, double *var, uint32_t *flags) {
+    hyq_backend *mk = mock_new(MOCK_CONST), *z;
+    hyq_op op = mkop(HYQ_H, 0, 0);
+    hyq_circuit c = mkcirc(1, 1, &op, 1);
+    hyq_pauli x0 = {1, 0, 1.0};
+    hyq_observable ob = {1, &x0};
+    hyq_item it = mkitem(&c, HYQ_AVERAGES, 0, 1, &ob);
+    hyq_request req; const hyq_reply *rep = NULL; int s;
+    mk->run = m2_run;
+    g_m2_mode = mode;
+    z = hyq_zne_new(mk, folds, n, kind);
+    if (!z) { kill_backend(mk); return HYQ_E_ARG; }
+    req.id = 1; req.nitems = 1; req.items = &it;
+    s = z->run(z->self, &req, &rep);
+    if (s >= 0) { *mean = rep->results[0].mean[0]; *var = rep->results[0].var[0]; *flags = rep->results[0].flags; }
+    kill_backend(z); kill_backend(mk);
+    return s;
+}
+
+static int quote_of(hyq_backend *b, const hyq_request *req, hyq_cost *q) {
+    size_t i;
+    memset(q, 0, sizeof(*q));
+    if (b->quote) return b->quote(b->self, req, q);
+    q->circuits = req->nitems;
+    for (i = 0; i < req->nitems; ++i) q->shots += req->items[i].shots;
+    return HYQ_OK;
+}
+
+/* quote() must equal the billed cost (circuits, shots) through every wrapper chain, or H1 is hollow. */
+static int p_quote_equals_cost(void) {
+    hyq_op ops[4], tops[2];
+    hyq_circuit c, tail;
+    hyq_pauli zz = {0, 3, 0.5}, xz[2] = {{1, 2, 0.3}, {4, 0, -0.2}}, y2 = {4, 4, 0.7}, z0 = {0, 1, 1.0};
+    hyq_observable obs[3];
+    hyq_item items[5];
+    hyq_request req;
+    int32_t folds[3] = {1, 3, 5};
+    double u[3] = {0.02, 0.03, 0.01}, d[3] = {0.05, 0.01, 0.04};
+    int chain, bad = 0;
+    char msg[512] = "";
+    ops[0] = mkop(HYQ_H, 0, 0); ops[1] = mkop(HYQ_CX, 0, 1);
+    ops[2] = mkrot(HYQ_RY, 2, 0, 0.4, 0, 0); ops[3] = mkop(HYQ_ECR, 1, 2);
+    tops[0] = mkop(HYQ_H, 1, 0); tops[1] = mkop(HYQ_SDG, 2, 0);
+    c = mkcirc(1, 3, ops, 4);
+    tail = mkcirc(2, 3, tops, 2);
+    obs[0].nterms = 1; obs[0].terms = &zz;
+    obs[1].nterms = 2; obs[1].terms = xz;
+    obs[2].nterms = 1; obs[2].terms = &y2;
+    items[0] = mkitem(&c, HYQ_AVERAGES, 500, 3, obs);
+    items[1] = mkitem(&c, HYQ_AVERAGES, 0, 2, obs);
+    items[2] = mkitem(&c, HYQ_AVERAGES, 300, 1, obs + 1); items[2].tail = &tail;
+    items[3] = mkitem(&c, HYQ_AVERAGES, 200, 1, obs);    items[3].tail = &tail;
+    items[4] = mkitem(&c, HYQ_AVERAGES, 64, 1, obs + 2);
+    (void)z0;
+    req.id = 77; req.nitems = 5; req.items = items;
+    for (chain = 0; chain < 7; ++chain) {
+        hyq_backend *ref = hyq_ref_statevector_new(9), *a = NULL, *b2 = NULL, *top = NULL, *rp = NULL;
+        const hyq_reply *rep = NULL; hyq_cost q; int sq, sr;
+        const char *name[7] = {"ref", "zne(ref)", "ro(ref)", "ro(zne(ref))", "zne(ro(ref))", "rec(ro(zne(ref)))", "replay"};
+        switch (chain) {
+            case 0: top = ref; break;
+            case 1: top = a = hyq_zne_new(ref, folds, 3, HYQ_ZNE_RICHARDSON); break;
+            case 2: top = a = hyq_readout_fix_new(ref, u, d, 3); break;
+            case 3: a = hyq_zne_new(ref, folds, 3, HYQ_ZNE_RICHARDSON); top = b2 = hyq_readout_fix_new(a, u, d, 3); break;
+            case 4: a = hyq_readout_fix_new(ref, u, d, 3); top = b2 = hyq_zne_new(a, folds, 3, HYQ_ZNE_EXPONENTIAL); break;
+            case 5: case 6:
+                a = hyq_zne_new(ref, folds, 3, HYQ_ZNE_RICHARDSON); b2 = hyq_readout_fix_new(a, u, d, 3);
+                top = hyq_record_new(b2, g_log); break;
+        }
+        if (chain == 6) {               /* record once, then quote+run on replay without fallback */
+            top->run(top->self, &req, &rep);
+            kill_backend(top);
+            top = rp = hyq_replay_new(g_log, NULL);
+        }
+        sq = quote_of(top, &req, &q);
+        sr = top->run(top->self, &req, &rep);
+        if (sq < 0 || sr < 0) {
+            bad = 1; snprintf(msg + strlen(msg), sizeof(msg) - strlen(msg), "[%s quote %d run %d] ", name[chain], sq, sr);
+        } else if (q.circuits != rep->cost.circuits || q.shots != rep->cost.shots) {
+            bad = 1;
+            snprintf(msg + strlen(msg), sizeof(msg) - strlen(msg), "[%s quote %llu/%llu vs billed %llu/%llu] ", name[chain],
+                     (unsigned long long)q.circuits, (unsigned long long)q.shots,
+                     (unsigned long long)rep->cost.circuits, (unsigned long long)rep->cost.shots);
+        }
+        if (chain == 5) kill_backend(top);
+        if (rp) kill_backend(rp);
+        if (b2) kill_backend(b2);
+        if (a) kill_backend(a);
+        kill_backend(ref);
+    }
+    if (bad) BUG("quote != billed cost (circuits/shots): %s", msg);
+    HOLDS("quote == billed circuits & shots across 7 chains (ref, zne, ro, ro.zne, zne.ro, record, replay)");
+}
+
+/* hyq_run must stop exactly at the budget edge through replay whose log is shorter than the run (fallback). */
+static int p_replay_quote_boundary(void) {
+    hyq_op op = mkop(HYQ_H, 0, 0);
+    hyq_circuit c = mkcirc(1, 1, &op, 1);
+    hyq_pauli x0 = {1, 0, 1.0};
+    hyq_observable ob = {1, &x0};
+    hyq_item it = mkitem(&c, HYQ_AVERAGES, 100, 1, &ob);
+    int32_t folds[3] = {1, 3, 5};
+    hyq_budget bud;
+    hyq_cost tot; malg_t a; int s1, s2, s3;
+    uint64_t fb_calls;
+    /* record 2 steps of zne(ref): 300 shots per step */
+    {
+        hyq_backend *ref = hyq_ref_statevector_new(5), *z = hyq_zne_new(ref, folds, 3, HYQ_ZNE_RICHARDSON);
+        hyq_backend *rec = hyq_record_new(z, g_log);
+        malg_init(&a, &it, 1, 2);
+        s1 = hyq_run(&a.base, rec, NULL, &tot);
+        kill_backend(rec); kill_backend(z); kill_backend(ref);
+    }
+    /* replay 4 steps (2 logged + 2 fallback) with max_shots = 1199 (< 4*300): must stop BEFORE step 4 */
+    {
+        hyq_backend *mk = mock_new(MOCK_CONST), *z = hyq_zne_new(mk, folds, 3, HYQ_ZNE_RICHARDSON);
+        hyq_backend *rp = hyq_replay_new(g_log, z);
+        bud.max_circuits = 0; bud.max_shots = 1199; bud.max_seconds = 0.0;
+        malg_init(&a, &it, 1, 4);
+        s2 = hyq_run(&a.base, rp, &bud, &tot);
+        fb_calls = (uint64_t)((mock_t *)mk->self)->calls;
+        kill_backend(rp);
+        /* exact edge 1200 must complete all 4 */
+        rp = hyq_replay_new(g_log, z);
+        bud.max_shots = 1200;
+        malg_init(&a, &it, 1, 4);
+        s3 = hyq_run(&a.base, rp, &bud, &tot);
+        kill_backend(rp); kill_backend(z); kill_backend(mk);
+    }
+    if (s1 != HYQ_OK) BUG("recording failed %d", s1);
+    if (s2 != HYQ_E_BUDGET || fb_calls != 1) BUG("max_shots=1199: status %d, fallback calls %llu (want E_BUDGET after 1 fallback step)", s2, (unsigned long long)fb_calls);
+    if (s3 != HYQ_OK || tot.shots != 1200) BUG("max_shots=1200 exact edge: status %d shots %llu", s3, (unsigned long long)tot.shots);
+    HOLDS("replay->fallback boundary exact: 1199 stops before step 4 (1 fallback call), 1200 completes");
+}
+
+/* Lying quote: backend quotes 0 circuits, bills 6. hyq_run should detect contract breach. */
+static int lie_quote(void *self, const hyq_request *req, hyq_cost *out) {
+    (void)self; (void)req; memset(out, 0, sizeof(*out)); return HYQ_OK;
+}
+static int p_run_lying_quote(void) {
+    hyq_backend *mk = mock_new(MOCK_CONST);
+    hyq_op op = mkop(HYQ_H, 0, 0);
+    hyq_circuit c = mkcirc(1, 1, &op, 1);
+    hyq_item it = mkitem(&c, HYQ_AVERAGES, 0, 0, NULL);
+    hyq_budget bud = {1, 0, 0.0};
+    hyq_cost tot; malg_t a; int s;
+    hyq_item items[6];
+    int k;
+    for (k = 0; k < 6; ++k) items[k] = it;
+    mk->quote = lie_quote;
+    malg_init(&a, items, 6, 1);
+    s = hyq_run(&a.base, mk, &bud, &tot);
+    kill_backend(mk);
+    if (s == HYQ_OK && tot.circuits > bud.max_circuits)
+        BUG("backend quoted 0 but billed %llu > max_circuits=1; hyq_run returned HYQ_OK (quote breach undetected)", (unsigned long long)tot.circuits);
+    HOLDS("quote breach detected (status %d)", s);
+}
+
+/* Unsorted folds: Richardson on exact quadratic must still give y(0)=1. */
+static int p_zne_unsorted_richardson(void) {
+    int32_t f[3] = {5, 1, 3};
+    double m = 0, v = 0; uint32_t fl = 0; int s;
+    memset(g_pert, 0, sizeof(g_pert));
+    s = zne_m2(M2_POLY, f, 3, HYQ_ZNE_RICHARDSON, &m, &v, &fl);
+    if (s < 0 || fabs(m - 1.0) > 1e-12) BUG("Richardson folds {5,1,3} on quadratic: %.15f (status %d)", m, s);
+    HOLDS("unsorted folds Richardson exact (%.15f)", m);
+}
+
+/* Exponential on sign-crossing data must fall back AND say so. */
+static int p_zne_fallback_flag(void) {
+    int32_t f[3] = {1, 3, 5};
+    double m = 0, v = 0; uint32_t fl = 0; int s;
+    memset(g_pert, 0, sizeof(g_pert));
+    s = zne_m2(M2_CROSS, f, 3, HYQ_ZNE_EXPONENTIAL, &m, &v, &fl);
+    if (s < 0) BUG("status %d", s);
+    if (!(fl & HYQ_FLAG_ZNE_FALLBACK)) BUG("EXPONENTIAL on sign-crossing data returned %.6f without HYQ_FLAG_ZNE_FALLBACK (flags 0x%x)", m, fl);
+    if (fabs(m - 0.3) > 1e-12) BUG("linear fallback on exactly linear data gave %.15f != 0.3", m);
+    HOLDS("fallback flagged, linear value exact (%.15f)", m);
+}
+
+/* Prony analytic variance vs central finite-difference Jacobian. */
+static int p_prony_variance_numeric(void) {
+    int32_t f[3] = {1, 3, 5};
+    double m0 = 0, v0 = 0, vn = 0, h = 1e-6, mp, mm, vv; uint32_t fl;
+    int k;
+    memset(g_pert, 0, sizeof(g_pert));
+    if (zne_m2(M2_ASYM, f, 3, HYQ_ZNE_EXP_ASYMPTOTIC, &m0, &v0, &fl) < 0) BUG("base run failed");
+    for (k = 0; k < 3; ++k) {
+        g_pert[f[k]] = h;  zne_m2(M2_ASYM, f, 3, HYQ_ZNE_EXP_ASYMPTOTIC, &mp, &vv, &fl);
+        g_pert[f[k]] = -h; zne_m2(M2_ASYM, f, 3, HYQ_ZNE_EXP_ASYMPTOTIC, &mm, &vv, &fl);
+        g_pert[f[k]] = 0.0;
+        vn += ((mp - mm) / (2 * h)) * ((mp - mm) / (2 * h)) * 1e-4;
+    }
+    if (fabs(m0 - 0.9) > 1e-10) BUG("Prony mean %.15f != 0.9", m0);
+    if (fabs(v0 - vn) > 1e-5 * vn) BUG("Prony analytic var %.10e vs numeric %.10e (rel %.2e)", v0, vn, fabs(v0 - vn) / vn);
+    HOLDS("Prony var analytic %.8e == numeric %.8e (rel %.1e)", v0, vn, fabs(v0 - vn) / vn);
+}
+
+/* Near-degenerate Prony (r ~ 1): either accurate or flagged fallback, never silent garbage. */
+static int p_prony_near_one(void) {
+    int32_t f[3] = {1, 3, 5};
+    double m = 0, v = 0; uint32_t fl = 0; int s;
+    memset(g_pert, 0, sizeof(g_pert));
+    s = zne_m2(M2_SLOW, f, 3, HYQ_ZNE_EXP_ASYMPTOTIC, &m, &v, &fl);
+    if (s < 0) HOLDS("near-degenerate refused (status %d)", s);
+    if (!isfinite(m) || !isfinite(v)) BUG("non-finite Prony result m=%g v=%g", m, v);
+    if (!(fl & HYQ_FLAG_ZNE_FALLBACK) && fabs(m - 0.9) > 1e-6) BUG("r~1: silent result %.9f (exact 0.9), no fallback flag", m);
+    HOLDS("r~1 handled: %.12f flags 0x%x var %.3e", m, fl, v);
+}
+
+/* record a FAILED item, replay it: status stays < 0, payload NULL, no crash. */
+static int p_replay_failed_item(void) {
+    hyq_backend *mk = mock_new(MOCK_FAIL_NULL);
+    hyq_backend *rec = hyq_record_new(mk, g_log), *rp;
+    hyq_op op = mkop(HYQ_H, 0, 0);
+    hyq_circuit c = mkcirc(1, 1, &op, 1);
+    hyq_pauli z0 = {0, 1, 1.0};
+    hyq_observable ob = {1, &z0};
+    hyq_item it = mkitem(&c, HYQ_AVERAGES, 0, 1, &ob);
+    hyq_request req; const hyq_reply *rep = NULL; int s; int32_t st;
+    req.id = 21; req.nitems = 1; req.items = &it;
+    rec->run(rec->self, &req, &rep);
+    kill_backend(rec); kill_backend(mk);
+    rp = hyq_replay_new(g_log, NULL);
+    s = rp->run(rp->self, &req, &rep);
+    st = (s >= 0) ? rep->results[0].status : 0;
+    kill_backend(rp);
+    if (s >= 0 && st >= 0) BUG("recorded failure replayed as success (item status %d)", (int)st);
+    HOLDS("failed item round-trips as failure (call %d, item %d)", s, (int)st);
+}
+
+/* COUNTS: keys strictly ascending, sum==shots, keyed determinism across req ids; shot cap. */
+static int p_ref_counts_keyed(void) {
+    hyq_backend *ref = hyq_ref_statevector_new(42);
+    hyq_op ops[3];
+    hyq_circuit c;
+    hyq_item it;
+    hyq_request req; const hyq_reply *rep = NULL;
+    uint64_t k1[16], c1[16], sum = 0; size_t n1, k; int same = 1, s;
+    ops[0] = mkop(HYQ_H, 0, 0); ops[1] = mkrot(HYQ_RY, 1, 0, 1.1, 0, 0); ops[2] = mkop(HYQ_CX, 1, 2);
+    c = mkcirc(1, 3, ops, 3);
+    it = mkitem(&c, HYQ_COUNTS, 4096, 0, NULL);
+    req.id = 1; req.nitems = 1; req.items = &it;
+    ref->run(ref->self, &req, &rep);
+    n1 = rep->results[0].nkeys;
+    for (k = 0; k < n1; ++k) {
+        k1[k] = rep->results[0].keys[k]; c1[k] = rep->results[0].counts[k]; sum += c1[k];
+        if (k && k1[k] <= k1[k - 1]) { kill_backend(ref); BUG("keys not strictly ascending"); }
+        if (c1[k] == 0) { kill_backend(ref); BUG("zero-count key emitted"); }
+    }
+    if (sum != 4096) { kill_backend(ref); BUG("sum %llu != 4096", (unsigned long long)sum); }
+    ref->run(ref->self, &req, &rep);           /* same id: identical */
+    for (k = 0; k < n1; ++k) if (rep->results[0].keys[k] != k1[k] || rep->results[0].counts[k] != c1[k]) same = 0;
+    if (!same || rep->results[0].nkeys != n1) { kill_backend(ref); BUG("same request id not reproducible"); }
+    req.id = 2; ref->run(ref->self, &req, &rep); /* new id: must differ */
+    same = (rep->results[0].nkeys == n1);
+    for (k = 0; same && k < n1; ++k) if (rep->results[0].counts[k] != c1[k]) same = 0;
+    if (same) { kill_backend(ref); BUG("request id 1 and 2 produced identical histograms (trap 8)"); }
+    it.shots = (1ULL << 30) + 1;
+    s = ref->run(ref->self, &req, &rep);
+    kill_backend(ref);
+    if (s >= 0) BUG("shots 2^30+1 accepted despite HYQ_REF_MAX_SHOTS");
+    HOLDS("COUNTS ascending, sum==shots, keyed by req id; 2^30+1 shots refused (%d)", s);
+}
+
 /* =================================================================== main */
 typedef struct { const char *name; int (*fn)(void); } probe_t;
 static const probe_t k_probes[] = {
@@ -696,7 +995,17 @@ static const probe_t k_probes[] = {
     {"ref_synthetic_flag", p_ref_synthetic_flag},
     {"empty_batch_all_wrappers", p_empty_batch_all_wrappers},
     {"multi_run_realloc_stress", p_multi_run_realloc_stress},
-    {"capacity_16q", p_capacity_16q}
+    {"capacity_16q", p_capacity_16q},
+    /* wave 2 (re-strike) */
+    {"quote_equals_cost", p_quote_equals_cost},
+    {"replay_quote_boundary", p_replay_quote_boundary},
+    {"run_lying_quote", p_run_lying_quote},
+    {"zne_unsorted_richardson", p_zne_unsorted_richardson},
+    {"zne_fallback_flag", p_zne_fallback_flag},
+    {"prony_variance_numeric", p_prony_variance_numeric},
+    {"prony_near_one", p_prony_near_one},
+    {"replay_failed_item", p_replay_failed_item},
+    {"ref_counts_keyed", p_ref_counts_keyed}
 };
 
 int main(int argc, char **argv) {

@@ -11,3 +11,5 @@
 - [20261223T153012Z-alice-polemos-probes-asan-gcc14](20261223T153012Z-alice-polemos-probes-asan-gcc14/CONTEXT.md) - alice (r001-phase0-polemos-freeze): polemos-probes-asan-gcc14 [4.86s] (fail)
 - [20261223T153434Z-alice-restrike-test-asan-gcc14](20261223T153434Z-alice-restrike-test-asan-gcc14/CONTEXT.md) - alice (r001-phase0-polemos-freeze): restrike-test-asan-gcc14 [5.806s] (pass)
 - [20261223T153446Z-alice-restrike-polemos-asan-gcc14](20261223T153446Z-alice-restrike-polemos-asan-gcc14/CONTEXT.md) - alice (r001-phase0-polemos-freeze): restrike-polemos-asan-gcc14 [4.09s] (pass)
+- [20261223T153846Z-alice-polemos-reaudit-test-asan](20261223T153846Z-alice-polemos-reaudit-test-asan/CONTEXT.md) - alice (r001-phase0-polemos-freeze): polemos-reaudit-test-asan [6.199s] (pass)
+- [20261223T153853Z-alice-polemos-reaudit-probes-asan](20261223T153853Z-alice-polemos-reaudit-probes-asan/CONTEXT.md) - alice (r001-phase0-polemos-freeze): polemos-reaudit-probes-asan [4.77s] (fail)
