@@ -28,7 +28,7 @@ static uint64_t mix(uint64_t *st) { uint64_t z = (*st += 0x9e3779b97f4a7c15ULL);
 static double urand(uint64_t *st) { return (double)(mix(st) >> 11) / 9007199254740992.0; }
 
 #define PI 3.14159265358979323846
-#define DMAX 4
+#define DMAX 16
 
 typedef struct { double re, im; } cpx;
 
@@ -41,13 +41,17 @@ static hyq_op mk(int32_t g, int32_t q0, int32_t q1, double shift) {
     return o;
 }
 
-typedef struct { int ns; size_t nt; hyq_pauli t[24]; hyq_op bops[8]; hyq_circuit b; double lam[DMAX]; } prob_t;
+typedef struct { int ns; size_t nt; hyq_pauli t[24]; hyq_op bops[16]; hyq_circuit b; double lam[DMAX]; } prob_t;
 
 static void add(prob_t *P, uint64_t x, uint64_t z, double c) { P->t[P->nt].x = x; P->t[P->nt].z = z; P->t[P->nt].coeff = c; ++P->nt; }
 static void bprep(prob_t *P) {
     size_t w = 0;
     if (P->ns == 1) { P->bops[w++] = mk(HYQ_RY, 0, -1, 0.9); P->bops[w++] = mk(HYQ_RZ, 0, -1, 0.4); }
-    else {
+    else if (P->ns >= 3) { int q;
+        for (q = 0; q < P->ns; ++q) P->bops[w++] = mk(HYQ_RY, q, -1, 0.4 + 0.3 * q);
+        for (q = 0; q + 1 < P->ns; ++q) P->bops[w++] = mk(HYQ_CX, q, q + 1, 0.0);
+        for (q = 0; q < P->ns; ++q) P->bops[w++] = mk(HYQ_RZ, q, -1, 0.5 + 0.2 * q);
+    } else {
         P->bops[w++] = mk(HYQ_RY, 0, -1, 1.1); P->bops[w++] = mk(HYQ_RY, 1, -1, 0.5); P->bops[w++] = mk(HYQ_CX, 0, 1, 0.0);
         P->bops[w++] = mk(HYQ_RZ, 1, -1, 0.7); P->bops[w++] = mk(HYQ_RY, 0, -1, 0.3);
     }
@@ -72,6 +76,14 @@ static void prob2(prob_t *P, double c0, double d1, double d2, double d3, double 
     bprep(P);
 }
 
+/* n qubits: A = c0 + sum_q d_q (cos phi_q Z_q + sin phi_q X_q), eigenvalues c0 + sum_q +-d_q */
+static void probN(prob_t *P, int ns, double c0, const double *d, const double *phi) {
+    int q;
+    memset(P, 0, sizeof(*P)); P->ns = ns;
+    add(P, 0, 0, c0);
+    for (q = 0; q < ns; ++q) { add(P, 0, 1ULL << q, d[q] * cos(phi[q])); add(P, 1ULL << q, 0, d[q] * sin(phi[q])); }
+    bprep(P);
+}
 static void dense_A(const prob_t *P, cpx A[DMAX][DMAX]) {
     const size_t d = (size_t)1 << P->ns; size_t i, b;
     memset(A, 0, sizeof(cpx) * DMAX * DMAX);
@@ -385,6 +397,88 @@ static void gate(hyq_backend *be, const char *name, const prob_t *P, int m, int 
     }
 }
 
+/* ------------------------------------------------------------------ re-strike 1 (r008 03_polemos fail b64e21a) */
+static int run_vals(hyq_backend *be, const prob_t *P, const hyq_hhl_options *o, double *v, size_t *nv) {
+    hyq_observable A; hyq_alg *a; hyq_report rep; size_t i; int rc;
+    A.nterms = P->nt; A.terms = P->t;
+    a = hyq_hhl_new(&A, &P->b, o);
+    if (!a) return -99;
+    rc = hyq_run(a, be, NULL, NULL);
+    if (rc == HYQ_OK && a->report(a->self, &rep) == HYQ_OK) { *nv = rep.nvalues; for (i = 0; i < rep.nvalues; ++i) v[i] = rep.values[i]; }
+    else if (rc == HYQ_OK) rc = -98;
+    a->destroy(a->self);
+    return rc;
+}
+static double vfid(const double *u, const double *v, size_t d) { /* |<u|v>|^2 / (|u|^2 |v|^2) on interleaved vectors */
+    double r = 0, im = 0, nu = 0, nv = 0; size_t i;
+    for (i = 0; i < d; ++i) {
+        r += u[2 * i] * v[2 * i] + u[2 * i + 1] * v[2 * i + 1]; im += u[2 * i] * v[2 * i + 1] - u[2 * i + 1] * v[2 * i];
+        nu += u[2 * i] * u[2 * i] + u[2 * i + 1] * u[2 * i + 1]; nv += v[2 * i] * v[2 * i] + v[2 * i + 1] * v[2 * i + 1];
+    }
+    return (r * r + im * im) / (nu * nv);
+}
+static hyq_alg *crafted(const prob_t *P2, const hyq_request **rq) {
+    hyq_observable A; hyq_hhl_options o; hyq_alg *a;
+    A.nterms = P2->nt; A.terms = P2->t; opts_for(&o, 2, 2, 1.0, 0);
+    a = hyq_hhl_new(&A, &P2->b, &o);
+    if (a && a->next(a->self, rq) != HYQ_NEED_DATA) { a->destroy(a->self); a = NULL; }
+    return a;
+}
+static void test_restrike1(hyq_backend *be, const prob_t *s2) {
+    hyq_hhl_options o; const hyq_request *rq; hyq_alg *a; hyq_reply rp; hyq_result res; hyq_report rep; int w; size_t i;
+    memset(&rp, 0, sizeof(rp)); rp.nitems = 1; rp.results = &res;
+    { /* #1 Trap #30, subnormal off-diagonals: R[0,1] = mu + i mu (mu = DBL_TRUE_MIN) on PSD rho; the true answer ignores them */
+        const double r4 = ldexp(1.0, -1072);
+        for (w = 0; w < 2; ++w) {
+            double mean[32], rP[16], vt[8], lt; memset(rP, 0, sizeof(rP)); memset(vt, 0, sizeof(vt)); memset(mean, 0, sizeof(mean));
+            rP[0] = 1.0; rP[2] = 0.10; rP[6] = 0.10; rP[1] = r4; rP[5] = -r4;
+            if (w == 0) { double a0; rP[4] = 0.10; rP[8] = -0.10; rP[12] = -0.80; lt = 0.5 * (0.55 + sqrt(0.45 * 0.45 + 0.01)); a0 = 0.05 / (lt - 0.05); vt[0] = a0; vt[4] = 1.0; }
+            else { rP[4] = -0.30; rP[8] = 0.30; rP[12] = -0.80; lt = 0.60; vt[2] = 1.0; }
+            mean[0] = 1.0; for (i = 1; i < 16; ++i) mean[2 * i] = rP[i];
+            a = crafted(s2, &rq); if (!a) { CHECK(0, "crafted construct"); continue; }
+            memset(&res, 0, sizeof(res)); res.mean = mean; rp.request_id = rq->id;
+            CHECK(a->feed(a->self, &rp) == HYQ_DONE && a->report(a->self, &rep) == HYQ_OK && vfid(vt, rep.values + 1, 4) >= 1.0 - 1e-12 && fabs(rep.error - (1.0 - lt)) < 1e-12,
+                  "subnormal off-diagonal rho_%d: leading vector and error exact", w + 1);
+            a->destroy(a->self);
+        }
+    }
+    { /* #1 Trap #30, near DBL_MAX: R(S) = I/4 + S H with cross-gaps above DBL_MAX; S = 1 and S = 1e308 give the same vector */
+        double v[2][8]; int ok = 1;
+        for (w = 0; w < 2; ++w) {
+            const double S = w ? 1e308 : 1.0; double mean[32]; memset(mean, 0, sizeof(mean));
+            mean[0] = 1.0; mean[4] = mean[20] = mean[18] = mean[26] = mean[24] = 1.76 * S; mean[6] = 0.32 * S;
+            a = crafted(s2, &rq); if (!a) { ok = 0; break; }
+            memset(&res, 0, sizeof(res)); res.mean = mean; rp.request_id = rq->id;
+            if (a->feed(a->self, &rp) != HYQ_DONE || a->report(a->self, &rep) != HYQ_OK) ok = 0;
+            else memcpy(v[w], rep.values + 1, 8 * sizeof(double));
+            a->destroy(a->self);
+        }
+        CHECK(ok && vfid(v[0], v[1], 4) >= 1.0 - 1e-10, "Jacobi scale invariance R(1) vs R(1e308): fidelity %.12f", ok ? vfid(v[0], v[1], 4) : 0.0);
+    }
+    { /* #2 dimensionless scale invariance: (s A, s C, t0 / s) builds identical circuits => identical values */
+        static const double sc[3] = {1.0, 5e-308, 7e307}; double v0[1 + 2 * DMAX], v[1 + 2 * DMAX]; size_t n0 = 0, n = 0; prob_t P;
+        for (w = 0; w < 3; ++w) {
+            int rc; memset(&P, 0, sizeof(P)); P.ns = 1; add(&P, 0, 0, 1.5 * sc[w]); add(&P, 0, 1, 0.5 * sc[w]); bprep(&P);
+            opts_for(&o, 2, 2, sc[w], 0); o.evolution_time /= sc[w];
+            rc = run_vals(be, &P, &o, w ? v : v0, w ? &n : &n0);
+            CHECK(rc == HYQ_OK && (w == 0 || (n == n0 && fabs(v[0] - v0[0]) < 1e-12 && vfid(v + 1, v0 + 1, 2) >= 1.0 - 1e-12)),
+                  "scale %.0e: rc %d, p_succ %.15f vs %.15f", sc[w], rc, w ? v[0] : v0[0], v0[0]);
+        }
+    }
+    { /* #3 identity-only A with m = 12 and trotter_steps = INT32_MAX constructs without spinning over empty slices */
+        hyq_pauli id; hyq_observable A; hyq_op h = mk(HYQ_H, 0, -1, 0.0); hyq_circuit b;
+        id.x = 0; id.z = 0; id.coeff = 2.5; A.nterms = 1; A.terms = &id; b.id = 77; b.nqubits = 1; b.nparams = 0; b.nops = 1; b.ops = &h;
+        hyq_hhl_options_init(&o); o.clock_qubits = 12; o.trotter_steps = 2147483647;
+        a = hyq_hhl_new(&A, &b, &o); CHECK(a != NULL, "identity-only A, m = 12, steps = INT32_MAX constructs"); if (a) a->destroy(a->self);
+    }
+    { /* #4 coverage: m = 1 (A = I: x = b, p_succ = C^2) */
+        prob_t P; res_t r; memset(&P, 0, sizeof(P)); P.ns = 1; add(&P, 0, 0, 1.0); bprep(&P);
+        opts_for(&o, 1, 1, 0.5, 0); r = run_hhl(be, &P, &o);
+        printf("hhl m=1, A = I                 : fidelity %.15f  p_succ %.15f (theory %.15f)\n", r.fid, r.ps, r.ps_th);
+        CHECK(r.rc == HYQ_OK && r.fid >= 1.0 - 1e-12 && fabs(r.ps - 0.25) < 1e-12, "m = 1 exact");
+    }
+}
+
 int main(void) {
     hyq_backend *be = hyq_ref_statevector_new(11);
     prob_t s1, i1, s2, i2, s3, i3, cm, og;
@@ -427,6 +521,25 @@ int main(void) {
             printf("hhl off-grid {1.3,2.7} m=%d     : fidelity %.6f  p_succ %.6f (theory %.6f)  error %.3e\n", m, r.fid, r.ps, r.ps_th, r.err);
             CHECK(r.rc == HYQ_OK, "off-grid m=%d runs", m);
         }
+    }
+    test_restrike1(be, &s2);
+    { /* coverage: n_sys = 3 (8Q) and 4 (9Q), eigenvalues 1..7 on the m = 4 grid */
+        static const double d3[3] = {0.5, 1.0, 1.5}, f3[3] = {0.6, 0.9, 1.2}, d4[4] = {0.5, 0.5, 1.0, 1.0}, f4[4] = {0.5, 0.8, 1.1, 0.7};
+        prob_t n3, n4;
+        probN(&n3, 3, 4.0, d3, f3); probN(&n4, 4, 4.0, d4, f4);
+        gate(be, "3Q SPD {1..7}", &n3, 4, 16, 1.0, 0, 2e-2);
+        gate(be, "3Q SPD {1..7}", &n3, 4, 16, 1.0, 4000, 0);
+        gate(be, "4Q SPD {1..7}", &n4, 4, 16, 1.0, 0, 2e-2);
+    }
+    { /* off-grid {1.3, 2.7} with t0 FIXED at pi/4 (grid spacing 8/2^m shrinks as m grows): reported, fidelity gated at m = 6 */
+        int m; double f6 = 0.0;
+        for (m = 3; m <= 6; ++m) {
+            res_t r; opts_for(&o, m, 8, 1.0, 0); o.evolution_time = 3.14159265358979323846 / 4.0; r = run_hhl(be, &og, &o);
+            printf("hhl off-grid {1.3,2.7} t0=pi/4 m=%d: fidelity %.6f  p_succ %.6f (theory %.6f)  error %.3e\n", m, r.fid, r.ps, r.ps_th, r.err);
+            CHECK(r.rc == HYQ_OK, "off-grid fixed t0 m=%d runs", m);
+            if (m == 6) f6 = r.fid;
+        }
+        CHECK(f6 >= 0.99, "off-grid fixed t0: fidelity at m = 6 %.6f >= 0.99", f6);
     }
     { /* depolarizing sweep: Monte-Carlo Pauli trajectories, common random numbers; touches = qubit-gate incidences */
         static const double ps[6] = {0.0, 1e-5, 3e-5, 1e-4, 3e-4, 1e-3}; double fid[6], ref, touches = 0.0; int w, mono = 1;

@@ -90,9 +90,15 @@ static size_t hh_merge(hh_pc *t, size_t n) {
 }
 
 /* ------------------------------------------------------------------ complex Hermitian Jacobi (scale-safe) */
+/* Trap #30: the matrix is first scaled by mx0 = max |entry| (rotations then never meet subnormal or near-DBL_MAX
+   operands; entries below 1e-30 of the scale are treated as converged), eigenvalues are scaled back on exit. */
 static void hh_heig(double *Ar, double *Ai, size_t n, double *w, double *Vr, double *Vi) {
     size_t i, j, k, p, q; int sw;
+    double mx0 = 0.0;
     for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) { Vr[i * n + j] = i == j ? 1.0 : 0.0; Vi[i * n + j] = 0.0; }
+    for (i = 0; i < n * n; ++i) mx0 = fmax(mx0, fmax(fabs(Ar[i]), fabs(Ai[i])));
+    if (!(mx0 > 0.0) || !isfinite(mx0)) { for (i = 0; i < n; ++i) w[i] = mx0 > 0.0 ? Ar[i * n + i] : 0.0; return; }
+    for (i = 0; i < n * n; ++i) { Ar[i] /= mx0; Ai[i] /= mx0; }
     for (sw = 0; sw < HH_JACOBI_SWEEPS; ++sw) {
         double off = 0.0, tot = 0.0, mx = 0.0;
         for (i = 0; i < n * n; ++i) mx = fmax(mx, fmax(fabs(Ar[i]), fabs(Ai[i])));
@@ -105,7 +111,7 @@ static void hh_heig(double *Ar, double *Ai, size_t n, double *w, double *Vr, dou
         for (p = 0; p < n; ++p) for (q = p + 1; q < n; ++q) {
             const double ar = Ar[p * n + q], ai = Ai[p * n + q], r = hypot(ar, ai);
             double er, ei, th, t, cs, sn;
-            if (r == 0.0) continue;
+            if (!(r > 1e-30)) continue;
             er = ar / r; ei = ai / r;
             for (k = 0; k < n; ++k) {
                 const double xr = Ar[k * n + q], xi = Ai[k * n + q];
@@ -140,7 +146,7 @@ static void hh_heig(double *Ar, double *Ai, size_t n, double *w, double *Vr, dou
             }
         }
     }
-    for (i = 0; i < n; ++i) w[i] = Ar[i * n + i];
+    for (i = 0; i < n; ++i) w[i] = Ar[i * n + i] * mx0;
 }
 
 /* ------------------------------------------------------------------ circuit emission (count pass: o == NULL) */
@@ -174,7 +180,7 @@ static void hh_emit_qpe(hh_em *e, const hhl_t *s, const hh_pc *T, size_t MT, dou
     for (j = 0; j < m; ++j) {
         const uint64_t cb = 1ULL << (ns + j), reps = 1ULL << j;
         uint64_t r; size_t st, t0i;
-        for (r = 0; r < reps; ++r)
+        if (MT > 0) for (r = 0; r < reps; ++r)
             for (st = 0; st < steps; ++st)
                 for (t0i = 0; t0i < MT; ++t0i) {
                     const size_t t = (st & 1) ? MT - 1 - t0i : t0i;
@@ -349,7 +355,7 @@ static int hh_report(void *self, hyq_report *out) {
     hhl_t *s = (hhl_t *)self;
     if (!s || !out) return HYQ_E_ARG;
     if (s->phase == HH_FAILED) return s->status;
-    if (s->phase != HH_DONE) return HYQ_E_ARG;
+    if (s->phase != HH_DONE) { snprintf(s->err, sizeof(s->err), "hyq_hhl: report before the solve completed"); return HYQ_E_ARG; }
     s->rep_buf.nvalues = 1 + 2 * s->d; s->rep_buf.values = s->vals;
     s->rep_buf.error = s->resid;
     s->rep_buf.problem_size = s->rep_buf.quantum_size = (uint64_t)s->d;
@@ -435,9 +441,11 @@ hyq_alg *hyq_hhl_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep, c
     theta[0] = 0.0;
     for (k = 1; k < N; ++k) {
         const double ks = (k <= N / 2) ? (double)k : (double)k - (double)N;
-        const double lam = 2.0 * HH_PI * ks / (ldexp(1.0, m) * opts->evolution_time);
-        double r = opts->inv_scale_c / lam;
-        if (!isfinite(lam) || lam == 0.0 || isnan(r)) goto fail;
+        /* r = C / lambda_k = C 2^m t0 / (2 pi k_s), formed on mantissas and exponents (no premature over/underflow) */
+        int ec, et;
+        const double mc = frexp(opts->inv_scale_c, &ec), mt = frexp(opts->evolution_time, &et);
+        double r = ldexp((mc * mt) / (2.0 * HH_PI * ks), ec + et + m);
+        if (isnan(r)) goto fail;
         if (r > 1.0) r = 1.0;
         if (r < -1.0) r = -1.0;
         theta[k] = 2.0 * asin(r);
@@ -466,6 +474,7 @@ hyq_alg *hyq_hhl_new(const hyq_observable *A_pauli, const hyq_circuit *b_prep, c
     }
     if (e.bad) goto fail;
     tag = hh_mix((uint64_t)(uintptr_t)s ^ 0x4848UL ^ opts->seed);
+    if (tag == 0 || tag > UINT64_MAX - (uint64_t)s->nset - 1) tag = 1; /* body + tails ids distinct, never 0 */
     s->body.id = tag; s->body.nqubits = s->ntot; s->body.nparams = 0; s->body.nops = nb + e.n; s->body.ops = s->ops;
 
     if (!opts->shots) {

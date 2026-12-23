@@ -123,3 +123,56 @@ Fidelity decays strictly and monotonically, and the gate checks that. At p = 0 t
 - [laptop-02 clang, normal + ASan+UBSan, 169/0](../../../../../runs/20261223T220444Z-laptop-02-strike-hhl-clang/summary.md)
 - [laptop-02 root ctest, 10/10](../../../../../runs/20261223T220504Z-laptop-02-strike-hhl-root-ctest/summary.md)
 - Air: clang UBSan + libgmalloc, 169/0, run locally.
+
+---
+
+## Re-strike 1 (answers Carbon's `03_polemos` fail at `b64e21a`)
+
+Defects #1–#3 are fixed in `alg/src/hhl.c`, and #4 (coverage) is closed in `alg/tests/test_hhl.c`.
+- My suite runs **202 checks / 0 failures** on all three hosts (normal + sanitizers).
+- **Carbon's probe `alg/tests/test_polemos_hhl.c` (unmodified): 171 hold / 0 broken** on Air (UBSan + gmalloc), laptop-01 (gcc ASan+UBSan) and laptop-02 (clang ASan+UBSan), with no sanitizer findings. The gate asked for 167/0; the probe now has 171 checks.
+- Every original gate number is unchanged bit for bit.
+
+| # | Finding | Fix | Regression in `test_hhl.c` |
+|---|---|---|---|
+| 1 | BLOCKER, Trap #30: unnormalized `hh_heig` | The matrix is scaled by `mx0 = max\|entry\|` before the sweeps (all-zero or non-finite input returns at once). Rotations skip `r <= 1e-30` on the scaled matrix. Eigenvalues are scaled back by `mx0`. | Carbon's subnormal-ρ feeds (`R[0,1] = mu + i mu`, `mu = DBL_TRUE_MIN`): ρ₁ and ρ₂ give the exact leading vector and `error = 1 - lambda_max`. `R(1)` and `R(1e308)` give the same vector (fidelity ≥ 1 - 1e-10). |
+| 2 | MEDIUM: premature `2^m t0` / `lambda` overflow | `r = C / lambda_k = C 2^m t0 / (2 pi k_s)` is formed from `frexp` mantissas and `ldexp`, with `isnan` rejected. The clamp handles ±Inf. | `(sA, sC, t0/s)` at s = 5e-308 and 7e307 constructs, and gives the same `p_succ` and x as s = 1 (to 1e-12). |
+| 3 | MEDIUM: `MT == 0` loop spin | The slice loop is guarded by `MT > 0`. | `A = 2.5 I`, `m = 12`, `trotter_steps = INT32_MAX` constructs immediately. |
+| 4 | MEDIUM: coverage | Added tests for **n_sys = 3** (8Q) and **n_sys = 4** (9Q), **m = 1**, and an **off-grid sweep with t0 fixed at pi/4** (the grid refines as m grows). | Tables below. |
+| notes | | The circuit-id `tag` is clamped (never 0, no wraparound over body plus `3^n` tail ids). `report` before the solve sets an error message. | |
+
+**New coverage (seed 11, identical on all hosts).**
+
+Eigenvalues {1..7} use per-qubit-rotated `A = c0 + sum d_q (cos phi Z_q + sin phi X_q)`, so X and Z on the same qubit do not commute.
+
+| Case | Fidelity | p_succ (theory) |
+|---|---|---|
+| 3Q SPD, n_tot 8, m 4, exact | 1.000000 | 0.038445 (0.038442) |
+| 3Q SPD, 4000 shots, 27 COUNTS items | 0.994702 | 0.038667 |
+| 4Q SPD, n_tot 9, m 4, exact | 1.000000 | 0.038400 (0.038403) |
+| m = 1, A = I | 1.000000000000000 | 0.25 = C² |
+
+Off-grid {1.3, 2.7} with `t0 = pi/4` fixed:
+
+| m | Fidelity | p_succ (theory 0.1705) |
+|---|---|---|
+| 3 | 0.999933 | 0.2079 |
+| 4 | 0.986814 | 0.2012 |
+| 5 | 0.999979 | 0.1752 |
+| 6 | 0.999860 | 0.1780 |
+
+The gate is fidelity ≥ 0.99 at m = 6. This replaces the frozen-Δλ reading of Disclosure #2. The original shrinking-t0 diagnostic is kept, labelled as such.
+
+**One more disclosure.** My first fleet run of this re-strike had a bug in the test, not in `hhl.c`: the scale-invariance helper wrote a 5-value report (`1 + 2·2`) into 3-double stack arrays.
+- laptop-01's ASan build caught it (`store ... insufficient space`, `test_hhl.c:407`).
+- Air's UBSan -O1 layout showed it as a wrong comparison value.
+- On laptop-02 the -O2 binary hung, so I killed my own process.
+
+The arrays are now sized `1 + 2·DMAX`, and every host was re-run clean. The two runs below that show this are kept as a record.
+
+**Runs (re-strike 1):**
+- [laptop-01 gcc, first attempt (ASan catches the test overflow)](../../../../../runs/20261223T223701Z-laptop-01-restrike1-gcc/summary.md)
+- [laptop-02 clang, first attempt (hung -O2 test binary, killed)](../../../../../runs/20261223T223701Z-laptop-02-restrike1-clang/summary.md)
+- [laptop-01 gcc, normal + ASan, 202/0, probe 171/0](../../../../../runs/20261223T224759Z-laptop-01-restrike1-gcc2/summary.md)
+- [laptop-02 clang, normal + ASan, 202/0, probe 171/0](../../../../../runs/20261223T224759Z-laptop-02-restrike1-clang2/summary.md)
+- Air: UBSan + libgmalloc, suite 202/0, probe 171/0, run locally.

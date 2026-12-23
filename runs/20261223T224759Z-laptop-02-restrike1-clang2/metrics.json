@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T224759Z-laptop-02-restrike1-clang2",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r008-alg-hhl",
+  "commit": "b64e21a",
+  "exit_code": 0,
+  "elapsed_seconds": 9.234,
+  "command": "export PATH=/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/coreutils/libexec/gnubin:$PATH && cd ~/hyq_work/qiskit_scaluq_c && export CC=clang && timeout 300 make -C alg test-hhl CC=$CC 2>&1 | grep -E 'error|warning|FAIL|checks|GATE|3Q|4Q|m=1|t0=pi' ; timeout 300 make -C alg test-hhl-asan CC=$CC 2>&1 | grep -E 'error|ERROR|runtime|leak|FAIL|checks|GATE' ; mkdir -p build && $CC -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude alg/tests/test_polemos_hhl.c alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c opt/src/hyq_opt.c core/src/hyq_run.c core/src/ref_sim.c core/src/wrappers.c -lm -o build/pol_hhl_asan && build/pol_hhl_asan 2>&1 | grep -E 'BROKEN|polemos hhl|ERROR|runtime error|leak'"
+}
