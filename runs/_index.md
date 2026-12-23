@@ -90,3 +90,6 @@
 - [20261223T214730Z-laptop-01-strike-asan-gcc2](20261223T214730Z-laptop-01-strike-asan-gcc2/CONTEXT.md) - laptop-01 (r007-alg-rtqkls): strike-asan-gcc2 [165.066s] (pass)
 - [20261223T214730Z-laptop-02-strike-asan-clang2](20261223T214730Z-laptop-02-strike-asan-clang2/CONTEXT.md) - laptop-02 (r007-alg-rtqkls): strike-asan-clang2 [89.897s] (pass)
 - [20261223T215144Z-laptop-02-strike-root-ctest2](20261223T215144Z-laptop-02-strike-root-ctest2/CONTEXT.md) - laptop-02 (r007-alg-rtqkls): strike-root-ctest2 [38.074s] (pass)
+- [20261223T220444Z-laptop-01-strike-hhl-gcc](20261223T220444Z-laptop-01-strike-hhl-gcc/CONTEXT.md) - laptop-01 (r008-alg-hhl): strike-hhl-gcc [9.53s] (pass)
+- [20261223T220444Z-laptop-02-strike-hhl-clang](20261223T220444Z-laptop-02-strike-hhl-clang/CONTEXT.md) - laptop-02 (r008-alg-hhl): strike-hhl-clang [5.734s] (pass)
+- [20261223T220504Z-laptop-02-strike-hhl-root-ctest](20261223T220504Z-laptop-02-strike-hhl-root-ctest/CONTEXT.md) - laptop-02 (r008-alg-hhl): strike-hhl-root-ctest [37.578s] (pass)
