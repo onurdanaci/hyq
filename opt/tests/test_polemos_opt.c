@@ -352,6 +352,50 @@ static int p10_spsa_protocol_and_stats(void) {
     HOLDS("protocol, partial NULLs, error(), Rademacher stats OK");
 }
 
+/* P11: isinf(lam) fast-path must never return +-Inf with HYQ_OK or mutate step_out on overflow. */
+static int p11_gn_isinf_lam_overflow(void) {
+    const double tmin = ldexp(1.0, -1074);
+    const double J_ov[4] = {0.0, tmin, 0.0, tmin};
+    const double r_ov[2] = {1.7e308, 1.7e308};
+    double s_ov[2] = {77.0, 88.0};
+    const double J_ok = tmin, r_ok = 1e300;
+    double s_ok = 0.0;
+    int rc = hyq_gauss_newton_step(2, 2, J_ov, r_ov, tmin, s_ov);
+    if (rc == HYQ_OK && (!isfinite(s_ov[0]) || !isfinite(s_ov[1])))
+        BUG("isinf(lam) returned HYQ_OK with non-finite step (%g, %g)", s_ov[0], s_ov[1]);
+    if (rc != HYQ_E_NUMERIC)
+        BUG("isinf(lam) overflow returned rc=%d (want HYQ_E_NUMERIC)", rc);
+    if (s_ov[0] != 77.0 || s_ov[1] != 88.0)
+        BUG("step_out partially overwritten (%g, %g) before overflow check", s_ov[0], s_ov[1]);
+    rc = hyq_gauss_newton_step(1, 1, &J_ok, &r_ok, tmin, &s_ok);
+    if (rc != HYQ_OK || !isfinite(s_ok) || fabs(s_ok + 1e300) > 1e286)
+        BUG("finite subnormal limit failed: rc=%d s=%.17g (want -1e300)", rc, s_ok);
+    HOLDS("isinf(lam) rejects overflow cleanly and solves finite subnormal limit");
+}
+
+/* P12: Multi-scale damped GN must not silently inflate damping via global ej + lam=DBL_TRUE_MIN clamp. */
+static int p12_gn_multiscale_damped_equilibration(void) {
+    const double Ja[4] = {1e170, 0.0, 0.0, 1.0}, ra[2] = {0.0, 1.0};
+    const double Jb[4] = {1e300, 1e300, 0.0, 1.0}, rb[2] = {0.0, 1.0};
+    const double Jc[4] = {1e10, 0.0, 0.0, 1e-155}, rc_v[2] = {0.0, 1e-155};
+    double s[2];
+    int rc;
+
+    rc = hyq_gauss_newton_step(2, 2, Ja, ra, 1.0, s);
+    if (rc != HYQ_OK || fabs(s[0]) > 1e-15 || fabs(s[1] + 0.5) > 1e-12)
+        BUG("diag(1e170,1) lam=1: rc=%d s=(%.3e, %.16g) want (0, -0.5)", rc, s[0], s[1]);
+
+    rc = hyq_gauss_newton_step(2, 2, Jb, rb, 1.0, s);
+    if (rc != HYQ_OK || fabs(s[0] - (1.0 / 3.0)) > 1e-12 || fabs(s[1] + (1.0 / 3.0)) > 1e-12)
+        BUG("coupled [[1e300,1e300],[0,1]] lam=1: rc=%d s=(%.16g, %.16g) want (+1/3, -1/3)", rc, s[0], s[1]);
+
+    rc = hyq_gauss_newton_step(2, 2, Jc, rc_v, 1e-310, s);
+    if (rc != HYQ_OK || fabs(s[0]) > 1e-15 || fabs(s[1] + 0.5) > 1e-12)
+        BUG("diag(1e10,1e-155) lam=1e-310: rc=%d s=(%.3e, %.16g) want (0, -0.5)", rc, s[0], s[1]);
+
+    HOLDS("multi-scale damped equilibration accurate across 300-decade column spans");
+}
+
 typedef struct { const char *name; int (*fn)(void); } probe_t;
 static const probe_t k_probes[] = {
     {"P01_gn_reflector_overflow", p01_gn_reflector_overflow},
@@ -363,7 +407,9 @@ static const probe_t k_probes[] = {
     {"P07_spsa_ask_overflow_underflow", p07_spsa_ask_overflow_underflow},
     {"P08_gn_byte_overflow_before_deref", p08_gn_byte_overflow_before_deref},
     {"P09_gn_boundaries", p09_gn_boundaries},
-    {"P10_spsa_protocol_and_stats", p10_spsa_protocol_and_stats}
+    {"P10_spsa_protocol_and_stats", p10_spsa_protocol_and_stats},
+    {"P11_gn_isinf_lam_overflow", p11_gn_isinf_lam_overflow},
+    {"P12_gn_multiscale_damped_equilibration", p12_gn_multiscale_damped_equilibration}
 };
 
 int main(int argc, char **argv) {

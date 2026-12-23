@@ -5,6 +5,7 @@
 #include "hyq/device.h"
 #include "hyq/sim.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -559,6 +560,141 @@ static int p10_var_cancel_and_sv_share(void) {
     HOLDS("diagonal variance accurate (%.3e vs %.3e)", var, want);
 }
 
+/* P11: relax_params expm1(+tau*(2/t2 - 1/T1)) overflow -> NaN state (370us) & 1.8e-2 trace loss (400us). */
+static int p11_kraus_dephasing_overflow_nan(void) {
+    double T1 = 100.0, T2 = 20.0, T2s = 1.0, eps1 = 1e-3, t1 = 0.0, ru = 0.0, rd = 0.0, freq = 5.0;
+    double taus[2] = {370.0, 400.0};
+    int32_t gate[2] = {HYQ_X, HYQ_Z}, q0[2] = {0, 0}, q1[2] = {0, 0}, ab[2] = {-1, -1}, lay[1] = {0};
+    uint32_t fl[2] = {0, 0};
+    hyq_hardware hw;
+    mock_comp_t mc;
+    hyq_sim_options opts;
+    hyq_circuit c = {1, 1, 0, 0, NULL};
+    hyq_pauli z0 = {0, 1, 1.0};
+    hyq_observable ob = {1, &z0};
+    hyq_item it = {&c, NULL, NULL, HYQ_AVERAGES, 1, 0, 1, &ob};
+    hyq_request req = {1, 1, &it};
+    int k;
+
+    init_1q_hw(&hw, &T1, &T2, &T2s, &eps1, &t1, &ru, &rd, &freq);
+    for (k = 0; k < 2; ++k) {
+        double idle[4] = {0.0, 0.0, 0.0, 0.0};
+        hyq_backend *bp, *bd;
+        const hyq_reply *rp = NULL, *rdm = NULL;
+        double vp, vd;
+        idle[2] = taus[k];
+        memset(&mc, 0, sizeof(mc));
+        mc.nat.nphysical = 1; mc.nat.nlogical = 1; mc.nat.nops = 2;
+        mc.nat.gate = gate; mc.nat.q0 = q0; mc.nat.q1 = q1; mc.nat.ang_base = ab;
+        mc.nat.op_flags = fl; mc.nat.idle_before = idle; mc.nat.layout = lay;
+        hyq_sim_options_init(&opts);
+        opts.method = HYQ_SIM_PTM_PAULI;
+        bp = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
+        opts.method = HYQ_SIM_DENSITY_MAT;
+        bd = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
+        if (!bp || !bd || bp->run(bp->self, &req, &rp) != HYQ_OK || bd->run(bd->self, &req, &rdm) != HYQ_OK) {
+            kill_b(bp); kill_b(bd); BUG("run failed at tau=%g", taus[k]);
+        }
+        vp = rp->results[0].mean[0]; vd = rdm->results[0].mean[0];
+        kill_b(bp); kill_b(bd);
+        if (!isfinite(vd) || fabs(vp - vd) > 1e-12)
+            BUG("tau=%g dephasing Kraus broken: PTM=%.15g DM=%.15g diff=%.3e", taus[k], vp, vd, fabs(vp - vd));
+    }
+    HOLDS("long dephasing idle (370us, 400us) finite and PTM==DM <= 1e-12");
+}
+
+/* P12: Signed 32-bit overflow in get_plan (ang_base[i] = INT32_MAX) -> UBSan abort / OOB Segfault. */
+static int p12_native_ang_base_int32_overflow(void) {
+    double T1 = 100.0, T2 = 100.0, e1 = 1e-3, t1 = 0.03, ru = 0.0, rd = 0.0;
+    int32_t g[1] = {HYQ_RX}, q0[1] = {0}, q1[1] = {0}, ab[1] = {INT32_MAX}, lay[1] = {0};
+    int32_t ptr[2] = {0, 0};
+    double off[1] = {0.5};
+    uint32_t fl[1] = {0};
+    hyq_hardware hw;
+    mock_comp_t mc;
+    hyq_sim_options opts;
+    hyq_backend *b;
+    hyq_circuit c = {1, 1, 0, 0, NULL};
+    hyq_pauli z0 = {0, 1, 1.0};
+    hyq_observable ob = {1, &z0};
+    hyq_item it = {&c, NULL, NULL, HYQ_AVERAGES, 1, 0, 1, &ob};
+    hyq_request req = {1, 1, &it};
+    const hyq_reply *rep = NULL;
+    int rc;
+
+    init_1q_hw(&hw, &T1, &T2, &T2, &e1, &t1, &ru, &rd, NULL);
+    memset(&mc, 0, sizeof(mc));
+    mc.nat.nphysical = 1; mc.nat.nlogical = 1; mc.nat.nangles = 1; mc.nat.nops = 1;
+    mc.nat.gate = g; mc.nat.q0 = q0; mc.nat.q1 = q1; mc.nat.ang_base = ab;
+    mc.nat.op_flags = fl; mc.nat.ptr = ptr; mc.nat.off = off; mc.nat.layout = lay;
+    hyq_sim_options_init(&opts);
+    opts.method = HYQ_SIM_PTM_PAULI;
+    b = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
+    rc = b->run(b->self, &req, &rep);
+    kill_b(b);
+    if (rc != HYQ_E_BACKEND) BUG("ang_base=INT32_MAX returned %d (expected HYQ_E_BACKEND)", rc);
+    HOLDS("ang_base=INT32_MAX cleanly rejected without overflow");
+}
+
+/* P13: 2Q calibrate() div-by-zero UBSan & 0/0=NaN silent poisoning when s0==0 or s1==0. */
+static int p13_2q_long_gate_divzero_nan(void) {
+    double T1[2] = {1.0, 1.0}, T2[2] = {1.0, 1.0}, e1[2] = {1e-3, 1e-3}, t1[2] = {0.01, 0.01};
+    double ru[2] = {0.0, 0.0}, rd[2] = {0.0, 0.0}, e2[1] = {0.01}, t2[1] = {1000.0};
+    int32_t pairs[2] = {0, 1}, g[1] = {HYQ_CX}, q0[1] = {0}, q1[1] = {1}, ab[1] = {-1}, lay[2] = {0, 1};
+    uint32_t fl[1] = {0};
+    hyq_hardware hw;
+    mock_comp_t mc;
+    hyq_sim_options opts;
+    hyq_backend *b, *bd;
+    hyq_circuit c = {1, 2, 0, 0, NULL};
+    hyq_pauli z0 = {0, 1, 1.0};
+    hyq_observable ob = {1, &z0};
+    hyq_item it = {&c, NULL, NULL, HYQ_AVERAGES, 1, 0, 1, &ob};
+    hyq_request req = {1, 1, &it};
+    const hyq_reply *rep = NULL, *rdm = NULL;
+    int rc;
+
+    memset(&hw, 0, sizeof(hw));
+    hw.nqubits = 2; hw.npairs = 1; hw.native_mask = BIT(HYQ_CX);
+    hw.T1 = T1; hw.T2 = T2; hw.eps1 = e1; hw.t1 = t1; hw.ro_u = ru; hw.ro_d = rd;
+    hw.pairs = pairs; hw.eps2 = e2; hw.t2 = t2;
+    memset(&mc, 0, sizeof(mc));
+    mc.nat.nphysical = 2; mc.nat.nlogical = 2; mc.nat.nops = 1;
+    mc.nat.gate = g; mc.nat.q0 = q0; mc.nat.q1 = q1; mc.nat.ang_base = ab;
+    mc.nat.op_flags = fl; mc.nat.layout = lay;
+
+    /* (a) CORRELATED_DEPOL s0=s1=0 under CP_CLIP_AER (Clang UBSan float-divide-by-zero if unguarded) */
+    hyq_sim_options_init(&opts);
+    opts.method = HYQ_SIM_PTM_PAULI; opts.two_q_noise_model = HYQ_2Q_CORRELATED_DEPOL;
+    opts.cp_policy = HYQ_CP_CLIP_AER;
+    b = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
+    rc = b ? b->run(b->self, &req, &rep) : -99;
+    if (rc != HYQ_OK || !isfinite(rep->results[0].mean[0])) { kill_b(b); BUG("(a) CORRELATED s0=s1=0 CLIP_AER failed rc=%d", rc); }
+    kill_b(b);
+
+    /* (b) LOCAL_DEPOL s0=s1=0 under CP_STRICT (0/0=NaN bypassed bounds and returned HYQ_OK with NaN!) */
+    opts.two_q_noise_model = HYQ_2Q_LOCAL_DEPOL; opts.cp_policy = HYQ_CP_STRICT;
+    b = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
+    rc = b ? b->run(b->self, &req, &rep) : -99;
+    kill_b(b);
+    if (rc != HYQ_E_CALIBRATION) BUG("(b) LOCAL_DEPOL s0=s1=0 CP_STRICT returned %d instead of -7", rc);
+
+    /* (c) LOCAL_DEPOL asymmetric s0>2, s1==0 (reachable, not sub-floor: qa=0 -> 0/0=NaN in standard quadratic!) */
+    T1[0] = 1000.0; T2[0] = 1000.0; T1[1] = 0.5; T2[1] = 0.5; t2[0] = 500.0; e2[0] = 0.70;
+    b = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
+    opts.method = HYQ_SIM_DENSITY_MAT;
+    bd = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
+    if (!b || !bd || b->run(b->self, &req, &rep) != HYQ_OK || bd->run(bd->self, &req, &rdm) != HYQ_OK) {
+        kill_b(b); kill_b(bd); BUG("(c) asymmetric LOCAL_DEPOL reachable case failed");
+    }
+    if (!isfinite(rep->results[0].mean[0]) || fabs(rep->results[0].mean[0] - rdm->results[0].mean[0]) > 1e-12) {
+        double vp = rep->results[0].mean[0], vd = rdm->results[0].mean[0];
+        kill_b(b); kill_b(bd); BUG("(c) asymmetric LOCAL_DEPOL s1==0 NaN/mismatch: PTM=%g DM=%g", vp, vd);
+    }
+    kill_b(b); kill_b(bd);
+    HOLDS("2Q long-gate s0=0 / s1=0 div-by-zero and Citardauq root OK");
+}
+
 typedef struct { const char *name; int (*fn)(void); } probe_t;
 static const probe_t k_probes[] = {
     {"P01_kraus_t2_eq_2t1", p01_kraus_t2_eq_2t1},
@@ -570,7 +706,10 @@ static const probe_t k_probes[] = {
     {"P07_first_principles_anchor", p07_first_principles_anchor},
     {"P08_fusion_and_rzz_rebind", p08_fusion_and_rzz_rebind},
     {"P09_spectators_and_cache_blocks", p09_spectators_and_cache_blocks},
-    {"P10_var_cancel_and_sv_share", p10_var_cancel_and_sv_share}
+    {"P10_var_cancel_and_sv_share", p10_var_cancel_and_sv_share},
+    {"P11_kraus_dephasing_overflow_nan", p11_kraus_dephasing_overflow_nan},
+    {"P12_native_ang_base_int32_overflow", p12_native_ang_base_int32_overflow},
+    {"P13_2q_long_gate_divzero_nan", p13_2q_long_gate_divzero_nan}
 };
 
 int main(int argc, char **argv) {

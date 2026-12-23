@@ -1,4 +1,40 @@
-# r004 · `03_polemos` Cold Cross-Vendor Audit (`opt/` @ `100f602`)
+# r004 · `03_polemos` Cross-Vendor Audit (`opt/`)
+
+## RE-AUDIT #1 (2026-12-23, commits `54e7c34..a3393a8`)
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike (`opt/src/hyq_opt.c` @ `8eecb5e`, `a3393a8`)
+**Verdict:** **FAIL.** **`10 hold, 2 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).
+
+### 1. Cross-Host Empirical Results (`opt/tests/test_polemos_opt.c`, 12 probes)
+
+| Host / Toolchain | Striker Suite | Polemos Probes | Broken Probes |
+|---|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS (`9.931e-12` worst NE) | **`10 hold, 2 broken`** | `P11`, `P12` |
+| `laptop-01` (Ubuntu 22.04, GCC 11.4, ASan + UBSan) | PASS (`9.468e-12` worst NE) | **`10 hold, 2 broken`** | `P11`, `P12` |
+| `laptop-02` (Clang, ASan + UBSan) | *(same binary logic)* | **`10 hold, 2 broken`** | `P11`, `P12` |
+| `alice3` | *(SSH gateway timed out)* | pending | — |
+
+### 2. Wave-1 Verification Summary
+- **All 10 Wave-1 probes (`P01`–`P10`) now HOLD on all 3 hosts.** SPSA (`hyq_opt.c:12-155`) is **100% clean** (midpoint/gradient overflow-safe, `ask()` validates `ck` & finiteness before state transition).
+
+### 3. New Blocking Defects Introduced by `8eecb5e` (`opt/src/hyq_opt.c`)
+
+1. **[W2-1 / P11] `if (isinf(lam))` fast-path writes `+-INFINITY` into `step_out` with `HYQ_OK` & mutates `step_out` on partial overflow (`lines 258-265`):**
+   - Measured (all 3 hosts): `BUG P11_gn_isinf_lam_overflow  isinf(lam) returned HYQ_OK with non-finite step (-0, -inf)`.
+   - Fix: compute candidate entries into an `n`-double scratch buffer; return `HYQ_E_NUMERIC` without touching `step_out` if any entry is `!isfinite(val)`; only then `memcpy` into `step_out`.
+2. **[W2-2 / P12] Global shift `ej` + `if (lam == 0.0) lam = nextafter(0.0, 1.0)` clamp silently inflates `damping` up to `10^277x` (`lines 252-256, 267, 279`):**
+   - Measured (all 3 hosts): `BUG P12_gn_multiscale_damped_equilibration  diag(1e170,1) lam=1: rc=0 s=(-0.000e+00, -1.387778780781446e-17) want (0, -0.5)` (`ne_rel = 1.0`, `10^11x` over kill-gate). Also affects coupled `[[1e300,1e300],[0,1]], lam=1` and `diag(1e10,1e-155), lam=1e-310`.
+   - Fix: drop the `nextafter(0.0, 1.0)` clamp; form the augmented diagonal directly from `sd = ldexp(sqrt(damping), -ej)`. When `damping > 0.0 && el - 2 * ej < -1021` (scale-invariant, preserving bitwise scale-equivariance in `test_opt.c:179`), clamp `ej` down to `max(floor_div2(el + 1021), ej_raw - 500)` so `max|Js| <= 2^500` and `sd >= 2^-1061 > 0` across all of IEEE-754.
+
+### 4. Minor Advisory
+- **[W2-3] Unscaled `xn += x[k] * x[k]` overflow in CSNE floor (`lines 341, 346`):** when scaled `||x||_2 > 1.34e154`, `xn` overflows to `+Inf`, making the backward-error floor `+Inf` so `gnc <= floor` accepts any finite `gnc`. Use a scaled 2-norm or require `isfinite(xn)` on the floor clause.
+
+### 5. Re-Run Gate
+Fix blockers #1–#2 (and ideally W2-3) in `opt/src/hyq_opt.c` (do not touch `include/hyq/*.h`). Re-run `sh opt/tests/run_polemos_opt.sh` -> **`12 hold, 0 broken`** on Air, `laptop-01` (GCC ASan+UBSan), and `laptop-02` (Clang ASan+UBSan).
+
+---
+
+## Wave-1 Audit (2026-12-23, `opt/` @ `100f602` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`opt/src/hyq_opt.c`)
 **Verdict:** **FAIL.** `2 hold, 8 broken` on both MacBook Air (clang 15, UBSan + Guard Malloc) and `laptop-01` (GCC 11.4, ASan + UBSan).

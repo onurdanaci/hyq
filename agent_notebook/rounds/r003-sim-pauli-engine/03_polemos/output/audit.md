@@ -1,4 +1,43 @@
-# r003 · `03_polemos` Cold Cross-Vendor Audit (`sim/` @ `f103022`)
+# r003 · `03_polemos` Cross-Vendor Audit (`sim/`)
+
+## RE-AUDIT #1 (2026-12-23, commits `54e7c34..7152dd0`)
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike (`sim/src/hyq_sim.cpp` @ `7152dd0`)
+**Verdict:** **FAIL.** **`10 hold, 3 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4 + OpenMP, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).
+
+### 1. Cross-Host Empirical Results (`sim/tests/test_polemos_sim.c`, 13 probes)
+
+| Host / Toolchain | Striker Suite | Polemos Probes | Broken Probes |
+|---|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS (`8,959` checks, 0 fail) | **`10 hold, 3 broken`** | `P11`, `P12`, `P13` |
+| `laptop-01` (Ubuntu 22.04, GCC 11.4 + OpenMP, ASan + UBSan) | PASS (`8,959` checks, 0 fail) | **`10 hold, 3 broken`** | `P11`, `P12`, `P13` |
+| `laptop-02` (Clang, ASan + UBSan) | *(no change from Air/L1)* | **`10 hold, 3 broken`** | `P11`, `P12`, `P13` |
+| `alice3` | *(SSH gateway timed out)* | pending | — |
+
+### 2. Wave-1 Verification Summary
+- **All 10 Wave-1 probes (`P01`–`P10`) now HOLD on all 3 hosts.**
+- **Deferred `NATIVE_SV` adjacent `(circuit, theta)` body-sharing is confirmed NON-BLOCKING:** `r003/01_brief` does not require it, and `include/hyq/core.h:118` permits per-item execution/billing as long as `quote() == run()`.
+
+### 3. Blocking Defects in `sim/src/hyq_sim.cpp` @ `7152dd0`
+
+1. **[W2-1 / P11 — NEW REGRESSION] `relax_params()` `expm1(+tau*(2/t2 - 1/T1))` overflows on dephasing idles (`T2* << T1`) (`lines 203-206, 697`):**
+   - Measured: Air & `laptop-02`: `BUG P11_kraus_dephasing_overflow_nan  tau=370 dephasing Kraus broken: PTM=0.948701189324037 DM=nan diff=nan`; `laptop-01`: `DM=-nan diff=nan`. At `tau = 400 us`, `0.0 * (+Inf) = NaN` clamps to `dac = 0.0`, losing `1.80e-2` trace.
+   - Fix: factor out `exp(-tau / q.T1)` instead of `exp(-2*tau / t2)`:
+     `const double rd = 2.0 / t2 - 1.0 / q.T1; dac = rd > 0.0 ? -std::exp(-tau / q.T1) * std::expm1(-tau * rd) : 0.0;`
+2. **[W2-2 / P12] Signed 32-bit overflow in `get_plan()` `p.ab[i] + na > nat->nangles` (`lines 984, 1014`):**
+   - Measured: Air & `laptop-02`: `CRASH P12_native_ang_base_int32_overflow  rc=134 signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'`; `laptop-01`: `rc=1 signed integer overflow: 1 + 2147483647 cannot be represented in type 'int'`. Under `-O3`, wraparound passes validation and reads `p.off[INT32_MAX]` OOB.
+   - Fix: `if (na > 0 && (p.ab[i] < 0 || p.ab[i] > nat->nangles - na))`.
+3. **[W2-3 / P13] 2Q `calibrate()` `lam_of()` divides by zero (`(pos)/0.0` & `0.0/0.0 = NaN`) when `s0 == 0` or `s1 == 0` (`lines 1331-1350`):**
+   - Measured (all 3 hosts): `BUG P13_2q_long_gate_divzero_nan  (c) asymmetric LOCAL_DEPOL reachable case failed`. Also covers subcases (a) `CORRELATED_DEPOL` `s0=s1=0` div-by-zero (`CP_CLIP_AER`) and (b) `LOCAL_DEPOL` `s0=s1=0` `0/0=NaN` bypassing `CP_STRICT` checks.
+   - Fix: check `d2 = (1 + s0)*(1 + s1) - 1 >= target2` before dividing in `CORRELATED_DEPOL`, and in `LOCAL_DEPOL` check `(1 + s0)*(1 + s1) >= 16 - 20*eps` and use Citardauq's root:
+     `lam = 2.0 * (15.0 - 20.0 * eps) / ((s0 + s1) + std::sqrt((s0 - s1)*(s0 - s1) + 4.0 * s0 * s1 * (16.0 - 20.0 * eps)))`.
+
+### 4. Re-Run Gate
+Fix blockers #1–#3 in `sim/src/hyq_sim.cpp` (do not touch `include/hyq/*.h`). Re-run `sh sim/tests/run_polemos_sim.sh` -> **`13 hold, 0 broken`** on Air, `laptop-01` (GCC OpenMP ASan+UBSan), and `laptop-02` (Clang ASan+UBSan).
+
+---
+
+## Wave-1 Audit (2026-12-23, `sim/` @ `f103022` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`sim/src/hyq_sim.cpp`)
 **Verdict:** **FAIL.** `3 hold, 7 broken` on both MacBook Air (clang 15, UBSan + Guard Malloc) and `laptop-01` (GCC 11.4 + OpenMP, ASan + UBSan).

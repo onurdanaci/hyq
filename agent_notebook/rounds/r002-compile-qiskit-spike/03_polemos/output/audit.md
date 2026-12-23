@@ -1,4 +1,48 @@
-# r002 · `03_polemos` Cold Cross-Vendor Audit (`compile/` @ `3e448db`)
+# r002 · `03_polemos` Cross-Vendor Audit (`compile/`)
+
+## RE-AUDIT #1 (2026-12-23, commits `54e7c34..77b4434`)
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike (`compile/src/hyq_compile.c` @ `77b4434`)
+**Verdict:** **FAIL.** Built-in: **`15 hold, 1 broken`** on Air, `laptop-01` (GCC 11.4 ASan+UBSan), and `laptop-02` (Clang ASan+UBSan). Qiskit C `2.6.3`: **`14 hold, 2 broken`** on `laptop-02` (Clang ASan+UBSan).
+
+### 1. Cross-Host Empirical Results (`compile/tests/test_polemos_compile.c`, 16 probes)
+
+| Host / Toolchain | Striker Suite | Polemos Probes | Broken Probes |
+|---|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS (`23,966,066` checks, 0 fail) | **`15 hold, 1 broken`** | `P15` |
+| `laptop-01` (Ubuntu 22.04, GCC 11.4, ASan + UBSan) | PASS (`23,966,066` checks, 0 fail) | **`15 hold, 1 broken`** | `P15` |
+| `laptop-02` built-in (Clang, ASan + UBSan) | *(covered below)* | **`15 hold, 1 broken`** | `P15` |
+| `laptop-02` Qiskit C `2.6.3` (`QISKIT_C_ROOT=$HOME/hyq_work/deps/qiskit-2.6.3/dist/c`, ASan + UBSan) | PASS (`17,016,488` checks, 0 fail) | **`14 hold, 2 broken`** | `P14`, `P15` |
+| `alice3` | *(SSH gateway timed out)* | pending | — |
+
+### 2. Wave-1 Probe Fixes & Verified Re-Strike Closures
+- **Both Wave-1 probe bugs confirmed & fixed in `compile/tests/test_polemos_compile.c`:**
+  - `P07`: captured `nat->nops` *before* `hyq_compiler_destroy(c)` (eliminates probe UAF).
+  - `P11`: populated `d.pairs`/`d.e2`/`d.t2` *after* `init_dev(...)`, and tested a layout-independent unroutable 3-qubit chain `CX(0,1); CX(1,2);` on the 2+2 disconnected graph `{(0,1),(2,3)}`.
+- **All 12 Wave-1 probes (`P01`–`P12`) + `P13` + `P16` now HOLD on every host** (both built-in and Qiskit C `2.6.3`). Opus's `virtual_rz == 0` trailing-idle ABI note (requires virtual `RZ(0)` carriers without an ABI change) is **accepted** per `01_brief/output/brief.md`.
+
+### 3. Remaining Blocking Defects in `compile/src/hyq_compile.c` @ `77b4434`
+
+1. **[P14 — Qiskit C `2.6.3` ONLY] `P1_CACHE = 4` FIFO thrashes across `>= 5` tails, drifting `layout[]` under `qk_transpile` (`line 183, 1383-1404`):**
+   - Measured (`laptop-02`, Qiskit C `2.6.3`): `BUG P14_p1_cache_thrash_ourense_t  P1_CACHE thrash on ourense body 18 tail 0 fold 3: q2=12 (want 12) or layout drifted`.
+   - Fix: grow `P1_CACHE` dynamically (or hash table / ≥ 256–512 entries) so ZNE batches with `>= 5` `(body, tail)` pairs never evict between `fold=1, 3, 5`.
+2. **[P15 Part 1 — Qiskit C `2.6.3`] `qk_routable` (`ml <= mc`) graph-packing false positive returns `-4` instead of `-2` (`lines 722-736`):**
+   - Measured (`laptop-02`, Qiskit C `2.6.3`): `BUG P15_routable_packing_and_prx_param  unroutable 2+2 pairs on 3+1 coupling map returned -4 instead of HYQ_E_UNSUPPORTED (-2)`.
+   - Fix: pack all logical components of size `>= 2` into hardware component capacities (rather than comparing only max component sizes).
+3. **[P15 Part 2 — Built-in & Qiskit C] Parametric 1Q rotations rejected on pure `CZ + PRX` without `HYQ_RZ` + reverse `SWAP` in `qk_pass1` (`lines 431-437, 822`):**
+   - Measured (Air, `laptop-01`, `laptop-02` built-in): `BUG P15_routable_packing_and_prx_param  parametric 1Q on pure CZ+PRX rejected with rc=-2 (native_mask cannot express a parametric 1Q rotation)`.
+   - Fix: lower `RZ(g)` via `PRX(pi, 0); PRX(pi, 0.5*g)` in `emit_u3_aff()` when `!nat_has(HYQ_RZ) && nat_has(HYQ_PRX)`. Also add `|| hg == HYQ_SWAP` at `qk_pass1:822` alongside `HYQ_CZ || HYQ_RZZ` when flipping symmetric 2Q gates onto reverse directed edges.
+
+### 4. Non-Blocking Advisories
+- **`zyz()` near `theta = pi` (`line 359`, `P13` holds):** `P13` holds on all hosts because every primitive gate in `hyq_compile.c` has `det in {+-1, +-i}`, keeping `delta g00 + delta g11 ~ 0` through the public API. As defensive numerical hygiene, prefer `else if (a00 < a10) { *ph = g10 - g00; *la = g01m - g00; }`.
+- **`virtual_rz == 0` 2Q `DD_PULSE` flag (`line 1129`):** when `!(nat_has(RZ) && vrz)` and `qk[0] != qk[1]`, `o.flags |= DD_PULSE` marks both wires of a 2Q op; prefer `qk[0] && qk[1]`.
+
+### 5. Re-Run Gate
+Fix blockers #1–#3 in `compile/src/hyq_compile.c` (do not touch `include/hyq/*.h`). Pass `sh compile/tests/run_polemos_compile.sh` -> **`16 hold, 0 broken`** on Air, `laptop-01` (GCC ASan+UBSan), and `laptop-02` (Clang ASan+UBSan, **both built-in AND `QISKIT_C_ROOT=$HOME/hyq_work/deps/qiskit-2.6.3/dist/c`**).
+
+---
+
+## Wave-1 Audit (2026-12-23, `compile/` @ `3e448db` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`compile/src/hyq_compile.c`)
 **Verdict:** **FAIL.** `4 hold, 8 broken` on both MacBook Air (clang 15, UBSan + Guard Malloc) and `laptop-01` (GCC 11.4, ASan + UBSan).

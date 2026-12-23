@@ -404,9 +404,13 @@ static int p07_prx_and_swap_rev(void) {
     c = hyq_compiler_new(&d.hw, &o);
     ops[0] = mkop(HYQ_SWAP, 0, 1);
     circ.id = 31; circ.nparams = 0; circ.nops = 1;
-    s = hyq_compiler_run(c, &circ, NULL, 1, 0, &nat);
-    hyq_compiler_destroy(c);
-    if (s != HYQ_OK || nat->nops != 1) BUG("reverse directed SWAP(0,1) on edge (1,0): rc=%d nops=%zu (want 1)", s, nat->nops);
+    {
+        size_t nops = 0;
+        s = hyq_compiler_run(c, &circ, NULL, 1, 0, &nat);
+        if (s == HYQ_OK && nat) nops = nat->nops;
+        hyq_compiler_destroy(c);
+        if (s != HYQ_OK || nops != 1) BUG("reverse directed SWAP(0,1) on edge (1,0): rc=%d nops=%zu (want 1)", s, nops);
+    }
     HOLDS("PRX basis and reverse SWAP OK");
 }
 
@@ -565,31 +569,32 @@ static int p11_path300_and_disconnected(void) {
     hyq_compile_options o;
     hyq_compiler *c;
     const hyq_native *nat = NULL;
-    hyq_op op;
+    hyq_op ops[2];
     hyq_circuit circ;
     int32_t edges2[4] = {0, 1, 2, 3};
     int i, s;
 
-    for (i = 0; i < 299; ++i) { d.pairs[2 * i] = i; d.pairs[2 * i + 1] = i + 1; }
     init_dev(&d, 300, BIT(HYQ_CX) | BIT(HYQ_SX) | BIT(HYQ_RZ) | BIT(HYQ_X), 1, 0, NULL);
+    for (i = 0; i < 299; ++i) { d.pairs[2 * i] = i; d.pairs[2 * i + 1] = i + 1; d.e2[i] = 0.01; d.t2[i] = 0.3; }
     d.hw.npairs = 299; d.hw.pairs = d.pairs; d.hw.eps2 = d.e2; d.hw.t2 = d.t2;
-    for (i = 0; i < 299; ++i) { d.e2[i] = 0.01; d.t2[i] = 0.3; }
     hyq_compile_options_init(&o);
     c = hyq_compiler_new(&d.hw, &o);
-    op = mkop(HYQ_CX, 0, 265);
-    circ.id = 60; circ.nqubits = 270; circ.nparams = 0; circ.nops = 1; circ.ops = &op;
+    ops[0] = mkop(HYQ_CX, 0, 265);
+    circ.id = 60; circ.nqubits = 270; circ.nparams = 0; circ.nops = 1; circ.ops = ops;
     s = hyq_compiler_run(c, &circ, NULL, 1, 0, &nat);
     hyq_compiler_destroy(c);
-    if (s != HYQ_OK) BUG("CX(0, 265) on 300q line failed with rc=%d (path[256] truncation)", s);
+    if (s != HYQ_OK) BUG("CX(0, 265) on 300q line failed with rc=%d", s);
 
+    /* Unroutable under ANY initial layout: 3-qubit connected chain on 2+2 split graph */
     init_dev(&d, 4, BIT(HYQ_CX) | BIT(HYQ_SX) | BIT(HYQ_RZ) | BIT(HYQ_X), 1, 2, edges2);
     c = hyq_compiler_new(&d.hw, &o);
-    op = mkop(HYQ_CX, 0, 2);
-    circ.id = 61; circ.nqubits = 4;
+    ops[0] = mkop(HYQ_CX, 0, 1);
+    ops[1] = mkop(HYQ_CX, 1, 2);
+    circ.id = 61; circ.nqubits = 4; circ.nops = 2;
     s = hyq_compiler_run(c, &circ, NULL, 1, 0, &nat);
     hyq_compiler_destroy(c);
-    if (s != HYQ_E_UNSUPPORTED) BUG("disconnected CX(0,2) returned %d instead of HYQ_E_UNSUPPORTED (-2)", s);
-    HOLDS("300q routing and disconnected error code OK");
+    if (s != HYQ_E_UNSUPPORTED) BUG("unroutable 3-chain on 2+2 graph returned %d instead of HYQ_E_UNSUPPORTED (-2)", s);
+    HOLDS("300q routing and layout-independent disconnected error code OK");
 }
 
 /* P12: fold=INT32_MAX overflow/OOM + uninitialized inactive hyq_op fields hashed by circ_hash. */
@@ -614,6 +619,198 @@ static int p12_fold_max_and_uninit_hash(void) {
     HOLDS("fold=INT32_MAX rejected cleanly (%d)", s);
 }
 
+/* P13: Genuine O(1) - O(1) = O(1e-14) cancellation in u2_mul crashes zyz()/synth1q near theta = pi. */
+static int p13_zyz_u3_cancellation_near_pi(void) {
+    int32_t edges[2] = {0, 1};
+    double deltas[6] = {1.8e-14, 2.2e-14, 2.5e-14, 3.0e-14, 5.0e-14, 1.0e-13};
+    pdev_t d;
+    hyq_compile_options o;
+    hyq_compiler *c;
+    int i;
+
+    init_dev(&d, 2, BIT(HYQ_ECR) | BIT(HYQ_SX) | BIT(HYQ_RZ) | BIT(HYQ_X), 1, 1, edges);
+    hyq_compile_options_init(&o);
+    o.opt_level = 1;
+    c = hyq_compiler_new(&d.hw, &o);
+    for (i = 0; i < 6; ++i) {
+        hyq_op ops[3];
+        hyq_circuit circ;
+        const hyq_native *nat = NULL;
+        double err, leak;
+        int s;
+        ops[0] = mkrot(HYQ_RZ, 0, 0, 0.73, 0, 0);
+        ops[1] = mkrot(HYQ_U3, 0, 0, 1.9, 0.4, 0.7);
+        ops[2] = mkrot(HYQ_U3, 0, 0, PI - 1.9 - deltas[i], 0.9, -0.4);
+        circ.id = (uint64_t)(130 + i); circ.nqubits = 1; circ.nparams = 0; circ.nops = 3; circ.ops = ops;
+        s = hyq_compiler_run(c, &circ, NULL, 1, 0, &nat);
+        if (s != HYQ_OK) {
+            char em[128]; snprintf(em, sizeof(em), "%s", hyq_compiler_error(c));
+            hyq_compiler_destroy(c);
+            BUG("U3 cancellation delta=%.1e failed with rc=%d (%s)", deltas[i], s, em);
+        }
+        err = eval_nat_err(nat, NULL, &circ, &leak);
+        if (err > 1e-10) { hyq_compiler_destroy(c); BUG("delta=%.1e state err=%.3e > 1e-10", deltas[i], err); }
+    }
+    hyq_compiler_destroy(c);
+    HOLDS("zyz O(1)-O(1) cancellation near pi exact across all deltas");
+}
+
+/* P14: P1_CACHE=4 thrash on T-shaped ourense across 40 bodies x 5 tails (catches qk_transpile layout drift). */
+static int p14_p1_cache_thrash_ourense_t(void) {
+    int32_t ourense[8] = {0, 1, 1, 2, 3, 1, 3, 4};
+    pdev_t d;
+    hyq_compile_options o;
+    hyq_compiler *c;
+    hyq_op tops[5][1];
+    hyq_circuit tails[5];
+    uint64_t rng = 0x243f6a8885a308d3ULL;
+    int b, t, f, folds[2] = {1, 3};
+    size_t k;
+
+    init_dev(&d, 5, BIT(HYQ_CX) | BIT(HYQ_U3) | BIT(HYQ_SX) | BIT(HYQ_RZ) | BIT(HYQ_X), 1, 4, ourense);
+    d.e2[0] = 0.004; d.e2[1] = 0.007; d.e2[2] = 0.010; d.e2[3] = 0.013;
+    d.t2[0] = 0.30;  d.t2[1] = 0.32;  d.t2[2] = 0.34;  d.t2[3] = 0.36;
+    hyq_compile_options_init(&o);
+    o.opt_level = 1; o.noise_aware = 1; o.seed = 42u;
+    c = hyq_compiler_new(&d.hw, &o);
+    for (t = 0; t < 5; ++t) {
+        tops[t][0] = mkop(HYQ_H, t % 4, 0);
+        tails[t].id = (uint64_t)(1400 + t); tails[t].nqubits = 4; tails[t].nparams = 0;
+        tails[t].nops = 1; tails[t].ops = tops[t];
+    }
+    for (b = 0; b < 40; ++b) {
+        hyq_op bops[25];
+        hyq_circuit body;
+        int32_t lay1[5][4], q2_1[5];
+        int j;
+        for (j = 0; j < 25; ++j) {
+            int qa, qb, g;
+            rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+            qa = (int)(rng % 4ULL);
+            qb = (qa + 1 + (int)((rng >> 8) % 3ULL)) % 4;
+            g = (int)((rng >> 16) % 17ULL);
+            bops[j] = mkrot(g, qa, qb, 0.3, 0.6, 0.9);
+        }
+        body.id = (uint64_t)(1500 + b); body.nqubits = 4; body.nparams = 0; body.nops = 25; body.ops = bops;
+        for (f = 0; f < 2; ++f) {
+            for (t = 0; t < 5; ++t) {
+                const hyq_native *nat = NULL;
+                int q2 = 0;
+                if (hyq_compiler_run(c, &body, &tails[t], folds[f], 0, &nat) != HYQ_OK) {
+                    hyq_compiler_destroy(c); BUG("compile failed b=%d f=%d t=%d", b, folds[f], t);
+                }
+                for (k = 0; k < nat->nops; ++k) if (nat->gate[k] >= HYQ_CX) q2++;
+                if (f == 0) {
+                    memcpy(lay1[t], nat->layout, 4 * sizeof(int32_t));
+                    q2_1[t] = q2;
+                } else if (memcmp(lay1[t], nat->layout, 4 * sizeof(int32_t)) != 0 || q2 != folds[f] * q2_1[t]) {
+                    hyq_compiler_destroy(c);
+                    BUG("P1_CACHE thrash on ourense body %d tail %d fold %d: q2=%d (want %d) or layout drifted",
+                        b, t, folds[f], q2, folds[f] * q2_1[t]);
+                }
+            }
+        }
+    }
+    hyq_compiler_destroy(c);
+    HOLDS("40 bodies x 5 tails on T-shaped ourense invariant across ZNE folds");
+}
+
+/* P15: qk_routable 3+1 component-packing false positive (CX(0,1)+CX(2,3) on {(0,1),(1,2)} + isolated {3})
+   AND parametric 1Q rotations on pure CZ+PRX (without HYQ_RZ). */
+static int p15_routable_packing_and_prx_param(void) {
+    int32_t star3_iso1[4] = {0, 1, 1, 2}; /* q3 isolated: components {0,1,2} (mc=3) and {3} (1) */
+    int32_t edge01[2] = {0, 1};
+    pdev_t d;
+    hyq_compile_options o;
+    hyq_compiler *c;
+    const hyq_native *nat = NULL;
+    hyq_op ops[5];
+    hyq_circuit circ;
+    double th[2] = {0.63, -1.15}, err, leak;
+    int s;
+
+    /* 2+2 logical pairs (ml=2 <= mc=3, but 4 active 2Q qubits > 3 non-isolated physical qubits => unroutable!) */
+    init_dev(&d, 4, BIT(HYQ_CX) | BIT(HYQ_SX) | BIT(HYQ_RZ) | BIT(HYQ_X), 1, 2, star3_iso1);
+    hyq_compile_options_init(&o);
+    c = hyq_compiler_new(&d.hw, &o);
+    ops[0] = mkop(HYQ_CX, 0, 1);
+    ops[1] = mkop(HYQ_CX, 2, 3);
+    circ.id = 150; circ.nqubits = 4; circ.nparams = 0; circ.nops = 2; circ.ops = ops;
+    s = hyq_compiler_run(c, &circ, NULL, 1, 0, &nat);
+    hyq_compiler_destroy(c);
+    if (s != HYQ_E_UNSUPPORTED)
+        BUG("unroutable 2+2 pairs on 3+1 coupling map returned %d instead of HYQ_E_UNSUPPORTED (-2)", s);
+
+    /* Pure CZ + PRX (no HYQ_RZ) with parametric RX, RY, RZ, U3 */
+    init_dev(&d, 2, BIT(HYQ_CZ) | BIT(HYQ_PRX), 0, 1, edge01);
+    c = hyq_compiler_new(&d.hw, &o);
+    ops[0] = mkp(HYQ_RX, 0, 0, 1.0, 0.2);
+    ops[1] = mkp(HYQ_RY, 1, 1, -0.8, 0.1);
+    ops[2] = mkop(HYQ_CZ, 0, 1);
+    ops[3] = mkp(HYQ_RZ, 0, 1, 1.2, -0.3);
+    ops[4] = mkp(HYQ_U3, 1, 0, 0.5, 0.4);
+    circ.id = 151; circ.nqubits = 2; circ.nparams = 2; circ.nops = 5; circ.ops = ops;
+    s = hyq_compiler_run(c, &circ, NULL, 3, 0, &nat);
+    if (s != HYQ_OK) {
+        char em[128]; snprintf(em, sizeof(em), "%s", hyq_compiler_error(c));
+        hyq_compiler_destroy(c);
+        BUG("parametric 1Q on pure CZ+PRX rejected with rc=%d (%s)", s, em);
+    }
+    err = eval_nat_err(nat, th, &circ, &leak);
+    hyq_compiler_destroy(c);
+    if (err > 1e-10) BUG("parametric pure CZ+PRX err=%.3e > 1e-10", err);
+    HOLDS("3+1 unroutable packing and pure CZ+PRX parametric lowering OK (err=%.2e)", err);
+}
+
+/* P16: Inactive hyq_op garbage bytes cache invariance + opt_level=3 10-term affine RZ chain. */
+static int p16_uninit_garbage_hash_and_opt3_10terms(void) {
+    int32_t ourense[8] = {0, 1, 1, 2, 3, 1, 3, 4};
+    pdev_t d;
+    hyq_compile_options o;
+    hyq_compiler *c;
+    const hyq_native *nat = NULL;
+    hyq_op a[3], b[3], rz10[11];
+    hyq_circuit ca, cb, c10;
+    int32_t lay1[4];
+    double th[12], err, leak;
+    int i, s;
+
+    init_dev(&d, 5, BIT(HYQ_CX) | BIT(HYQ_U3) | BIT(HYQ_SX) | BIT(HYQ_RZ) | BIT(HYQ_X), 1, 4, ourense);
+    hyq_compile_options_init(&o);
+    o.opt_level = 3;
+    c = hyq_compiler_new(&d.hw, &o);
+
+    memset(a, 0xaa, sizeof(a));
+    memset(b, 0x55, sizeof(b));
+    a[0].gate = b[0].gate = HYQ_H;  a[0].q[0] = b[0].q[0] = 0;
+    a[1].gate = b[1].gate = HYQ_RZ; a[1].q[0] = b[1].q[0] = 2;
+    a[1].a[0].param = -1; b[1].a[0].param = -7; /* both < 0 => constant shift only */
+    a[1].a[0].shift = b[1].a[0].shift = 0.5;
+    a[2].gate = b[2].gate = HYQ_CX; a[2].q[0] = b[2].q[0] = 0; a[2].q[1] = b[2].q[1] = 3;
+    ca.id = cb.id = 160; ca.nqubits = cb.nqubits = 4; ca.nparams = cb.nparams = 0;
+    ca.nops = cb.nops = 3; ca.ops = a; cb.ops = b;
+    if (hyq_compiler_run(c, &ca, NULL, 1, 0, &nat) != HYQ_OK) { hyq_compiler_destroy(c); BUG("ca failed"); }
+    memcpy(lay1, nat->layout, sizeof(lay1));
+    if (hyq_compiler_run(c, &cb, NULL, 3, 0, &nat) != HYQ_OK) { hyq_compiler_destroy(c); BUG("cb failed"); }
+    if (memcmp(lay1, nat->layout, sizeof(lay1)) != 0) {
+        hyq_compiler_destroy(c); BUG("inactive hyq_op bytes caused Pass 1 cache miss & layout drift");
+    }
+
+    for (i = 0; i < 10; ++i) { rz10[i] = mkp(HYQ_RZ, 0, i, 1.0, 0.03 * i); th[i] = 0.19 * (i + 1); }
+    th[10] = 0.1; th[11] = -0.2;
+    rz10[10] = mkop(HYQ_CX, 0, 2);
+    c10.id = 161; c10.nqubits = 4; c10.nparams = 12; c10.nops = 11; c10.ops = rz10;
+    s = hyq_compiler_run(c, &c10, NULL, 1, 0, &nat);
+    if (s != HYQ_OK) {
+        char em[128]; snprintf(em, sizeof(em), "%s", hyq_compiler_error(c));
+        hyq_compiler_destroy(c); BUG("opt_level=3 10-term RZ failed rc=%d (%s)", s, em);
+    }
+    err = eval_nat_err(nat, th, &c10, &leak);
+    hyq_compiler_destroy(c);
+    if (err > 1e-10) BUG("opt_level=3 10-term RZ err=%.3e > 1e-10", err);
+    HOLDS("inactive-field cache invariance & opt=3 10-term RZ OK");
+}
+
 typedef struct { const char *name; int (*fn)(void); } probe_t;
 static const probe_t k_probes[] = {
     {"P01_hw_cal_validation", p01_hw_cal_validation},
@@ -627,7 +824,11 @@ static const probe_t k_probes[] = {
     {"P09_p1_cache_thrash", p09_p1_cache_thrash},
     {"P10_affine_terms_and_large_theta", p10_affine_terms_and_large_theta},
     {"P11_path300_and_disconnected", p11_path300_and_disconnected},
-    {"P12_fold_max_and_uninit_hash", p12_fold_max_and_uninit_hash}
+    {"P12_fold_max_and_uninit_hash", p12_fold_max_and_uninit_hash},
+    {"P13_zyz_u3_cancellation_near_pi", p13_zyz_u3_cancellation_near_pi},
+    {"P14_p1_cache_thrash_ourense_t", p14_p1_cache_thrash_ourense_t},
+    {"P15_routable_packing_and_prx_param", p15_routable_packing_and_prx_param},
+    {"P16_uninit_garbage_hash_and_opt3_10terms", p16_uninit_garbage_hash_and_opt3_10terms}
 };
 
 int main(int argc, char **argv) {

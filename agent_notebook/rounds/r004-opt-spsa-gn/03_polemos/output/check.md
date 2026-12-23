@@ -1,5 +1,5 @@
-fail: 8/10 adversarial opt probes broken (2 hold, 8 broken) on both MacBook Air and laptop-01 GCC 11.4 ASan: unscaled Householder vtv overflow returns HYQ_OK with 85.4% error (P01), underflow/overflow/large-damping failures (P02), rank check rejects SPD damped 1x2 lam=1e-30 (P03), unguarded CSNE diverges Kahan 61x60 to 1.71e-3 HYQ_OK (P04), J^T e overflow destroys valid J~1e200 QR (P05), SPSA best() returns inf with HYQ_OK (P06), ask() emits Inf/ck=0 with HYQ_NEED_DATA (P07), ASan stack-buffer-overflow before byte-overflow check (P08).
+fail: RE-AUDIT #1 (a3393a8) — 10 hold / 2 broken identically on Air, laptop-01 (GCC 11.4 ASan), and laptop-02 (Clang ASan). All 10 Wave-1 probes (P01-P10) hold and SPSA is 100% clean; 2 Wave-2 blockers introduced by 8eecb5e remain: isinf(lam) fast-path returns HYQ_OK with -inf and mutates step_out on overflow (P11), global ej + lam=nextafter(0,1) clamp inflates damping returning ne_rel=1.0 HYQ_OK on diag(1e170,1) lam=1 (P12); plus minor unscaled xn overflow advisory W2-3 (hyq_opt.c:341,346).
 
-Evidence: audit.md (same folder; also records approved Higham backward-error gate for r004b). Reproduce: `sh opt/tests/run_polemos_opt.sh`.
-laptop-01 ASan record: runs/20261223T184416Z-laptop-01-polemos-probes-asan-gcc/summary.md.
-Re-run gate: 10 hold / 0 broken on Air, laptop-01 ASan, and laptop-02 ASan.
+Evidence: audit.md (same folder). Reproduce: `sh opt/tests/run_polemos_opt.sh`.
+Striker suites pass on Air (9.931e-12 worst NE) and laptop-01 GCC ASan (9.468e-12 worst NE).
+Re-run gate: 12 hold / 0 broken on Air, laptop-01 (GCC ASan), and laptop-02 (Clang ASan).
