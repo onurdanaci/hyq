@@ -16,16 +16,54 @@ else
     CFLAGS += -fPIC
 endif
 
+OMP := $(shell printf 'int main(){return 0;}' | $(CXX) -fopenmp -x c++ - -o /dev/null >/dev/null 2>&1 && echo -fopenmp)
+SHLIB_CFLAGS   := -std=c99 -pedantic -Wall -Wextra -Werror -O2 -fPIC -Iinclude
+SHLIB_CXXFLAGS := -std=c++17 -pedantic -Wall -Wextra -Werror -O3 -fPIC $(OMP) -Iinclude
+
+QISKIT_C_ROOT ?=
+ifneq ($(QISKIT_C_ROOT),)
+  ifneq ($(wildcard $(QISKIT_C_ROOT)/include/qiskit.h),)
+    QK_CFLAGS := -DHYQ_HAVE_QISKIT_C=1 -I$(QISKIT_C_ROOT)/include
+    QK_LIBS   := -L$(QISKIT_C_ROOT)/lib -lqiskit -Wl,-rpath,$(QISKIT_C_ROOT)/lib
+  endif
+endif
+
 CORE_SRCS := core/src/hyq_run.c core/src/ref_sim.c core/src/wrappers.c
 CORE_OBJS := $(patsubst core/src/%.c,build/%.o,$(CORE_SRCS))
 
-.PHONY: all test test-ubsan test-asan check-icm clean
+UNIFIED_C_SRCS := $(CORE_SRCS) opt/src/hyq_opt.c opt/src/cmaes_cobyla.c \
+                  alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c
+UNIFIED_C_OBJS := $(patsubst %.c,build/shlib_%.o,$(subst /,_,$(UNIFIED_C_SRCS)))
+UNIFIED_ALL_OBJS := $(UNIFIED_C_OBJS) build/shlib_compile_src_hyq_compile.o build/shlib_sim_src_hyq_sim.o
 
-all: build/libhyq_core.a build/libhyq_core.$(SHLIB_EXT)
+.PHONY: all test test-ubsan test-asan test-py check-icm clean
+
+all: build/libhyq_core.a build/libhyq_core.$(SHLIB_EXT) build/libhyq.$(SHLIB_EXT)
 
 build/%.o: core/src/%.c include/hyq/core.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@
+
+define SHLIB_C_RULE
+build/shlib_$(subst /,_,$(1:.c=.o)): $(1)
+	@mkdir -p build
+	$(CC) $(SHLIB_CFLAGS) -c $(1) -o $$@
+endef
+$(foreach src,$(UNIFIED_C_SRCS),$(eval $(call SHLIB_C_RULE,$(src))))
+
+build/shlib_compile_src_hyq_compile.o: compile/src/hyq_compile.c
+	@mkdir -p build
+	$(CC) $(SHLIB_CFLAGS) $(QK_CFLAGS) -c compile/src/hyq_compile.c -o $@
+
+build/shlib_sim_src_hyq_sim.o: sim/src/hyq_sim.cpp
+	@mkdir -p build
+	$(CXX) $(SHLIB_CXXFLAGS) -c sim/src/hyq_sim.cpp -o $@
+
+build/libhyq.$(SHLIB_EXT): $(UNIFIED_ALL_OBJS)
+	$(CXX) $(SHLIB_FLAGS) $(OMP) $(UNIFIED_ALL_OBJS) $(QK_LIBS) -lm -o $@
+
+test-py: build/libhyq.$(SHLIB_EXT)
+	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) py/tests/test_py_bindings.py
 
 build/libhyq_core.a: $(CORE_OBJS)
 	ar rcs $@ $^

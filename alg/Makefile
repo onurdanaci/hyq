@@ -6,7 +6,7 @@ ASAN_FLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-po
 BUILD := ../build
 ALG_SRC := src/vqls.c src/vqe.c src/skqd.c src/rtqkls.c src/hhl.c src/qkernel.c
 ALG_OBJ := $(patsubst src/%.c,$(BUILD)/alg_%.o,$(ALG_SRC))
-DEP_SRC := ../opt/src/hyq_opt.c ../core/src/hyq_run.c ../core/src/ref_sim.c ../core/src/wrappers.c
+DEP_SRC := ../opt/src/hyq_opt.c ../opt/src/cmaes_cobyla.c ../core/src/hyq_run.c ../core/src/ref_sim.c ../core/src/wrappers.c
 
 .PHONY: all lib test test-asan test-vqls test-vqls-asan test-vqe-skqd test-vqe-skqd-asan test-rtqkls test-rtqkls-asan test-hhl test-hhl-asan test-qkernel test-qkernel-asan clean
 

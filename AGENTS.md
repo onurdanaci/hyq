@@ -20,7 +20,7 @@ Standalone C/C++ quantum compilation, AOT channel-fused simulation, optimization
 
 ## Route by task
 
-- **Active rounds (`HYQ_ABI = 3` frozen; Phases 1–3 [r002](agent_notebook/rounds/r002-compile-qiskit-spike/CONTEXT.md) · [r003](agent_notebook/rounds/r003-sim-pauli-engine/CONTEXT.md) · [r004](agent_notebook/rounds/r004-opt-spsa-gn/CONTEXT.md) · [r005](agent_notebook/rounds/r005-alg-vqls/CONTEXT.md) · [r006](agent_notebook/rounds/r006-alg-vqe-skqd/CONTEXT.md) · [r007](agent_notebook/rounds/r007-alg-rtqkls/CONTEXT.md) · [r008](agent_notebook/rounds/r008-alg-hhl/CONTEXT.md) · [r009](agent_notebook/rounds/r009-alg-qkernel/CONTEXT.md) `done`):** *Ready to stamp Phase 4 (`py/` bindings & benchmarks).*
+- **Active rounds (Phase 4 parallel, `HYQ_ABI = 3` frozen; Phases 1–3 [r002](agent_notebook/rounds/r002-compile-qiskit-spike/CONTEXT.md) · [r003](agent_notebook/rounds/r003-sim-pauli-engine/CONTEXT.md) · [r004](agent_notebook/rounds/r004-opt-spsa-gn/CONTEXT.md) · [r005](agent_notebook/rounds/r005-alg-vqls/CONTEXT.md) · [r006](agent_notebook/rounds/r006-alg-vqe-skqd/CONTEXT.md) · [r007](agent_notebook/rounds/r007-alg-rtqkls/CONTEXT.md) · [r008](agent_notebook/rounds/r008-alg-hhl/CONTEXT.md) · [r009](agent_notebook/rounds/r009-alg-qkernel/CONTEXT.md) `done`):** [r010-py-bindings-qpu](agent_notebook/rounds/r010-py-bindings-qpu/CONTEXT.md) · [r011-opt-cmaes-cobyla](agent_notebook/rounds/r011-opt-cmaes-cobyla/CONTEXT.md) *(assigned to Claude Opus Hitman `02_strike`)*
 
 | If | Go to | Then stop at |
 |---|---|---|

@@ -10,6 +10,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(HYQ_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
 add_compile_options(-Wall -Wextra -Werror -pedantic)
@@ -41,6 +42,27 @@ foreach(_hyq_sub compile sim opt alg)
     endif()
 endforeach()
 
+add_library(hyq_shared SHARED
+    core/src/hyq_run.c core/src/ref_sim.c core/src/wrappers.c
+    opt/src/hyq_opt.c opt/src/cmaes_cobyla.c
+    compile/src/hyq_compile.c
+    sim/src/hyq_sim.cpp
+    alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c
+)
+set_target_properties(hyq_shared PROPERTIES OUTPUT_NAME "hyq" LINKER_LANGUAGE CXX)
+target_include_directories(hyq_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(hyq_shared PUBLIC m)
+find_package(OpenMP COMPONENTS CXX)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(hyq_shared PUBLIC OpenMP::OpenMP_CXX)
+endif()
+if(DEFINED ENV{QISKIT_C_ROOT} AND EXISTS "$ENV{QISKIT_C_ROOT}/include/qiskit.h")
+    target_compile_definitions(hyq_shared PRIVATE HYQ_HAVE_QISKIT_C=1)
+    target_include_directories(hyq_shared PRIVATE "$ENV{QISKIT_C_ROOT}/include")
+    target_link_directories(hyq_shared PUBLIC "$ENV{QISKIT_C_ROOT}/lib")
+    target_link_libraries(hyq_shared PUBLIC qiskit)
+endif()
+
 enable_testing()
 add_executable(test_core core/tests/test_core.c)
 target_link_libraries(test_core PRIVATE hyq_core m)
@@ -60,4 +82,11 @@ if(Python3_Interpreter_FOUND)
         NAME icm_links_check
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/_tools/links.py
     )
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/py/tests/test_py_bindings.py")
+        add_test(
+            NAME py_bindings_kill_gate
+            COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/py" "HYQ_LIB=$<TARGET_FILE:hyq_shared>"
+                    ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/py/tests/test_py_bindings.py
+        )
+    endif()
 endif()

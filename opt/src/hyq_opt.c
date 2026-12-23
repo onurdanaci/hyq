@@ -149,33 +149,7 @@ hyq_opt *hyq_spsa_new(size_t nparams, const double *x0, const hyq_spsa_options *
     return &s->base;
 }
 
-/* ------------------------------------------------------------------ CMA-ES / COBYLA stubs (r004b) */
-void hyq_cmaes_options_init(hyq_cmaes_options *o) {
-    if (!o) return;
-    memset(o, 0, sizeof(*o));
-    o->struct_size = sizeof(*o);
-    o->max_evals = 1000;
-    o->pop_size = 0;
-    o->sigma0 = 0.3;
-    o->tol = 1e-8;
-    o->seed = 1;
-}
-void hyq_cobyla_options_init(hyq_cobyla_options *o) {
-    if (!o) return;
-    memset(o, 0, sizeof(*o));
-    o->struct_size = sizeof(*o);
-    o->max_evals = 1000;
-    o->rhobeg = 0.5;
-    o->rhoend = 1e-6;
-}
-hyq_opt *hyq_cmaes_new(size_t nparams, const double *x0, const hyq_cmaes_options *opts) {
-    (void)nparams; (void)x0; (void)opts;
-    return NULL; /* deferred to r004b: never fake an optimizer */
-}
-hyq_opt *hyq_cobyla_new(size_t nparams, const double *x0, const hyq_cobyla_options *opts) {
-    (void)nparams; (void)x0; (void)opts;
-    return NULL; /* deferred to r004b: never fake an optimizer */
-}
+/* CMA-ES and COBYLA live in opt/src/cmaes_cobyla.c (r011). */
 
 /* ------------------------------------------------------------------ damped Gauss-Newton */
 /* Error-free transformations (FMA) for compensated dot products (Ogita-Rump-Oishi Dot2). */
