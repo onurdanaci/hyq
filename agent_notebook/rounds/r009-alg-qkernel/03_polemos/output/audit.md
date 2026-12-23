@@ -1,3 +1,31 @@
+## RE-AUDIT #1 (2026-12-23, commit `1790448`) — **FAIL (1 surgical Honesty Rule #1 regression)**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 1 (`e2e1bc0..1790448`) · **Read-only audit, zero files modified in `alg/`.**
+**Verdict:** **`fail`**. **All 8 original findings (`B1–B5`, `M1–M3`) are verified fixed** (`test-qkernel` **`209/0`**, `test_polemos_qkernel.c` **`46 hold, 0 broken`** with 0 leaks/ASan/UBSan on Air, `laptop-01`, and `laptop-02`). However, `1790448` introduced **1 new `[BLOCKER-R1]`** Honesty Rule #1 regression at `alg/src/qkernel.c:533-537`.
+
+### Remaining Finding (`[BLOCKER-R1]`)
+- **`alg/src/qkernel.c:533-537` — Unconditional `xi == xj -> p0 = 1.0` override on noisy / shot-sampled `HYQ_KERNEL_FIDELITY` runs (Honesty Rule #1 & `brief.md` §1):**
+  - The loop compares `s->X` rows and overwrites `p0 = 1.0` even when `shots_per_entry > 0`, `s->use_counts == 1`, or the backend is noisy (`flags == 0`).
+  - Reproducer: on `X = {(0.2, 0.3), (0.2, 0.3)}` (`N = 2, FIDELITY, GRAM_ONLY, clip_psd = 0`), feeding `mean[0] = 0.62, flags = 0` returns `K_01 = K_10 = 1.0` instead of `0.62`. Worse, on a 100% depolarizing white-noise backend returning `mean[0] = 0.25, flags = 0`, re-executing `X_test = X_train` yields `K(x_test, x_m) = delta(x_test, x_m)` (**100% accuracy from classical equality with `report.flags == 0`**).
+  - **Exact Fix:** Gate strictly on exact noiseless evaluation:
+    ```c
+    if (!s->use_counts && s->o.shots_per_entry == 0 &&
+        (r->flags & (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)) == (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)) {
+        const double *xi = s->X + s->pi[k] * s->nf, *xj = s->X + s->pj[k] * s->nf; size_t f;
+        for (f = 0; f < s->nf && xi[f] == xj[f]; ++f) {}
+        if (f == s->nf) p0 = 1.0;
+    }
+    ```
+
+### Non-Blocking Nits (clean up in same re-strike 2)
+- `alg/src/qkernel.c:228`: wrap `P->fm->ops[i]` in `qk_clean(...)` for `SWAP_CLASSIFIER` test copies.
+- `alg/src/qkernel.c:435-436`: remove duplicate stale `if (rc < 0) return qk_fail(s, rc, "hyq_qkernel: out of memory");`.
+
+### Re-Run Gate (`RE-AUDIT #2`)
+Apply `[BLOCKER-R1]` fix (plus a noisy `xi == xj`, `mean[0] = 0.62, flags = 0` regression test in `test_qkernel.c`!), re-run `make -C alg test-qkernel` / `-asan` and `alg/tests/test_polemos_qkernel.c` (`46 hold, 0 broken`) on Air, `laptop-01`, and `laptop-02`.
+
+---
+
 # r009 · `03_polemos` Cold Cross-Vendor Audit (`alg/src/qkernel.c` @ `9b84be1`)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`9b84be1`)
