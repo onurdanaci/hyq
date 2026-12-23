@@ -1,0 +1,1 @@
+fail: link error on alice3 login node (/usr/lib64/libasan.so.6.0.0 missing for system gcc 11.5); recorded rc 0 was the exit code of a trailing `| tail` in the command, not of make. Corrected by Claude Opus 03_polemos. Re-run with module GCC/14.3.0.

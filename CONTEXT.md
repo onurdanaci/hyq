@@ -1,0 +1,26 @@
+# hyq — Umbrella architecture and context rules
+
+The flow in one line: brief a single-library round, build or break it under sanitizers and independent referees, synthesize into trunk.
+
+## Umbrella structure
+
+| Subsystem | ICM Form | Entry Contract |
+|---|---|---|
+| Engineering & Polemos audits | Record Library of 4-stage Pipelines | [agent_notebook/CONTEXT.md](agent_notebook/CONTEXT.md) |
+| Codebase edit & ABI graph | System Map | [map/AGENTS.md](map/AGENTS.md) |
+| Daily QPU calibrations | Record Library | [hardware_configs/CONTEXT.md](hardware_configs/CONTEXT.md) |
+| Multi-hardware runs | Record Library | [runs/CONTEXT.md](runs/CONTEXT.md) |
+| Public C99 contracts | Frozen Shelf | [include/hyq/CONTEXT.md](include/hyq/CONTEXT.md) |
+| Linkable C/C++/Python targets | Contract-scoped DAG | [core](core/CONTEXT.md) · [compile](compile/CONTEXT.md) · [sim](sim/CONTEXT.md) · [opt](opt/CONTEXT.md) · [alg](alg/CONTEXT.md) · [py](py/CONTEXT.md) |
+| End-to-end & caller suites | Gated test shelves | [acceptance](acceptance/CONTEXT.md) · [examples](examples/CONTEXT.md) |
+
+## Five-layer loading discipline (< 8,000 tokens per task)
+
+1. **L0 (`AGENTS.md`)** + **L1 (local `CONTEXT.md`)**: orient in <= 2 hops.
+2. **L2 (stage or library `CONTEXT.md`)**: read exact `## Inputs` and obey `Do NOT load`.
+3. **L3 (`_shared/*.md` + `include/hyq/*.h`)**: load only the 1–2 slices named by L2, never `_shared/blueprint.md` during tactical coding.
+4. **L4 (target folder's `src/`, `tests/`, or `output/`)**: touch only the assigned library or stage.
+
+## Intentional ICM invariant note
+
+- **Invariant #3 override on C/C++ library folders:** `core/`, `compile/`, `sim/`, `opt/`, `alg/`, and `py/` are a link-dependency DAG of CMake/Make targets rather than a sequential pipeline, so they keep stable library names while execution order is numbered inside `agent_notebook/rounds/rNNN-*/01_..04_`.

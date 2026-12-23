@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T153434Z-alice-restrike-test-asan-gcc14",
+  "target": "alice",
+  "host": "alice3",
+  "round": "r001-phase0-polemos-freeze",
+  "commit": "untracked",
+  "exit_code": 0,
+  "elapsed_seconds": 5.806,
+  "command": "module load ALICE/default GCC/14.3.0 && make clean && make CC=gcc CXX=g++ test-asan"
+}

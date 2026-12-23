@@ -1,0 +1,40 @@
+# hyq — ICM C/C++ Hybrid Quantum Algorithm Engine
+
+Standalone C/C++ quantum compilation, AOT channel-fused simulation, optimization, and algorithm workspace coordinated via Polemos red-team rounds.
+
+## Where things live
+
+| Folder | What it holds |
+|---|---|
+| `include/hyq/` | [Frozen C99 ABI headers](include/hyq/CONTEXT.md) (`core.h`, `device.h`, `opt.h`, `compile.h`, `sim.h`, `alg.h`) |
+| `core/` `compile/` `sim/` `opt/` `alg/` `py/` | Linkable libraries; each has its own `CONTEXT.md`, `src/`, and `tests/` |
+| `agent_notebook/` | [Polemos rounds & header proposals](agent_notebook/CONTEXT.md) (`01_brief` .. `04_aufhebung`) |
+| `map/` | [ICM System Map](map/AGENTS.md): C types (`objects/`), flows (`processes/`), blast radius (`effects/`) |
+| `hardware_configs/` | [QPU calibration library](hardware_configs/CONTEXT.md): daily IBM snapshots & synthetic topologies |
+| `runs/` | [Execution record library](runs/CONTEXT.md): Tailscale laptops, Leiden ALICE, TU Delft DelftBlue |
+| `_shared/` | [L3 Factory slices](_shared/CONTEXT.md): ABI, noise math, honesty, Polemos rules, traps, fleet |
+| `_templates/` | Blank stamps for new rounds, run records, calibration snapshots, proposals, and map cards |
+| `_tools/` | Standard-library scripts (`links.py`, `index.py`, `check_boundaries.py`, `dispatch.py`, `fetch_ibm_cal.py`) |
+| `seed/` | [Read-only reference files](seed/CONTEXT.md) from prototype experiments |
+| `setup/` | [One-time fleet & QPU questionnaire](setup/questionnaire.md) |
+
+## Route by task
+
+- **Active round:** [r001-phase0-polemos-freeze](agent_notebook/rounds/r001-phase0-polemos-freeze/CONTEXT.md) (check `02_strike/output/check.md` and `03_polemos/output/check.md`).
+
+| If | Go to | Then stop at |
+|---|---|---|
+| checking status or planning a phase | [rounds index](agent_notebook/rounds/_index.md) and [root CONTEXT](CONTEXT.md) | stage `check.md` verdicts |
+| syncing work across agents / GitHub | [git-sync protocol](_shared/git-sync.md) | clean commit + `origin` push (when attached) |
+| executing an assigned implementation strike | your round's `02_strike/CONTEXT.md` inside [agent_notebook](agent_notebook/CONTEXT.md) | `02_strike/output/check.md` |
+| red-team auditing another agent's work | your round's `03_polemos/CONTEXT.md` inside [agent_notebook](agent_notebook/CONTEXT.md) | `03_polemos/output/check.md` |
+| checking blast radius before a code edit | [change-impact index](map/effects/CONTEXT.md) | cited `path:line` cards |
+| pulling or validating daily IBM calibration | [hardware_configs](hardware_configs/CONTEXT.md) | `verify_cal_cp.py` `check.md` |
+| running builds or tests on laptops or HPC | [fleet rules](_shared/fleet/CONTEXT.md) | `runs/<id>/check.md` |
+| configuring Tailscale or Slurm accounts | [setup questionnaire](setup/questionnaire.md) | cards in `_shared/fleet/` |
+
+## The three workspace laws
+
+1. Keep total loaded context per step under ~8,000 tokens; obey every `CONTEXT.md`'s `Do NOT load` line.
+2. Nothing advances past any stage until its `output/check.md` starts with `pass`.
+3. No agent ever audits its own `02_strike/`; never submit jobs to `snellius`.

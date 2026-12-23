@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T152856Z-alice-strike-test-asan-gcc14",
+  "target": "alice",
+  "host": "alice3",
+  "round": "r001-phase0-polemos-freeze",
+  "commit": "untracked",
+  "exit_code": 2,
+  "elapsed_seconds": 3.87,
+  "command": "source /etc/profile >/dev/null 2>&1; module purge >/dev/null 2>&1; module load GCC/14.3.0 >/dev/null 2>&1; gcc --version | head -1; rm -f build/test_core_asan; make CC=gcc test-asan"
+}

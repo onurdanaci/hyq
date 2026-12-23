@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T122605Z-local-core-v03-suite",
+  "target": "local",
+  "host": "localhost",
+  "round": "r001-phase0-polemos-freeze",
+  "commit": "untracked",
+  "exit_code": 0,
+  "elapsed_seconds": 2.764,
+  "command": "make clean && make test"
+}

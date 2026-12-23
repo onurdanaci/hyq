@@ -1,0 +1,26 @@
+# Build outputs & compiled artifacts
+build/
+*.o
+*.a
+*.so
+*.dylib
+*.stamp
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Temporary test logs & secrets (never commit credentials)
+*.log
+.env
+.env.*
+*.pem
+*.key
