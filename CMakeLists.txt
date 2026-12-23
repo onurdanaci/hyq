@@ -35,6 +35,12 @@ set_target_properties(hyq_core_shared PROPERTIES OUTPUT_NAME "hyq_core")
 target_include_directories(hyq_core_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(hyq_core_shared PUBLIC m)
 
+foreach(_hyq_sub compile sim opt alg)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_hyq_sub}/CMakeLists.txt")
+        add_subdirectory(${_hyq_sub})
+    endif()
+endforeach()
+
 enable_testing()
 add_executable(test_core core/tests/test_core.c)
 target_link_libraries(test_core PRIVATE hyq_core m)

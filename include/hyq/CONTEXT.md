@@ -1,6 +1,6 @@
 # include/hyq — frozen C99 public ABI contracts
 
-One job: hold the minimal C99 headers shared across linkable libraries. Frozen at the end of Phase 0 (`r001`); subsequent edits require an approved file in `agent_notebook/proposals/`.
+One job: hold the minimal C99 headers shared across linkable libraries. **FROZEN at `HYQ_ABI = 3` (2026-12-23, Owner Approved at `r001/04_aufhebung`).** Subsequent edits require an approved file in `agent_notebook/proposals/`.
 
 ## Header Visibility Matrix
 

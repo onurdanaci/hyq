@@ -20,7 +20,7 @@ Standalone C/C++ quantum compilation, AOT channel-fused simulation, optimization
 
 ## Route by task
 
-- **Active round:** [r001-phase0-polemos-freeze](agent_notebook/rounds/r001-phase0-polemos-freeze/CONTEXT.md) (check `02_strike/output/check.md` and `03_polemos/output/check.md`).
+- **Active rounds (Phase 1 parallel, `include/hyq/*.h` frozen at `HYQ_ABI = 3` after [r001](agent_notebook/rounds/r001-phase0-polemos-freeze/CONTEXT.md) `done`):** [r002-compile-qiskit-spike](agent_notebook/rounds/r002-compile-qiskit-spike/CONTEXT.md) · [r003-sim-pauli-engine](agent_notebook/rounds/r003-sim-pauli-engine/CONTEXT.md) · [r004-opt-spsa-gn](agent_notebook/rounds/r004-opt-spsa-gn/CONTEXT.md) *(assigned to Claude Opus Hitman `02_strike`)*
 
 | If | Go to | Then stop at |
 |---|---|---|
