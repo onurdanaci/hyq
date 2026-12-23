@@ -7,3 +7,6 @@
 - [r004: Phase 1C Ask/Tell SPSA & Damped Gauss-Newton Optimizer](r004-opt-spsa-gn/CONTEXT.md) - Build libhyq_opt SPSA and augmented-QR damped Gauss-Newton with strict ask/tell protocol (done)
 - [r005: Phase 2A VQLS Linear System Solver](r005-alg-vqls/CONTEXT.md) - Build hyq_vqls single-bond RY-CZ, 2^n tail tomography, purification, and residual refinement (done)
 - [r006: Phase 2B VQE (QWC + ZNE/Readout) & SKQD Krylov Solver](r006-alg-vqe-skqd/CONTEXT.md) - Build hyq_vqe with QWC tail grouping and hyq_skqd with Pauli-rot Trotter + sparse Lanczos (done)
+- [r007: Phase 3A RT-QKLS Real-Time Quantum Krylov Linear Solver](r007-alg-rtqkls/CONTEXT.md) - Build hyq_rtqkls with semigroup Hadamard tests, A^2 normal equations, and SVD-whitened solve (briefed)
+- [r008: Phase 3B HHL Quantum Linear Solver](r008-alg-hhl/CONTEXT.md) - Build hyq_hhl with uniform-step QPE, signed Gray-code UCR_Y inversion, and post-selected Pauli tomography (briefed)
+- [r009: Phase 3C Quantum Kernels (Fidelity, Projected, Swap-Test Helstrom)](r009-alg-qkernel/CONTEXT.md) - Build hyq_qkernel with exact adjoint fidelity, projected RBF, Blank et al. swap classifier, KRR, and SMO SVM (briefed)

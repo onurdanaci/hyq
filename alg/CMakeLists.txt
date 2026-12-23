@@ -2,7 +2,9 @@ add_library(hyq_alg
     src/vqls.c
     src/vqe.c
     src/skqd.c
-    src/alg_stubs.c
+    src/rtqkls.c
+    src/hhl.c
+    src/qkernel.c
 )
 target_include_directories(hyq_alg PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(hyq_alg PUBLIC hyq_opt hyq_core m)
@@ -19,4 +21,22 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vqe_skqd.c")
     add_executable(test_vqe_skqd tests/test_vqe_skqd.c)
     target_link_libraries(test_vqe_skqd PRIVATE hyq_alg hyq_opt hyq_core m)
     add_test(NAME alg_vqe_skqd_kill_gate COMMAND test_vqe_skqd)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rtqkls.c")
+    add_executable(test_rtqkls tests/test_rtqkls.c)
+    target_link_libraries(test_rtqkls PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_rtqkls_kill_gate COMMAND test_rtqkls)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hhl.c")
+    add_executable(test_hhl tests/test_hhl.c)
+    target_link_libraries(test_hhl PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_hhl_kill_gate COMMAND test_hhl)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_qkernel.c")
+    add_executable(test_qkernel tests/test_qkernel.c)
+    target_link_libraries(test_qkernel PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_qkernel_kill_gate COMMAND test_qkernel)
 endif()
