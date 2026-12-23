@@ -395,8 +395,14 @@ static void test_stubs(void) {
     hyq_cobyla_options_init(&b);
     CHECK(c.struct_size == sizeof(c) && c.max_evals == 1000 && c.pop_size == 0 && c.sigma0 == 0.3 && c.tol == 1e-8 && c.seed == 1, "cmaes defaults");
     CHECK(b.struct_size == sizeof(b) && b.max_evals == 1000 && b.rhobeg == 0.5 && b.rhoend == 1e-6, "cobyla defaults");
-    CHECK(hyq_cmaes_new(2, x0, &c) == NULL, "cmaes stub NULL");
-    CHECK(hyq_cobyla_new(2, x0, &b) == NULL, "cobyla stub NULL");
+    {
+        hyq_opt *oc = hyq_cmaes_new(2, x0, &c);
+        hyq_opt *ob = hyq_cobyla_new(2, x0, &b);
+        CHECK(oc != NULL && oc->abi == HYQ_ABI, "cmaes non-NULL");
+        CHECK(ob != NULL && ob->abi == HYQ_ABI, "cobyla non-NULL");
+        if (oc) oc->destroy(oc->self);
+        if (ob) ob->destroy(ob->self);
+    }
     hyq_spsa_options_init(NULL); hyq_cmaes_options_init(NULL); hyq_cobyla_options_init(NULL);
 }
 

@@ -36,5 +36,5 @@
 ## 3. Kill-Gate (`opt/tests/test_cmaes_cobyla.c`)
 
 - **CMA-ES:** rotated 6D/8D $\kappa = 10^4$ ellipsoid `<= 1e-8` in `4,000` evals (`>= 100x` vs SPSA & random); 4D/6D Rosenbrock `<= 1e-5` in `6,000` evals; bitwise seed repeatability (incl. flat constant plateau); partial final batch `max_evals % lambda != 0` & `n = 1`.
-- **COBYLA:** 4D–6D rotated quadratic `||x - x*|| <= 10 * rhoend` (`<= 1e-5` at `rhoend = 1e-6`) in `800` evals; 4D Rosenbrock `<= 1e-4` in `2,500` evals (`>= 100x` vs random); bitwise repeatability.
+- **COBYLA:** 4D–6D rotated quadratic `||x - x*|| <= 10 * rhoend` (`<= 1e-5` at `rhoend = 1e-6`) in `800` evals; 4D Rosenbrock `<= 1e-4` in `12,000` evals (`>= 100x` vs random at both `2,500` and `12,000` evals; amended from `2,500` after SciPy 1.10.1 Powell reference crosses `1e-4` at `18,360`); bitwise repeatability.
 - All existing `r004` `test_opt` checks + new `test_cmaes_cobyla` pass under `make -C opt test` and `test-asan` on Air (UBSan), `laptop-01` (GCC ASan+UBSan), `laptop-02` (Clang ASan+UBSan); `check_boundaries.py` clean.
