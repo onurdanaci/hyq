@@ -1,4 +1,5 @@
-fail: r007 cold 03_polemos audit (ecd640e) — 2 BLOCKER + 2 MEDIUM defects (0 leaks, 0 ASan/UBSan hits; striker 87/0 reproduced on Air, laptop-01, laptop-02). Polemos probe: 79/11 Air & laptop-02, 78/12 laptop-01 (5 lines are sqrt(eps)/80k-shot probe calibration notes; 7 lines are 4 real defects): (1) BLOCKER Trap #30 unscaled A^2 expansion & mm*lam overflow/underflow at 1e-200, 1e200, 1e308, 1e300+1e-300 (rtqkls.c:210,406-410); (2) BLOCKER fmax(0.0, NaN)==0.0 swallows (+Inf)-2*(+Inf)+1=NaN returning HYQ_OK/error=0.0 (rtqkls.c:225-226); (3) MEDIUM 1e-12 S-floor reused on W^H M W breaks svd_reg_cutoff=0.0 on kappa=3.3e6 (0.7071 err, rtqkls.c:173,207); (4) MEDIUM unchecked 2*tau*c_t overflow in Toeplitz mode (rtqkls.c:457-475).
+pass
+
+r007 03_polemos RE-AUDIT #1 (commit 4a49bbf) passed: all 4 defects (#1 Trap #30 A/as normalization, #2 pre-fmax isfinite(rsq) guard, #3 separate S vs W^H M W cutoff, #4 layout-independent Trotter angle validation) plus MA==0 guard verified fixed with zero leaks, UB, or regressions. Striker test-rtqkls 95/0 and all 7 real defect probes (435, 759, 776, 793, 810, 835, 925) HOLD on Air (clang 15 UBSan), laptop-01 (GCC 11.4 ASan+UBSan+LSan), and laptop-02 (Clang ASan+UBSan).
 
 Evidence: audit.md (same folder). Probe: alg/tests/test_polemos_rtqkls.c.
-Re-run gate: fix #1-#4 in alg/src/rtqkls.c; verify probes 435,759,776,793,810,835,925 hold + test-rtqkls 87/0 on Air, laptop-01, laptop-02.

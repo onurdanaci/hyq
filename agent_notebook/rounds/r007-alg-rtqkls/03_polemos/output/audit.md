@@ -1,3 +1,26 @@
+## RE-AUDIT #1 (2026-12-23, commit `4a49bbf`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 1 (`cb1841b..4a49bbf`) · **Read-only audit, zero files modified in `alg/`.**
+**Verdict:** **`pass`**. All 4 defects (`BLOCKER #1` Trap #30 `A/as` normalization, `BLOCKER #2` pre-`fmax` `isfinite(rsq)` guard, `MEDIUM #3` separate `S` vs `W^H M W` cutoff, `MEDIUM #4` layout-independent Trotter angle validation) plus the `MA == 0` guard and `test_rtqkls.c:4` header comment are verified fixed with zero regressions, UB, or leaks.
+
+### Cross-Host Empirical Results (`4a49bbf`)
+
+| Host / Toolchain | Striker Suite (`test-rtqkls` / `-asan`) | Polemos Probe (`alg/tests/test_polemos_rtqkls.c`) |
+|---|---|---|
+| MacBook Air (clang 15, UBSan) | PASS (`95/0`) | All 7 defect lines HOLD (`82/8`*, 0 UBSan) |
+| `laptop-01` (GCC 11.4, ASan + UBSan + LSan) | PASS (`95/0`, 0 leaks) | All 7 defect lines HOLD (`81/9`*, 0 ASan/UBSan/leaks) |
+| `laptop-02` (Clang, ASan + UBSan) | PASS (`95/0`, 0 leaks) | All 7 defect lines HOLD (`82/8`*, 0 ASan/UBSan/leaks) |
+
+*(All 7 real defect probes — `435`, `759`, `776`, `793`, `810`, `835`, `925` — HOLD on every host. Remaining lines: `354` intercepts raw `mu` assuming unnormalized `A`/`A^2` before Defect #1 normalized by `as = 1.35`, while `feed()` + `report.error` on line `357` matches `true_res < 1e-10`; `389/486/851` reflect `sqrt(eps)` floor; `633/649` reflect the probe's `80k`-shot variance.)*
+
+### Verification Summary
+- **`#1` FIXED (`rtqkls.c:35, 231-235, 305, 410-446`):** normalizes `A / as` (`as = max|c|`, fallback `1.0`, safe even for subnormal `DBL_TRUE_MIN`), builds `A^2` from `An`, emits `O(1)` observables (`mm * lam <= 2.6e30 << DBL_MAX`), keeps raw `A`/`c0` for circuit angles, rescales `c = c_tilde / as` with `!isfinite` check. Scale `1e-200` and `1e+200` both match to 10+ digits (`9.414122502940e-03`).
+- **`#2` FIXED (`rtqkls.c:225-229`):** checks `isfinite(rsq)` *before* `sqrt(fmax(0.0, rsq))`.
+- **`#3` FIXED (`rtqkls.c:173, 180, 207`):** `1e-12` floor applies strictly to `S`; `W^H M W` checks `lam[b] > svd_reg_cutoff * lmax && lam[b] > 0.0` (`kappa = 3.3e6` `true_res = 5.099e-03` Air/L2, `2.432e-03` L1).
+- **`#4` FIXED (`rtqkls.c:428-430, 468, 474, 480-483`):** unconditionally validates `isfinite(dt * c0)`, `isfinite(2 * tau * c_t)`, and `isfinite(tau * c_t)` regardless of `assume_toeplitz` or `K`; `MA == 0` guard added.
+
+---
+
 # r007 · `03_polemos` Cold Cross-Vendor Audit (`alg/src/rtqkls.c` @ `ecd640e`)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`ecd640e`)
