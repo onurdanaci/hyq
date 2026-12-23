@@ -5,8 +5,9 @@
    the backend); shots_per_group > 0 measures qubit-wise-commuting cliques (group_commuting = 1) or single terms
    (group_commuting = 0) through parameter-free basis tails (X -> H; Y -> SDG then H; Z -> none) as diagonal
    observables. Every item is HYQ_AVERAGES with fold = 1 so hyq_zne_new / hyq_readout_fix_new compose.
-   When the optimizer reports done, one final batch evaluates E at opt->best's parameters (no winner's-curse
-   minimum over noisy evaluations). Pure C99, no mutable global state; the optimizer is borrowed, never destroyed. */
+   When the optimizer reports done, opt->best is required to succeed with finite parameters; E is then reported at
+   exactly those parameters: reused from the last batch when opt->best returns (bitwise) one of its points, else
+   from one final evaluation batch (SPSA's best is never an evaluated point, so it always gets a fresh one). Pure C99, no mutable global state; the optimizer is borrowed, never destroyed. */
 #include "hyq/alg.h"
 
 #include <math.h>
@@ -45,7 +46,7 @@ typedef struct {
     double *E, *V; size_t ecap;
     /* results */
     double *th_best, e_best, v_best;
-    int has_best, opt_done, phase, status;
+    int has_best, opt_done, batch_ok, phase, status; /* batch_ok: s->pts / E / V hold a fully fed batch */
     uint32_t flags;
     double *vals; hyq_report rep_buf;
     char err[256];
@@ -117,19 +118,22 @@ static int ve_next(void *self, const hyq_request **out) {
             size_t npts = 0; const double *pts = NULL; int rc = s->opt->ask(s->opt->self, &npts, &pts), r2;
             if (rc < 0) { char b[200]; snprintf(b, sizeof(b), "hyq_vqe: optimizer ask failed: %.150s", s->opt->error(s->opt->self)); return ve_fail(s, rc, b); }
             if (rc == HYQ_DONE || npts == 0) {
-                double v = 0.0;
+                double v = 0.0; size_t i, p;
                 s->opt_done = 1;
-                if (s->opt->best(s->opt->self, s->th_best, &v) < 0) {
-                    if (!s->has_best) return ve_fail(s, HYQ_E_ARG, "hyq_vqe: optimizer finished without any evaluation");
-                } else if (s->C == 0) { s->e_best = s->e_const; s->v_best = 0.0; s->has_best = 1; s->phase = VE_DONE; continue; }
-                else {
+                r2 = s->opt->best(s->opt->self, s->th_best, &v);
+                if (r2 < 0) { char b[200]; snprintf(b, sizeof(b), "hyq_vqe: optimizer best failed: %.150s", s->opt->error(s->opt->self)); return ve_fail(s, r2, b); }
+                for (i = 0; i < (size_t)s->np; ++i) if (!isfinite(s->th_best[i])) return ve_fail(s, HYQ_E_NUMERIC, "hyq_vqe: optimizer best returned non-finite parameters");
+                if (s->C == 0) { s->e_best = s->e_const; s->v_best = 0.0; s->has_best = 1; s->phase = VE_DONE; continue; }
+                for (p = 0; s->batch_ok && p < s->npts; ++p) /* best is a point of the last evaluated batch: reuse its E */
+                    if (s->np == 0 || memcmp(s->pts + p * (size_t)s->np, s->th_best, (size_t)s->np * sizeof(double)) == 0) break;
+                if (s->batch_ok && p < s->npts) { s->e_best = s->E[p]; s->v_best = s->V[p]; s->has_best = 1; s->phase = VE_DONE; continue; }
+                {
                     if ((r2 = ve_ensure(s, 1)) < 0) return ve_fail(s, r2, "hyq_vqe: out of memory");
                     if (s->np) memcpy(s->pts, s->th_best, (size_t)s->np * sizeof(double));
                     s->npts = 1; s->phase = VE_FINAL;
                     ve_build_request(s);
                     continue;
                 }
-                s->phase = VE_DONE; continue;
             }
             if (!pts) return ve_fail(s, HYQ_E_ARG, "hyq_vqe: optimizer returned NULL points");
             if ((r2 = ve_ensure(s, npts)) < 0) return ve_fail(s, r2, "hyq_vqe: out of memory");
@@ -138,7 +142,7 @@ static int ve_next(void *self, const hyq_request **out) {
                 for (i = 0; i < npts * (size_t)s->np; ++i) if (!isfinite(pts[i])) return ve_fail(s, HYQ_E_NUMERIC, "hyq_vqe: optimizer asked a non-finite point");
             }
             if (s->np) memcpy(s->pts, pts, npts * (size_t)s->np * sizeof(double));
-            s->npts = npts;
+            s->npts = npts; s->batch_ok = 0;
             if (s->C == 0) { /* identity-only H: no quantum work */
                 size_t p;
                 for (p = 0; p < npts; ++p) { s->E[p] = s->e_const; s->V[p] = 0.0; }
@@ -168,11 +172,13 @@ static int ve_feed(void *self, const hyq_reply *rep) {
         }
         if (!r->mean || !isfinite(r->mean[0]) || (r->var && !(isfinite(r->var[0]) && r->var[0] >= 0.0)))
             return ve_fail(s, HYQ_E_NUMERIC, "hyq_vqe: missing or non-finite expectation value");
+        if (s->o.shots_per_group > 0 && !r->var) return ve_fail(s, HYQ_E_NUMERIC, "hyq_vqe: sampled item without a variance (shots_per_group > 0)");
         s->flags |= r->flags;
     }
     for (p = 0; p < s->npts; ++p) {
         double e = s->e_const, v = 0.0;
         for (c = 0; c < s->C; ++c) { const hyq_result *r = &rep->results[p * s->C + c]; e += r->mean[0]; if (r->var) v += r->var[0]; }
+        if (!isfinite(e) || !isfinite(v)) return ve_fail(s, HYQ_E_NUMERIC, "hyq_vqe: energy or variance sum overflows binary64");
         s->E[p] = e; s->V[p] = v;
     }
     s->awaiting = 0;
@@ -190,6 +196,7 @@ static int ve_feed(void *self, const hyq_reply *rep) {
         const int rc = s->opt->tell(s->opt->self, s->E, s->V);
         if (rc < 0) { char b[200]; snprintf(b, sizeof(b), "hyq_vqe: optimizer tell failed: %.150s", s->opt->error(s->opt->self)); return ve_fail(s, rc, b); }
     }
+    s->batch_ok = 1;
     return HYQ_OK;
 }
 
@@ -208,7 +215,7 @@ static int ve_report(void *self, hyq_report *out) {
     return HYQ_OK;
 }
 
-static const char *ve_error(void *self) { vqe_t *s = (vqe_t *)self; return s->err[0] ? s->err : "hyq_vqe: no error"; }
+static const char *ve_error(void *self) { const vqe_t *s = (const vqe_t *)self; if (!s) return "hyq_vqe: NULL handle"; return s->err[0] ? s->err : "hyq_vqe: no error"; }
 
 static void ve_destroy(void *self) {
     vqe_t *s = (vqe_t *)self;

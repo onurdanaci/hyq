@@ -311,6 +311,7 @@ static void test_vqe(hyq_backend *be) {
         a = hyq_vqe_new(&g_ans, &g_Hv, op2, &o); rc = a ? drive_once(a, &fault_make(&f, be, 2)->base) : -99;
         CHECK(rc == HYQ_E_ARG, "vqe mismatched request id -> HYQ_E_ARG (%d)", rc);
         if (a) a->destroy(a->self);
+        a = hyq_vqe_new(&g_ans, &g_Hv, op2, &o); CHECK(a && a->error(NULL) != NULL, "vqe error(NULL) is safe"); if (a) a->destroy(a->self);
         op2->destroy(op2->self);
     }
 }
@@ -405,15 +406,17 @@ static void test_skqd(hyq_backend *be) {
         nsec = sector(12, 0xFFF, 6, 0, 0, Sx); e0 = ground_sub(&H, Sx, nsec);
         hyq_skqd_options_init(&o); o.nsymmetries = 1; o.symmetries = R; o.seed = 4; o.krylov_dim = 10; o.dt = 1.5; o.trotter_steps = 4; o.shots_per_step = 3000;
         r = skqd_run(&Ho, &ref, &o, be);
-        /* control: |S| distinct bitstrings drawn uniformly from the same sector, mean over 5 draws */
+        /* control: the reference determinant b_ref (SKQD always holds it) plus |S| - 1 distinct bitstrings drawn uniformly
+           from the rest of the same sector, mean over 5 draws */
         for (trial = 0; trial < 5; ++trial) {
             size_t n = r.nS < nsec ? r.nS : nsec, j;
             memcpy(Sr, Sx, nsec * sizeof(uint64_t));
-            for (i = 0; i < n; ++i) { size_t pick = i + (size_t)(rnd() % (uint64_t)(nsec - i)); uint64_t t = Sr[i]; Sr[i] = Sr[pick]; Sr[pick] = t; }
+            for (i = 0; i < nsec; ++i) if (Sr[i] == 0xAAAULL) { Sr[i] = Sr[0]; Sr[0] = 0xAAAULL; break; }
+            for (i = 1; i < n; ++i) { size_t pick = i + (size_t)(rnd() % (uint64_t)(nsec - i)); uint64_t t = Sr[i]; Sr[i] = Sr[pick]; Sr[pick] = t; }
             for (i = 1; i < n; ++i) { uint64_t key = Sr[i]; j = i; while (j > 0 && Sr[j - 1] > key) { Sr[j] = Sr[j - 1]; --j; } Sr[j] = key; }
             ectl += (ground_sub(&H, Sr, n) - e0) / 5.0;
         }
-        printf("skqd 12Q t-V chain (sector %lu, V=10): E0 %.8f | SKQD %.8f |S| %lu err %.3e Ha resid %.2e | equal-|S| random control mean err %.3e (%.0fx)\n",
+        printf("skqd 12Q t-V chain (sector %lu, V=10): E0 %.8f | SKQD %.8f |S| %lu err %.3e Ha resid %.2e | equal-|S| random control (with b_ref) mean err %.3e (%.0fx)\n",
                (unsigned long)nsec, e0, r.E, (unsigned long)r.nS, r.E - e0, r.resid, ectl, ectl / fmax(r.E - e0, 1e-300));
         CHECK(nsec == 924, "12Q sector size C(12,6) = 924");
         CHECK(r.rc == HYQ_OK && r.E - e0 <= 1e-3 && r.E >= e0 - 1e-9, "12Q SKQD within 1 mHa (%.3e)", r.E - e0);
@@ -430,6 +433,16 @@ static void test_skqd(hyq_backend *be) {
         r = skqd_run(&h, &ref, &o, be);
         printf("skqd chiral X0Y1 - Y0X1: E %.15f |S| %lu resid %.2e\n", r.E, (unsigned long)r.nS, r.resid);
         CHECK(r.rc == HYQ_OK && fabs(r.E + 2.0) <= 1e-12, "odd-Y chiral H = X0Y1 - Y0X1 gives -2 (%.3e)", r.E + 2.0);
+        { /* r006 re-audit S1/S2: scale invariance. H -> lam H with dt -> dt / lam leaves every circuit unchanged */
+            static const double lam[2] = {1e-200, 1e200}; int l;
+            for (l = 0; l < 2; ++l) {
+                hyq_pauli ts[2]; hyq_observable hs; sres_t rs; hyq_skqd_options b = o;
+                ts[0] = t[0]; ts[1] = t[1]; ts[0].coeff *= lam[l]; ts[1].coeff *= lam[l]; hs.nterms = 2; hs.terms = ts; b.dt = o.dt / lam[l];
+                rs = skqd_run(&hs, &ref, &b, be);
+                CHECK(rs.rc == HYQ_OK && fabs(rs.E / lam[l] + 2.0) <= 1e-12 && rs.resid <= 1e-12 * lam[l], "chiral at scale %.0e: E / scale = %.15f, resid / scale %.1e", lam[l], rs.E / lam[l], rs.resid / lam[l]);
+            }
+        }
+        { hyq_alg *a = hyq_skqd_new(&h, &ref, &o); CHECK(a && a->error(NULL) != NULL, "skqd error(NULL) is safe"); if (a) a->destroy(a->self); }
     }
     /* (4) complex Hermitian (Peierls phase) chains: dense path (|S| <= 64) and Lanczos path (|S| > 64) */
     {
@@ -451,6 +464,14 @@ static void test_skqd(hyq_backend *be) {
             CHECK(r.rc == HYQ_OK && r.E >= e0 - 1e-9, "complex chain %d: variational", c);
             if (r.nS == nsec) CHECK(fabs(r.E - e0) <= 1e-9 && r.resid <= 1e-7, "complex chain %d full sector: exact (%.2e, resid %.2e)", c, r.E - e0, r.resid);
             CHECK(c == 0 ? r.nS <= 64 : r.nS > 64, "complex chain %d exercises the %s path (|S| %lu)", c, c == 0 ? "dense" : "Lanczos", (unsigned long)r.nS);
+            if (c == 1) { /* Lanczos at 1e-120 scale (breakdown test relative, no absolute floor): same circuits via dt * 1e120 */
+                static hyq_pauli Ps[4096]; hyq_observable Hs; sres_t rs; size_t q;
+                for (q = 0; q < Ho.nterms; ++q) { Ps[q] = P[q]; Ps[q].coeff *= 1e-120; }
+                Hs.nterms = Ho.nterms; Hs.terms = Ps; o.dt *= 1e120;
+                rs = skqd_run(&Hs, &ref, &o, be);
+                CHECK(rs.rc == HYQ_OK && rs.nS == r.nS && fabs(rs.E * 1e120 - r.E) <= 1e-9 * fabs(r.E) && rs.resid * 1e120 <= 1e-7,
+                      "Lanczos at 1e-120 scale: E * 1e120 %.12f vs %.12f (|S| %lu)", rs.E * 1e120, r.E, (unsigned long)rs.nS);
+            }
             op_free(&H);
         }
     }

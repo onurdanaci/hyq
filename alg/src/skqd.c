@@ -34,7 +34,8 @@ typedef struct {
     hyq_skqd_options o;
     int32_t nq;
     size_t M;                           /* non-identity terms */
-    hyq_pauli *terms; double e_const;
+    hyq_pauli *terms; double e_const;   /* solver copy: divided by hs (circuits use the caller's scale) */
+    double hs;                          /* max |coefficient|: the subspace solve runs on H / hs (r006 re-audit S1/S2) */
     hyq_symmetry_rule *rules;
     int has_ref; uint64_t b_ref;
     hyq_op *ops; hyq_circuit *circ; double dummy_theta;
@@ -57,8 +58,10 @@ static double sk_jacobi_min(double *R, double *V, size_t n, double *vec) {
     size_t i, j, k, p, q, best = 0; int sw;
     for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) V[i * n + j] = i == j ? 1.0 : 0.0;
     for (sw = 0; sw < SK_JACOBI_SWEEPS; ++sw) {
-        double off = 0.0, tot = 0.0;
-        for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) { const double t = R[i * n + j] * R[i * n + j]; tot += t; if (i != j) off += t; }
+        double off = 0.0, tot = 0.0, mx = 0.0;
+        for (i = 0; i < n * n; ++i) mx = fmax(mx, fabs(R[i]));
+        if (!(mx > 0.0)) break;
+        for (i = 0; i < n; ++i) for (j = 0; j < n; ++j) { const double u = R[i * n + j] / mx, t = u * u; tot += t; if (i != j) off += t; } /* squares of R / max|R|: no overflow / underflow */
         if (!(off > 1e-32 * tot)) break;
         for (p = 0; p < n; ++p) for (q = p + 1; q < n; ++q) {
             const double apq = R[p * n + q];
@@ -124,16 +127,16 @@ static int sk_full_resid(const skqd_t *s, const uint64_t *S, size_t n, const dou
         }
     }
     qsort(e, k, sizeof(sk_ent), sk_cmp_ent);
-    for (i = 0; i < k;) {
+    for (i = 0, j = 0; i < k; ++j) { /* aggregate equal keys in place: e[j] = sum over the run */
         double r = 0.0, m = 0.0; size_t j2 = i;
         while (j2 < k && e[j2].k == e[i].k) { r += e[j2].re; m += e[j2].im; ++j2; }
+        e[j].re = r; e[j].im = m;
         sc = fmax(sc, fmax(fabs(r), fabs(m)));
-        acc += r * r + m * m;
         i = j2;
     }
-    (void)sc;
+    if (sc > 0.0) for (i = 0; i < j; ++i) { const double r = e[i].re / sc, m = e[i].im / sc; acc += r * r + m * m; } /* scaled 2-norm */
     free(e);
-    *out = sqrt(acc);
+    *out = sc > 0.0 ? sc * sqrt(acc) : 0.0;
     return HYQ_OK;
 }
 
@@ -174,8 +177,10 @@ static int sk_solve(skqd_t *s, const uint64_t *S, size_t n, double *E, double *p
         for (i = 0; i < n; ++i) { Qr[i] = (double)(sk_mix(s->o.seed ^ 0x1A2C705ULL ^ (uint64_t)i) >> 11) / 9007199254740992.0 - 0.5; nr += Qr[i] * Qr[i]; }
         nr = sqrt(nr); for (i = 0; i < n; ++i) Qr[i] /= nr;
         for (k = 0; k < m; ++k) {
-            double a = 0.0, b = 0.0;
+            double a = 0.0, b = 0.0, wn = 0.0;
             sk_apply(s, S, n, Qr + k * n, Qi + k * n, wr, wi);
+            for (i = 0; i < n; ++i) wn += wr[i] * wr[i] + wi[i] * wi[i]; /* ||H q_k||^2 (H / hs has O(1) entries) */
+            wn = sqrt(wn);
             for (i = 0; i < n; ++i) a += Qr[k * n + i] * wr[i] + Qi[k * n + i] * wi[i]; /* Re <q_k, w> (Hermitian => real) */
             al[k] = a; used = k + 1;
             for (pass = 0; pass < 2; ++pass) {
@@ -188,7 +193,7 @@ static int sk_solve(skqd_t *s, const uint64_t *S, size_t n, double *E, double *p
             }
             for (i = 0; i < n; ++i) b += wr[i] * wr[i] + wi[i] * wi[i];
             b = sqrt(b);
-            if (k + 1 == m || !(b > 1e-12 * (fabs(a) + 1.0))) break; /* invariant subspace or full size */
+            if (k + 1 == m || !(b > 1e-12 * wn)) break; /* invariant subspace (relative to ||H q_k||, no absolute floor) or full size */
             be[k] = b;
             for (i = 0; i < n; ++i) { Qr[(k + 1) * n + i] = wr[i] / b; Qi[(k + 1) * n + i] = wi[i] / b; }
         }
@@ -241,8 +246,17 @@ static int sk_feed(void *self, const hyq_reply *rep) {
             char b[96]; snprintf(b, sizeof(b), "hyq_skqd: backend item %lu failed with status %d", (unsigned long)k, (int)r->status);
             return sk_fail(s, r->status, b);
         }
-        if (r->nkeys > 0 && !r->keys) return sk_fail(s, HYQ_E_BACKEND, "hyq_skqd: COUNTS result without keys");
+        if (r->nkeys == 0 || !r->keys || !r->counts) return sk_fail(s, HYQ_E_BACKEND, "hyq_skqd: COUNTS result without keys / counts under shots > 0");
         if (r->nkeys > (size_t)-1 / 8 - tot - 1) return sk_fail(s, HYQ_E_MEMORY, "hyq_skqd: too many keys");
+        {
+            uint64_t sum = 0;
+            for (j = 0; j < r->nkeys; ++j) {
+                if ((r->keys[j] >> s->nq) != 0) return sk_fail(s, HYQ_E_BACKEND, "hyq_skqd: COUNTS key out of range (b >= 2^nqubits)");
+                if (r->counts[j] > s->o.shots_per_step - sum) return sk_fail(s, HYQ_E_BACKEND, "hyq_skqd: COUNTS sum exceeds shots_per_step");
+                sum += r->counts[j];
+            }
+            if (sum != s->o.shots_per_step) return sk_fail(s, HYQ_E_BACKEND, "hyq_skqd: COUNTS sum differs from shots_per_step");
+        }
         tot += r->nkeys;
         s->flags |= r->flags;
     }
@@ -252,8 +266,7 @@ static int sk_feed(void *self, const hyq_reply *rep) {
     for (k = 0; k < rep->nitems; ++k)
         for (j = 0; j < rep->results[k].nkeys; ++j) {
             const uint64_t b = rep->results[k].keys[j];
-            if ((b >> s->nq) != 0 && s->nq < 64) continue; /* out-of-range key: never trusted */
-            if (sk_rule_ok(s, b)) S[n++] = b;
+            if (rep->results[k].counts[j] > 0 && sk_rule_ok(s, b)) S[n++] = b; /* keys validated above */
         }
     if (s->has_ref && sk_rule_ok(s, s->b_ref)) S[n++] = s->b_ref;
     qsort(S, n, sizeof(uint64_t), sk_cmpu64);
@@ -266,6 +279,7 @@ static int sk_feed(void *self, const hyq_reply *rep) {
     if (rc == HYQ_OK) rc = sk_full_resid(s, S, n, pr, pi, s->e_skqd, &s->resid);
     free(S); free(pr); free(pi);
     if (rc < 0) return sk_fail(s, rc, "hyq_skqd: out of memory in the subspace solve");
+    s->e_skqd *= s->hs; s->resid *= s->hs; /* back from H / hs; overflow -> non-finite -> HYQ_E_NUMERIC below */
     if (!isfinite(s->e_skqd) || !isfinite(s->resid)) return sk_fail(s, HYQ_E_NUMERIC, "hyq_skqd: non-finite subspace eigenvalue");
     s->nS = n;
     s->phase = SK_DONE;
@@ -286,7 +300,7 @@ static int sk_report(void *self, hyq_report *out) {
     return HYQ_OK;
 }
 
-static const char *sk_error(void *self) { skqd_t *s = (skqd_t *)self; return s->err[0] ? s->err : "hyq_skqd: no error"; }
+static const char *sk_error(void *self) { const skqd_t *s = (const skqd_t *)self; if (!s) return "hyq_skqd: NULL handle"; return s->err[0] ? s->err : "hyq_skqd: no error"; }
 
 static void sk_destroy(void *self) {
     skqd_t *s = (skqd_t *)self;
@@ -375,7 +389,14 @@ hyq_alg *hyq_skqd_new(const hyq_observable *H, const hyq_circuit *ref_prep, cons
         o->gate = HYQ_PAULI_ROT; o->x = t->x; o->z = t->z;
         for (a = 0; a < 3; ++a) o->a[a].param = -1;
         o->a[0].scale = 0.0; o->a[0].shift = 2.0 * tau * t->coeff; /* exp(-i tau c P) = PAULI_ROT(2 tau c) */
+        if (!isfinite(o->a[0].shift)) { sk_destroy(s); return NULL; } /* 2 tau c overflows binary64 (r006 re-audit S4) */
     }
+    /* the subspace solve runs on H / hs with hs = max |c| (all entries O(1)): scale-free Jacobi / Lanczos / residual */
+    s->hs = fabs(s->e_const);
+    for (i = 0; i < M; ++i) s->hs = fmax(s->hs, fabs(s->terms[i].coeff));
+    if (!(s->hs > 0.0)) s->hs = 1.0;
+    for (i = 0; i < M; ++i) s->terms[i].coeff /= s->hs;
+    s->e_const /= s->hs;
     for (k = 0; k < K; ++k) {
         hyq_item *I = &s->items[k];
         s->circ[k].id = sk_mix((uint64_t)(uintptr_t)s ^ 0x5Cd0ULL ^ opts->seed) + k; if (!s->circ[k].id) s->circ[k].id = 1;
