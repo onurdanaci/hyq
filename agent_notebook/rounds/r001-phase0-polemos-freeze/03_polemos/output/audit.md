@@ -3,6 +3,26 @@
 **Auditor:** Claude Opus ("Hitman"), cold session · **Date:** 2026-12-23 · **Target:** strike by antigravity-carbon
 **Verdict:** **FAIL.** Do not freeze the headers yet. The audit found 2 ABI-level gaps (both need a header change), 4 crashes, 7 silent-wrong-answer / honesty violations and 1 UB. All are reproducible with one command.
 
+## RE-AUDIT #2 (2026-12-23, against `cb37d4b`): **PASS. Recommend freezing `include/hyq/*.h` at `HYQ_ABI = 3`.**
+
+The Hitman verified the fix itself on 4 machines and 4 toolchains. The diff is small and was read in full: R1 is a post-run `acc > max_*` check returning `HYQ_E_BUDGET`, with `*total` written first so the accounting stays honest; R2 is `HYQ_ABI 2 → 3`, plus the ctypes test and a stale-abi regression.
+
+| Machine / toolchain | Strike suite (`make test-asan`) | `run_polemos.sh` (ASan+UBSan unless noted) | Record |
+|---|---|---|---|
+| MacBook Air, Apple clang 15 (UBSan + Guard Malloc; ASan broken on this toolchain) | `make test` pass, ctypes bitwise equal | **33 hold, 0 broken** | local |
+| `laptop-01` = Linux GPU laptop, Ubuntu 22.04 gcc 11.4 | pass | **33 hold, 0 broken** | `runs/20261223T154552Z…`, `…154555Z…` |
+| `laptop-02` = MacBook Pro, Apple clang 21 (ASan **works** here) | pass | **33 hold, 0 broken** | `runs/20261223T154559Z…`, `…154602Z…` |
+| alice3, EasyBuild GCC 14.3.0 | pass | **33 hold, 0 broken** | `runs/20261223T154604Z…`, `…154611Z…` |
+
+`run_lying_quote` now returns `-5` (`HYQ_E_BUDGET`) everywhere. All H1–H3, C1–C13 and R1–R2 are closed. The laptop-01/02 mapping is provisional; Neon or the owner should confirm it in `_shared/fleet/`.
+
+**Advisories (non-blocking; implementation-level, so no header change and fine after freeze):**
+- **A1:** The step that crosses a limit is not fed (`return` sits before `alg->feed`). Time can't be quoted (ref quotes 0 s), so every run with `max_seconds` set loses its last paid-for reply. Suggest feed first, then return `HYQ_E_BUDGET` (or document it in `core.h`).
+- **A2:** A quote breach that stays *within* budget passes silently. That is harmless for the budget contract, but worth an `error()` note for QPU-adapter debugging.
+- **A3:** Append to `_shared/traps.md` at aufhebung: (a) referees silently masking out-of-range Pauli/op bits; (b) wrappers dereferencing failed-item payloads; (c) ZNE silently degrading to a linear fit; (d) a vtable layout change without an `HYQ_ABI` bump; (e) the Air's openrsync silently copying nothing with `***` include patterns (use tar over ssh).
+
+---
+
 ## RE-AUDIT #1 (2026-12-23, against re-strike `72de3de` / `e273b79`): **FAIL, narrow (2 small items)**
 
 The Hitman ran the audit cold against the re-struck code and verified the results independently on its own machines, not from the strike report.

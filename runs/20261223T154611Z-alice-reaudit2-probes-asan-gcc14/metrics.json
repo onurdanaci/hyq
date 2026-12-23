@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T154611Z-alice-reaudit2-probes-asan-gcc14",
+  "target": "alice",
+  "host": "alice3",
+  "round": "r001-phase0-polemos-freeze",
+  "commit": "cb37d4b",
+  "exit_code": 0,
+  "elapsed_seconds": 4.854,
+  "command": "source /etc/profile >/dev/null 2>&1; module load ALICE/default >/dev/null 2>&1; module load GCC/14.3.0 >/dev/null 2>&1; CC=gcc POLEMOS_SAN=address,undefined sh core/tests/run_polemos.sh"
+}
