@@ -1,4 +1,27 @@
-# r005 · `03_polemos` Cold Cross-Vendor Audit (`alg/src/vqls.c` @ `5c6ed66`)
+# r005 · `03_polemos` Cross-Vendor Audit (`alg/src/vqls.c`)
+
+## RE-AUDIT #1 (2026-12-23, commit `5cc1627`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 1 (`alg/src/vqls.c` @ `5cc1627`)
+**Verdict:** **PASS.** **`37 checks, 0 failures, 0 leaks`** and striker **`4,778 checks, 0 failures`** identically on Air (clang 15, UBSan), `laptop-01` (GCC 11.4, ASan + UBSan + LSan), and `laptop-02` (Clang, ASan + UBSan).
+
+### 1. Cross-Host Empirical Results
+
+| Host / Toolchain | Striker Suite (`test-vqls` / `-asan`) | Polemos Probe (`test_polemos_vqls.c`) |
+|---|---|---|
+| MacBook Air (clang 15, UBSan) | PASS (`4,778` checks, 0 fail; `40/40` `8x8` raw med `4.599e-08`) | **`37 checks, 0 failures`** |
+| `laptop-01` (GCC 11.4, ASan + UBSan + LSan) | PASS (`4,778` checks, 0 fail; `40/40` `8x8` raw med `4.599e-08`) | **`37 checks, 0 failures, 0 leaks`** |
+| `laptop-02` (Clang, ASan + UBSan) | PASS (`4,778` checks, 0 fail; `40/40` `8x8` raw med `4.599e-08`) | **`37 checks, 0 failures, 0 leaks`** |
+| `alice3` | *(SSH gateway timed out)* | pending future HPC sweep |
+
+### 2. Wave-1 Blockers Verified Fixed
+- **`BUG1` (`alg/src/vqls.c:471`):** `!isfinite(cj)` rejects overflowing column norms unconditionally (even when `b == 0`) with clean `vq_destroy(s)` and `NULL` return.
+- **`BUG2` (`alg/src/vqls.c:214-228, 239, 251, 301, 375`):** `vq_finish_pass` computes `wy = A_hat v_best` in the equilibrated system, forms `xn[j] = x[j] + (a * v_best[j]) / c[j]` into scratch, commits via `memcpy` only when all `N` entries are finite, and fails stickily with `HYQ_E_NUMERIC` on any non-finite `a`, `xn[j]`, `rnorm_outer`, or `rn`.
+- Non-blocking items (`vq_error(NULL)` at `vqls.c:386`, `step[k]` NaN clip guard at `vqls.c:202`) remain tracked as minor hardening. Zero new regressions, UB, or leaks.
+
+---
+
+## Wave-1 Cold Audit (2026-12-23, `alg/src/vqls.c` @ `5c6ed66` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`alg/src/vqls.c` @ `5c6ed66`)
 **Verdict:** **FAIL.** 2 narrow numerical-safety blockers (`BUG1`, `BUG2`) — **`37 checks, 4 failures, 0 leaks`** identically on Air (clang 15, UBSan), `laptop-01` (GCC 11.4, ASan + UBSan + LSan), and `laptop-02` (Clang, ASan + UBSan).
