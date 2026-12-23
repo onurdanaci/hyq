@@ -1,8 +1,8 @@
 /* alg/tests/test_rtqkls.c - r007 kill gate for hyq_rtqkls (Real-Time Quantum Krylov Linear Solver).
 
    Truth is computed independently of the solver's post-processing:
-   - the Krylov states psi_k = U_1^k |b> are rebuilt from the same first-order Trotter product (terms in the solver's
-     documented (x, z)-sorted order) through the backend's HYQ_EXACT_STATE oracle;
+   - the Krylov states psi_k = U_1^k |b> are rebuilt from the same palindromic Trotter product (even slices in the
+     solver's documented ascending (x, z) order, odd slices reversed) through the backend's HYQ_EXACT_STATE oracle;
    - the solution x = sum_k c_k psi_k from the report is applied to a dense 2^n x 2^n A built from the Pauli list,
      giving the TRUE relative residual || A x - b ||_2 (|b| = 1);
    - the exact classical Krylov optimum min_c || A Psi c - b || is computed by double complex Gram-Schmidt;
