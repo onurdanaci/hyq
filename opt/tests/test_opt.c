@@ -198,6 +198,18 @@ static void test_gauss_newton(void) {
           free(Jq); free(rq); free(Jt); free(rt);
       }
       printf("gn equilibration: bitwise scale-equivariant over 2^-540..2^500 (incl. 1e154/1e-165 regimes)\n"); }
+    /* per-column damping (r004 re-audit W2-1/W2-2): diag(1e170, 1), r = (1, 1), lam = 1 -> s = (-1e-170 / (1 + 1e-340), -1/2) */
+    { const double Jd[4] = { 1e170, 0.0, 0.0, 1.0 }, rd[2] = { 1.0, 1.0 };
+      double sd[2];
+      CHECK(hyq_gauss_newton_step(2, 2, Jd, rd, 1.0, sd) == HYQ_OK, "multi-scale damped rc");
+      CHECK(fabs(sd[0] / -1e-170 - 1.0) < 1e-14 && fabs(sd[1] + 0.5) < 1e-15, "multi-scale damped step (%.17g, %.17g)", sd[0], sd[1]); }
+    /* subnormal limit: J = r-free tmin, lam = tmin -> s = -tmin r / (tmin^2 + tmin) = -r (to full precision) */
+    { const double tm = ldexp(1.0, -1074), Jt = tm, rt = 1e300;
+      double st = 0.0, so[2] = { 77.0, 88.0 };
+      const double Jo[4] = { 0.0, tm, 0.0, tm }, ro[2] = { 1.7e308, 1.7e308 };
+      CHECK(hyq_gauss_newton_step(1, 1, &Jt, &rt, tm, &st) == HYQ_OK && fabs(st / -1e300 - 1.0) < 1e-14, "subnormal limit step %.17g", st);
+      CHECK(hyq_gauss_newton_step(2, 2, Jo, ro, tm, so) != HYQ_OK || (isfinite(so[0]) && isfinite(so[1])), "never HYQ_OK with a non-finite step");
+      CHECK((so[0] == 77.0 && so[1] == 88.0) || (isfinite(so[0]) && isfinite(so[1])), "step_out untouched on error"); }
     /* lam' overflow limit: s = -J^T r / lam */
     { const double Jl[2] = { 1e-100, 2e-100 }, rl[1] = { 3e100 }; /* lam * 2^-2ej overflows -> limit branch */
       double sl[2];

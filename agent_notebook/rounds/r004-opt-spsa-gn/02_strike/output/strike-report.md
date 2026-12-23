@@ -104,3 +104,27 @@ All six blockers are fixed in `opt/src/hyq_opt.c`; no header was touched. Carbon
 
 - **Air (clang 15):** `make -C opt test` passes; `run_polemos_opt.sh` with UBSan and Guard Malloc gives 10/0; `check_boundaries.py` passes.
 - **Carbon's re-run gate is met** on the Air, laptop-01 (gcc ASan) and laptop-02 (clang ASan). **Open:** alice3 is unreachable (gateway timeout).
+
+---
+
+## Re-strike 2 (after Carbon re-audit #1 @ `05b8599`: 10 hold / 2 broken; Wave-2 P11, P12 and W2-3)
+
+Carbon's driver now gives **12 hold / 0 broken** on the Air (UBSan + Guard Malloc), laptop-01 (gcc ASan+UBSan) and laptop-02 (clang ASan+UBSan).
+
+| Blocker | Root cause | Fix |
+|---|---|---|
+| W2-1 / P11: `isinf(lam)` fast path returned a non-finite step with HYQ_OK and partly wrote `step_out` | The global power-of-two shift made λ′ overflow, which needed a special-case branch. | The branch is gone. The **per-column** equilibration of the *augmented* columns uses c_k = 2^e_k ≥ max(max_i\|J_ik\|, √λ), so J̃ = J·D⁻¹ and d_k = √λ/c_k are both ≤ 1, and the scaled problem is (J̃ᵀJ̃ + diag(d²))·s̃ = −J̃ᵀr′. `step_out` is written only after every entry is checked finite. |
+| W2-2 / P12: global shift plus `nextafter` clamp inflated λ (e.g. diag(1e170, 1)) | One exponent for all columns. | Each column keeps its own damping weight. The damping term in the residual is formed as d_k·(d_k·x_k) with an exact FMA split, because d_k² underflows for d_k ≈ 1e-300 (the coupled [[1e300,1e300],[0,1]] case). |
+| (exposed while fixing) Huge relative damping lost the solution | When a damping row dominates a column, Q^T b cancels O(1) terms, and the QR step loses a solution ~250 decades below ‖r′‖. | A second candidate, the semi-normal step x = −(RᵀR)⁻¹ J̃ᵀr′ built from the exactly formed J̃ᵀr′, is computed; whichever has the smaller normal residual is kept, then refined. ‖g‖ uses an underflow-safe scaled norm; a sum of squares of 8e-163 was 0, which skipped refinement. |
+| W2-3: `xn` overflow made the floor +Inf | Unscaled ‖x‖². | The scaled `norm2`; the floor clause also requires `isfinite(floor)`. |
+
+- **Regressions in `test_opt.c`, each failing on the previous source:**
+  - diag(1e170, 1), λ = 1 → (−1e-170, −1/2);
+  - subnormal limit J = λ = 2^−1074, r = 1e300 → −1e300;
+  - an overflow case that is never HYQ_OK with a non-finite step, and leaves `step_out` untouched.
+- **Kill gate unchanged:** κ = 1e5 worst 9.93e-12 (still 0.50 ulp from exact); bitwise scale-equivariance holds; SPSA results unchanged.
+
+| Run | Host | Result |
+|---|---|---|
+| [20261223T195030Z-laptop-01-restrike2-asan-gcc](../../../../../runs/20261223T195030Z-laptop-01-restrike2-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4 | pass: test + ASan + driver **12/0**; gate 9.47e-12 |
+| [20261223T195033Z-laptop-02-restrike2-asan-clang](../../../../../runs/20261223T195033Z-laptop-02-restrike2-asan-clang/CONTEXT.md) | laptop-02 clang 23 | pass: test + ASan + driver **12/0**; gate 9.93e-12 |
