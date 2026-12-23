@@ -2,11 +2,11 @@
 
 **Files:** `opt/src/cmaes_cobyla.c` (stubs replaced) and `opt/tests/test_cmaes_cobyla.c` (new). Nothing else was touched (`hyq_opt.c`, `test_opt.c`, the Makefile, CMake files and headers are unchanged). Pure C99 under `-Wshadow -Wstrict-prototypes`, with no mutable global state. `check_boundaries` is clean and there are no banned words.
 
-**Verdict: `fail`, pending a `01_brief` decision.** Two items need the brief owners; see [brief-amendment-request.md](brief-amendment-request.md):
-- **A1:** the 2,500-eval COBYLA Rosenbrock gate is beyond what COBYLA can do. Powell's own implementation misses it by 650×.
-- **A2:** two r004 `test_opt.c` checks assert the stub behaviour this round removes.
+**Verdict: `pass`.** Neon approved both amendments in `eff96dc` (see [brief-amendment-request.md](brief-amendment-request.md)):
+- **A1:** the COBYLA 4D Rosenbrock budget is now 12,000 evals, with ≥ 100× vs random at both 2,500 and 12,000 evals. The old 2,500-eval gate was missed by Powell's own implementation by 650×.
+- **A2:** the brief owner replaced the two r004 stub assertions in `test_opt.c` with non-NULL + destroy checks.
 
-All other gates pass on Air, laptop-01 and laptop-02. `test_cmaes_cobyla` gives **88 checks / 0 failures** under ASan, UBSan and LSan, and its trajectory hashes are bitwise identical on all three hosts.
+After the amendment, every gate passes on Air, laptop-01 and laptop-02, and `make -C opt test` runs both suites end to end. `test_cmaes_cobyla` gives **88 checks / 0 failures** under ASan, UBSan and LSan, and its trajectory hashes are bitwise identical on all three hosts.
 
 ## 1. Implementation
 
@@ -66,8 +66,8 @@ SPSA's default gains diverge (to about 1e38) on κ = 1e4, so the sweep makes it 
 | Rotated quadratic κ = 10, 4D | \|x − x*\| = 1.1e-6 in 216 evals | ≤ 1e-5 in 800 |
 | Rotated quadratic κ = 10, 5D | 8.2e-7 in 282 evals | ≤ 1e-5 in 800 |
 | Rotated quadratic κ = 10, 6D | 2.7e-6 in 311 evals | ≤ 1e-5 in 800 |
-| Rosenbrock 4D at 2,500 evals | f = 2.53e-2 (random 17.9: ≥ 100× holds) | **≤ 1e-4: NOT met (A1)** |
-| Rosenbrock 4D at 12,000 evals (proposed) | f = 2.52e-5 (random 4.99) | ≤ 1e-4 |
+| Rosenbrock 4D at 2,500 evals | f = 2.53e-2 (random 17.9) | ≥ 100× vs random (A1) |
+| Rosenbrock 4D at 12,000 evals | f = 2.52e-5 (random 4.99) | ≤ 1e-4 and ≥ 100× vs random (A1) |
 | n = 1 | x = 0.3 to 1e-7 | converges |
 
 ### Both
@@ -83,7 +83,7 @@ SPSA's default gains diverge (to about 1e38) on κ = 1e4, so the sweep makes it 
 | Validation (25 NULL cases) | each listed brief §1 / §2 condition returns NULL; `pop_size = 2` is accepted |
 
 ## 3. Disclosures
-1. **A1.** The COBYLA Rosenbrock 1e-4 level is gated at 12,000 evals, not 2,500 (see the request). The 2,500-eval figure is printed, and its ≥ 100× vs random check holds.
+1. **A1 (approved).** The COBYLA Rosenbrock 1e-4 level is gated at 12,000 evals, per the amended brief. Reference: SciPy 1.10.1 COBYLA first reaches 1e-4 at eval 18,360, and hyq_cobyla at eval 9,846.
 2. **Choices the brief leaves open.**
 
    | Choice | What I used |
@@ -96,7 +96,7 @@ SPSA's default gains diverge (to about 1e38) on κ = 1e4, so the sweep makes it 
    | Problem seeds | fixed |
 
    None of these read the optimum.
-3. **A2.** `make -C opt test` stops at `test_opt`, because of the two stub-contract assertions and their 1,928-byte leak, before it runs `test-cmaes-cobyla`. The new suite was therefore run through `make -C opt test-cmaes-cobyla-asan` and a direct `-O2` build.
+3. **A2 (resolved by the owner).** Before `eff96dc`, `make -C opt test` stopped at the two stub assertions in `test_opt` (and their 1,928-byte leak). After the owner's fix, `test_opt` passes all checks, and `test_cmaes_cobyla` gives 88/0 under `make -C opt test`, `test-asan`, `test-cmaes-cobyla-asan` (laptops) and `test-ubsan` (Air).
 4. **One defect of my own, caught by the fleet.** LeakSanitizer (laptop-01 only) caught a leak in my first test file: a stray construct-and-check line that never destroyed its object. I deleted the line and re-ran clean. The first laptop-01 run shows the report.
 
 ## 4. Runs
@@ -104,4 +104,7 @@ SPSA's default gains diverge (to about 1e38) on κ = 1e4, so the sweep makes it 
 - [laptop-02 clang, first run](../../../../../runs/20261223T233622Z-laptop-02-strike-clang/summary.md)
 - [laptop-01 gcc, final: `test_cmaes_cobyla` ASan+UBSan+LSan 88/0; `test_opt` 2 stub failures (A2)](../../../../../runs/20261223T233711Z-laptop-01-strike2-gcc/summary.md)
 - [laptop-02 clang, final: 88/0; `test_opt` 2 stub failures (A2)](../../../../../runs/20261223T233711Z-laptop-02-strike2-clang/summary.md)
+- [laptop-01 gcc, after amendment: `make -C opt test` + `test-asan` + `test-cmaes-cobyla-asan`, `test_opt` all passed, 88/0](../../../../../runs/20261223T234444Z-laptop-01-amended-gcc/summary.md)
+- [laptop-02 clang, after amendment: same targets, `test_opt` all passed, 88/0](../../../../../runs/20261223T234444Z-laptop-02-amended-clang/summary.md)
+- Air (no run record; local): `make -C opt test` and `test-ubsan test-cmaes-cobyla-ubsan`, `test_opt` all passed, 88/0.
 - Air: `-O2` 88/0 and UBSan + libgmalloc 88/0, run locally. Reference COBYLA numbers: SciPy 1.10.1 on laptop-01 (script inline in the request).

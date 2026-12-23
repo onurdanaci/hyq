@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T234444Z-laptop-01-amended-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r011-opt-cmaes-cobyla",
+  "commit": "eff96dc",
+  "exit_code": 0,
+  "elapsed_seconds": 5.199,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && make -C opt clean >/dev/null; make -C opt test CC=gcc 2>&1 | grep -E 'checks|passed|FAIL|rror'; make -C opt test-asan test-cmaes-cobyla-asan CC=gcc 2>&1 | grep -E 'checks|passed|FAIL|rror|Sanitizer'"
+}

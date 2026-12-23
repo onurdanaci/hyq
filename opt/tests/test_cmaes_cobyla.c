@@ -239,16 +239,15 @@ int main(void) {
             CHECK(r.rc == HYQ_OK && dd <= 1e-5 && r.evals <= 800, "cobyla quadratic %luD: |x - x*| %.3e <= 10 rhoend", (unsigned long)n, dd);
         }
     }
-    { /* COBYLA Rosenbrock 4D vs random. brief.md asks f <= 1e-4 in 2500 evals; Powell's reference COBYLA (SciPy 1.10.1,
-         same x0 = 0, rhobeg 0.5) reaches only 6.5e-2 there and first hits 1e-4 at eval 18360 (2D: 7876). The 2500-eval
-         number is printed and checked against random; the 1e-4 level is gated at the proposed 12000-eval budget
-         (see 02_strike/output/brief-amendment-request.md). */
+    { /* COBYLA Rosenbrock 4D (brief amendment A1, approved 2026-12-23): f <= 1e-4 in 12000 evals and >= 100x vs random at
+         both 2500 and 12000 evals. Powell's reference COBYLA (SciPy 1.10.1, same x0 = 0, rhobeg 0.5) reaches 6.5e-2 at
+         2500 and first hits 1e-4 at eval 18360 (2D: 7876). */
         prob p; double x0[8] = {0}; run_r r, r12; double rs, rs12;
         memset(&p, 0, sizeof(p)); p.kind = P_ROSEN; p.n = 4; p.scale = 1.0;
         r = run_cobyla(&p, x0, 2500, 0.5, 1e-7); rs = random_search(&p, x0, 2500, 2.0);
         r12 = run_cobyla(&p, x0, 12000, 0.5, 1e-8); rs12 = random_search(&p, x0, 12000, 2.0);
-        printf("cobyla Rosenbrock 4D: f = %.3e in %lu evals (brief gate 1e-4 NOT met; Powell reference 6.5e-02) | random %.3e\n", r.best, (unsigned long)r.evals, rs);
-        printf("cobyla Rosenbrock 4D: f = %.3e in %lu evals (proposed gate: 1e-4 in 12000) | random %.3e\n", r12.best, (unsigned long)r12.evals, rs12);
+        printf("cobyla Rosenbrock 4D: f = %.3e in %lu evals (Powell reference 6.5e-02) | random %.3e\n", r.best, (unsigned long)r.evals, rs);
+        printf("cobyla Rosenbrock 4D: f = %.3e in %lu evals (gate: 1e-4 in 12000) | random %.3e\n", r12.best, (unsigned long)r12.evals, rs12);
         CHECK(r.rc == HYQ_OK && rs >= 100.0 * r.best, "cobyla Rosenbrock 4D @2500: >= 100x vs random (%.3e vs %.3e)", r.best, rs);
         CHECK(r12.rc == HYQ_OK && r12.best <= 1e-4 && rs12 >= 100.0 * r12.best, "cobyla Rosenbrock 4D @12000: f %.3e <= 1e-4, >= 100x vs random", r12.best);
     }

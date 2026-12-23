@@ -114,3 +114,5 @@
 - [20261223T233622Z-laptop-02-strike-clang](20261223T233622Z-laptop-02-strike-clang/CONTEXT.md) - laptop-02 (r011-opt-cmaes-cobyla): strike-clang [3.467s] (pass)
 - [20261223T233711Z-laptop-01-strike2-gcc](20261223T233711Z-laptop-01-strike2-gcc/CONTEXT.md) - laptop-01 (r011-opt-cmaes-cobyla): strike2-gcc [3.816s] (pass)
 - [20261223T233711Z-laptop-02-strike2-clang](20261223T233711Z-laptop-02-strike2-clang/CONTEXT.md) - laptop-02 (r011-opt-cmaes-cobyla): strike2-clang [2.834s] (pass)
+- [20261223T234444Z-laptop-01-amended-gcc](20261223T234444Z-laptop-01-amended-gcc/CONTEXT.md) - laptop-01 (r011-opt-cmaes-cobyla): amended-gcc [5.199s] (pass)
+- [20261223T234444Z-laptop-02-amended-clang](20261223T234444Z-laptop-02-amended-clang/CONTEXT.md) - laptop-02 (r011-opt-cmaes-cobyla): amended-clang [4.516s] (pass)
