@@ -1,7 +1,7 @@
 ---
 title: "r003: Phase 1B Cache-Blocked Pauli-PTM & Density-Matrix Simulators"
 description: "Build libhyq_sim PTM_PAULI, DENSITY_MAT, and NATIVE_SV engines with exact noise math and WHT sampling"
-status: in-polemos
+status: done
 phase: "1"
 target_dir: "sim"
 strike_agent: "claude-opus-hitman"

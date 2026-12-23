@@ -1,6 +1,37 @@
 # r004 · `03_polemos` Cross-Vendor Audit (`opt/`)
 
-## RE-AUDIT #1 (2026-12-23, commits `54e7c34..a3393a8`)
+## RE-AUDIT #2 (2026-12-23, commit `b96dd8d`) — **FAIL**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 2 (`opt/src/hyq_opt.c` @ `b96dd8d`)
+**Verdict:** **FAIL.** **`12 hold, 1 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).
+
+### 1. Cross-Host Empirical Results (`opt/tests/test_polemos_opt.c`, 13 probes)
+
+| Host / Toolchain | Striker Suite | Polemos Probes | Broken Probe |
+|---|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS (`9.931e-12` worst NE) | **`12 hold, 1 broken`** | `P13` |
+| `laptop-01` (Ubuntu 22.04, GCC 11.4, ASan + UBSan) | PASS (`9.468e-12` worst NE) | **`12 hold, 1 broken`** | `P13` |
+| `laptop-02` (Clang, ASan + UBSan) | PASS (`9.931e-12` worst NE) | **`12 hold, 1 broken`** | `P13` |
+| `alice3` | *(SSH gateway timed out)* | pending | — |
+
+### 2. Wave-2 Fixes Verified
+- **W2-1 / `P11`, W2-2 / `P12`, W2-3 (`xn` overflow):** All three cleanly fixed (`step_out` written solely via `memcpy` after `isfinite` check, per-column augmented scaling + FMA-split damping + semi-normal candidate, scaled `norm2(x, n)` + `isfinite(floor_g)`). SPSA remains 100% clean.
+
+### 3. Two Narrow Remaining Blockers (~7 lines total in `opt/src/hyq_opt.c` @ `b96dd8d`)
+
+1. **[W3-1 / P13a,b] Per-column equilibration when `damping == 0.0` bypasses Brief §3's undamped rank check (`lines 282-290, 333`):**
+   - Measured (all 3 hosts): `BUG P13_gn_undamped_rank_and_wide_r  undamped diag(1, 1e-16) returned rc=0 s=(-1,-1e+16) (want HYQ_E_NUMERIC, untouched)`. Also lets rank-deficient 3x2 `J = {{1,1.1e-15},{1,2.3e-15},{1,1.1e-15}}, r={1,0.3,-1.3}` return `HYQ_OK` with `ne_rel = 0.1201`.
+   - Fix (3 lines): compute `(void)frexp(jmax, &ej);` and when `damping == 0.0` set `ec[k] = ej, dk[k] = 0.0, dl[k] = 0.0` for all `k`; use per-column `ec[k]` strictly when `damping > 0.0`.
+2. **[W3-2 / P13c] Scaling `r` by `rmx` alone flushes smaller `r[i]` to `0.0` on 330-decade `r` with `damping > 0` (`lines 264, 293`):**
+   - On `J = diag(1e-300, 1e30), r = {1e300, 1e-30}, damping = 1.0`, `rs[1]` underflows to `0.0` and returns `HYQ_OK` with `{-1.0, -0.0}` (`ne_rel = 0.7071`).
+   - Fix (4 lines, preserves bitwise scale-equivariance): track smallest nonzero `|r[i]|` (`rmin`); set `er = floor((er_hi + er_lo)/2)` clamped to `>= er_hi - 500`.
+
+### 4. Re-Run Gate
+Fix W3-1 and W3-2 in `opt/src/hyq_opt.c` (do not touch `include/hyq/*.h`). Re-run `sh opt/tests/run_polemos_opt.sh` -> **`13 hold, 0 broken`** on Air, `laptop-01` (GCC ASan+UBSan), and `laptop-02` (Clang ASan+UBSan).
+
+---
+
+## RE-AUDIT #1 (2026-12-23, commits `54e7c34..a3393a8` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike (`opt/src/hyq_opt.c` @ `8eecb5e`, `a3393a8`)
 **Verdict:** **FAIL.** **`10 hold, 2 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).

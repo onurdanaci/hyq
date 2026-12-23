@@ -680,7 +680,7 @@ static int p13_2q_long_gate_divzero_nan(void) {
     if (rc != HYQ_E_CALIBRATION) BUG("(b) LOCAL_DEPOL s0=s1=0 CP_STRICT returned %d instead of -7", rc);
 
     /* (c) LOCAL_DEPOL asymmetric s0>2, s1==0 (reachable, not sub-floor: qa=0 -> 0/0=NaN in standard quadratic!) */
-    T1[0] = 1000.0; T2[0] = 1000.0; T1[1] = 0.5; T2[1] = 0.5; t2[0] = 500.0; e2[0] = 0.70;
+    T1[0] = 1000.0; T2[0] = 1000.0; T1[1] = 0.5; T2[1] = 0.5; e1[1] = 0.02; t2[0] = 500.0; e2[0] = 0.70;
     b = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);
     opts.method = HYQ_SIM_DENSITY_MAT;
     bd = hyq_sim_noisy_new(&hw, &opts, mock_compile_cb, &mc, 1);

@@ -3,5 +3,5 @@
 
 - [r001: Phase 0 ICM Walk Test, C99 Core, and ABI Freeze](r001-phase0-polemos-freeze/CONTEXT.md) - Bootstrap ICM workspace + libhyq_core; cross-vendor cold Walk Test & red-team audit by Claude Opus (done)
 - [r002: Phase 1A Symbolic Compiler, 6-Step Pass Order & Qiskit C Spike](r002-compile-qiskit-spike/CONTEXT.md) - Build libhyq_compile 6-step pass pipeline, affine CSR angles, QASM3 export, and Qiskit C 2.6.3 linkage spike (in-polemos)
-- [r003: Phase 1B Cache-Blocked Pauli-PTM & Density-Matrix Simulators](r003-sim-pauli-engine/CONTEXT.md) - Build libhyq_sim PTM_PAULI, DENSITY_MAT, and NATIVE_SV engines with exact noise math and WHT sampling (in-polemos)
+- [r003: Phase 1B Cache-Blocked Pauli-PTM & Density-Matrix Simulators](r003-sim-pauli-engine/CONTEXT.md) - Build libhyq_sim PTM_PAULI, DENSITY_MAT, and NATIVE_SV engines with exact noise math and WHT sampling (done)
 - [r004: Phase 1C Ask/Tell SPSA & Damped Gauss-Newton Optimizer](r004-opt-spsa-gn/CONTEXT.md) - Build libhyq_opt SPSA and augmented-QR damped Gauss-Newton with strict ask/tell protocol (in-polemos)

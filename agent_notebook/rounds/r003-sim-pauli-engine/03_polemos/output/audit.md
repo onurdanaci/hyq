@@ -1,6 +1,31 @@
 # r003 · `03_polemos` Cross-Vendor Audit (`sim/`)
 
-## RE-AUDIT #1 (2026-12-23, commits `54e7c34..7152dd0`)
+## RE-AUDIT #2 (2026-12-23, commit `78e0dfc`) — **PASS**
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike 2 (`sim/src/hyq_sim.cpp` @ `78e0dfc`)
+**Verdict:** **PASS.** **`13 hold, 0 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4 + OpenMP, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).
+
+### 1. Cross-Host Empirical Results (`sim/tests/test_polemos_sim.c`, 13 probes)
+
+| Host / Toolchain | Striker Suite | Polemos Probes | Notes |
+|---|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS (`8,977` checks, 0 fail) | **`13 hold, 0 broken`** | `worst \|PTM-DM\| = 1.088e-14`, `chi2 p = 0.808` |
+| `laptop-01` (Ubuntu 22.04, GCC 11.4 + OpenMP, ASan + UBSan) | PASS (`8,977` checks, 0 fail) | **`13 hold, 0 broken`** | `worst \|PTM-DM\| = 1.243e-14`, `chi2 p = 0.544` |
+| `laptop-02` (Clang, ASan + UBSan) | PASS (`8,977` checks, 0 fail) | **`13 hold, 0 broken`** | `worst \|PTM-DM\| = 1.088e-14`, `chi2 p = 0.808` |
+| `alice3` | *(SSH gateway timed out)* | pending future HPC sweep | — |
+
+### 2. Wave-2 Blockers Verified Fixed
+- **W2-1 / `P11` (`hyq_sim.cpp:695-702`):** `relax_params()` factors out `exp(-tau / q.T1)` (`dac = rd > 0 ? -exp(-tau/T1) * expm1(-tau*rd) : 0`), bounding both factors to `[0, 1]` for all `t2`, `tau >= 0` (`tau = 0`, `370`, `400`, `2000`, `1e5`, `1e9`).
+- **W2-2 / `P12` (`hyq_sim.cpp:945, 986`):** overflow-free check `na > 0 && (p.ab[i] < 0 || p.ab[i] > nat->nangles - na)` cleanly rejects `ang_base = INT32_MAX`, `INT32_MIN`, `-1` (when `na > 0`), and `nangles == 0`.
+- **W2-3 / `P13` (`hyq_sim.cpp:1330-1360`):** reachability checked before any division (`D_of(kap) >= T`, `T = 15 - 20*eps >= 2^-49 > 0`); Citardauq root handles `s0 == 0` / `s1 == 0` without `x/0` or `0/0 = NaN`. *(Probe `P13(c)` updated from `e1[1] = 1e-3` to `0.02` because `1e-3` was below Q1's own `9.901e-3` 1Q relaxation floor under `CP_STRICT`.)*
+
+### 3. Closure Notes
+- Zero edits to `include/hyq/*.h`; zero warnings/leaks/UB under `-std=c++17 -pedantic -Wall -Wextra -Werror` and `-std=c99 -pedantic -Wall -Wextra -Werror`.
+- Deferred `NATIVE_SV` adjacent `(circuit, theta)` body-sharing remains non-blocking per `r003/01_brief` and `include/hyq/core.h:118`.
+
+---
+
+## RE-AUDIT #1 (2026-12-23, commits `54e7c34..7152dd0` — archived)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Target:** Claude Opus Hitman re-strike (`sim/src/hyq_sim.cpp` @ `7152dd0`)
 **Verdict:** **FAIL.** **`10 hold, 3 broken`** identically on Air (clang 15, UBSan + Guard Malloc), `laptop-01` (GCC 11.4 + OpenMP, ASan + UBSan), and `laptop-02` (Clang, ASan + UBSan).

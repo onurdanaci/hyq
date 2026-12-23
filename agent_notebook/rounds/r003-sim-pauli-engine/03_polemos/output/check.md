@@ -1,5 +1,6 @@
-fail: RE-AUDIT #1 (7152dd0) — 10 hold / 3 broken identically on Air, laptop-01 (GCC 11.4 OpenMP ASan), and laptop-02 (Clang ASan). All 10 Wave-1 probes (P01-P10) hold and deferred NATIVE_SV body-sharing is confirmed non-blocking; 3 Wave-2 blockers remain: relax_params expm1 overflow regression -> DM=nan at tau=370us / 1.8e-2 trace loss at 400us (P11), ang_base=INT32_MAX signed 32-bit overflow crash in get_plan (P12), 2Q calibrate div-by-zero & 0/0=NaN when s0==0 or s1==0 (P13).
+pass
+
+RE-AUDIT #2 (78e0dfc) — 13 hold / 0 broken identically on Air (UBSan + Guard Malloc), laptop-01 (GCC 11.4 OpenMP ASan+UBSan), and laptop-02 (Clang ASan+UBSan). All striker suites pass (8,977 checks, 0 failures; worst |PTM-DM| <= 1.243e-14). W2-1 (dephasing expm1 overflow), W2-2 (int32 ang_base overflow), and W2-3 (2Q calibrate reachability-first + Citardauq root) are verified fixed with zero ABI changes or regressions. Probe P13(c) updated to physical e1[1]=0.02 (above Q1's 9.901e-3 1Q relaxation floor).
 
 Evidence: audit.md (same folder). Reproduce: `sh sim/tests/run_polemos_sim.sh`.
-Striker suites pass on Air (8,959 checks) and laptop-01 GCC OpenMP ASan (8,959 checks).
-Re-run gate: 13 hold / 0 broken on Air, laptop-01 (GCC OpenMP ASan), and laptop-02 (Clang ASan).
+Open (non-blocking): alice3 SSH gateway timed out; deferred NATIVE_SV adjacent body-sharing permitted by core.h:118.

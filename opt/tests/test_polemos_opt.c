@@ -396,6 +396,29 @@ static int p12_gn_multiscale_damped_equilibration(void) {
     HOLDS("multi-scale damped equilibration accurate across 300-decade column spans");
 }
 
+/* P13: Undamped column-graded rank deficiency must return HYQ_E_NUMERIC; 330-decade r with damping > 0 must not underflow rs. */
+static int p13_gn_undamped_rank_and_wide_r(void) {
+    const double Ja[4] = {1.0, 0.0, 0.0, 1e-16}, ra[2] = {1.0, 1.0};
+    const double Jb[6] = {1.0, 1.1e-15, 1.0, 2.3e-15, 1.0, 1.1e-15}, rb[3] = {1.0, 0.3, -1.3};
+    const double Jc[4] = {1e-300, 0.0, 0.0, 1e30}, rc_v[2] = {1e300, 1e-30};
+    double s[2] = {42.0, 43.0};
+    int rc;
+
+    rc = hyq_gauss_newton_step(2, 2, Ja, ra, 0.0, s);
+    if (rc != HYQ_E_NUMERIC || s[0] != 42.0 || s[1] != 43.0)
+        BUG("undamped diag(1, 1e-16) returned rc=%d s=(%g,%g) (want HYQ_E_NUMERIC, untouched)", rc, s[0], s[1]);
+
+    rc = hyq_gauss_newton_step(3, 2, Jb, rb, 0.0, s);
+    if (rc != HYQ_E_NUMERIC)
+        BUG("undamped rank-def 3x2 returned rc=%d s=(%.3e, %.3e) with ne_rel~0.12 (want HYQ_E_NUMERIC)", rc, s[0], s[1]);
+
+    rc = hyq_gauss_newton_step(2, 2, Jc, rc_v, 1.0, s);
+    if (rc != HYQ_OK || fabs(s[0] + 1.0) > 1e-14 || fabs(s[1] + 1e-60) > 1e-73)
+        BUG("330-decade r with lam=1.0: rc=%d s=(%.16g, %.16g) want (-1.0, -1e-60)", rc, s[0], s[1]);
+
+    HOLDS("undamped rank check and 330-decade r damped solve accurate");
+}
+
 typedef struct { const char *name; int (*fn)(void); } probe_t;
 static const probe_t k_probes[] = {
     {"P01_gn_reflector_overflow", p01_gn_reflector_overflow},
@@ -409,7 +432,8 @@ static const probe_t k_probes[] = {
     {"P09_gn_boundaries", p09_gn_boundaries},
     {"P10_spsa_protocol_and_stats", p10_spsa_protocol_and_stats},
     {"P11_gn_isinf_lam_overflow", p11_gn_isinf_lam_overflow},
-    {"P12_gn_multiscale_damped_equilibration", p12_gn_multiscale_damped_equilibration}
+    {"P12_gn_multiscale_damped_equilibration", p12_gn_multiscale_damped_equilibration},
+    {"P13_gn_undamped_rank_and_wide_r", p13_gn_undamped_rank_and_wide_r}
 };
 
 int main(int argc, char **argv) {
