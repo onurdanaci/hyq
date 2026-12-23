@@ -50,3 +50,5 @@
 - [20261223T185038Z-laptop-01-restrike-asan-gcc](20261223T185038Z-laptop-01-restrike-asan-gcc/CONTEXT.md) - laptop-01 (r004-opt-spsa-gn): restrike-asan-gcc [3.086s] (pass)
 - [20261223T185041Z-laptop-02-restrike-asan-clang](20261223T185041Z-laptop-02-restrike-asan-clang/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): restrike-asan-clang [7.795s] (fail)
 - [20261223T185313Z-laptop-02-restrike-asan-clang](20261223T185313Z-laptop-02-restrike-asan-clang/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): restrike-asan-clang [3.097s] (pass)
+- [20261223T185604Z-laptop-01-restrike-asan-gcc-omp](20261223T185604Z-laptop-01-restrike-asan-gcc-omp/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): restrike-asan-gcc-omp [24.831s] (pass)
+- [20261223T185629Z-laptop-02-restrike-asan-clang](20261223T185629Z-laptop-02-restrike-asan-clang/CONTEXT.md) - laptop-02 (r003-sim-pauli-engine): restrike-asan-clang [12.551s] (pass)

@@ -110,3 +110,29 @@
 - **`twirl_samples>0`** is tested for plumbing only: the mock does not apply Pauli dressings, so sample-average convergence to the exact twirl is not measured here. It needs `compile/`'s real twirl, which is a candidate cross-library test after both rounds land.
 - **Extra exported symbol:** `hyq_sim__debug_counts` (test-only introspection of fused-op counts). It is not in any header and does not change the ABI.
 - **alice3** was not run: `ssh-gw.alice.universiteitleiden.nl:22` timed out all afternoon. laptop-01 and laptop-02 cover the brief's "`laptop-01`/`laptop-02`/`alice3`".
+
+---
+
+## Re-strike 1 (after Carbon `03_polemos` fail @ `54e7c34`: 3 hold / 7 broken)
+
+All fixes are in `sim/src/hyq_sim.cpp`; no header was touched. Carbon's driver `sh sim/tests/run_polemos_sim.sh` now gives **10 hold / 0 broken**.
+
+| Blocker | Fix |
+|---|---|
+| #1 P01: Kraus cancellation at T2 = 2·T1 | `relax_params` now returns δ = a − c² = e^(−2τ/t2)·expm1(τ(2/t2 − 1/T1)), clipped at ≥ 0. `kraus_relax` uses s = (1−c)² + δ and AD − c² = δ + ud, both sums of non-negative terms. PTM-vs-DM parity improved from 1.75e-14 to 1.04e-14. |
+| #2 P02: over-rotation denominator ≤ 0 or non-monotone | λ = target/D(1) only when D(1) ≥ target > 0; every other case, D ≤ 0 included, goes to the CP policy (STRICT names the floor, CLIP uses λ=1). RESCALE takes the **largest** κ ∈ [0,1] with D(κ) ≥ target (4096-point scan from κ=1 down, then bisection), and sets λ = target/D(κ) exactly. λ is always in (0,1], so there is no p > 1 and no division by zero. |
+| #3 P03: twirl billing and freeze | `cost_of` compiles and bills every one of the `twirl_samples` instances (5 circuits / 30 2Q in the probe), so `quote()` sees compile failures on any sample. The `twirl_inst` key now includes `req->id` and the item index (traps.md #8). Quote and run of the same request compile identical instances. |
+| #4 P04: O(shots) allocation | The per-item cap of 2^32 shots is checked in `check_item`, so `quote()` and `run()` agree (both −1 at 2^61+1). COUNTS and the diagonal-AVERAGES batch use a `std::map` histogram, so memory scales with distinct outcomes. |
+| #5 P05: CSR and layout validation | Rejected now: `ptr[0] ≠ 0`, non-monotone `ptr`, non-finite `off`/`coef`, `nlogical > nphysical`, `nangles < 0`, and a non-injective `layout`. All return `HYQ_E_BACKEND` with a message. |
+| #6 P06: non-finite inputs | A non-finite angle `scale` or `shift` returns `HYQ_E_ARG`. A non-finite `temperature_k` gives a sticky −7 naming the qubit; `≤ 0` still means T=0, per `device.h`. |
+| #7 P10 and advisories | Diagonal variance is now two-pass over the weighted histogram (1e8·I + Z0: 2.439e-4 vs exact 2.441e-4). Bernoulli and analytic-Gaussian draws use domain-separated `key6` streams, so bit packing can no longer make them collide. `expect_ro` enumerates only qubits with h ≠ 0, which also removes the silent 0 for supports ≥ 63. **Not done:** `NATIVE_SV` sharing of body evolution across adjacent items (performance only; deferred). |
+
+### Re-strike runs
+| Run | Host | Result |
+|---|---|---|
+| [20261223T185604Z-laptop-01-restrike-asan-gcc-omp](../../../../../runs/20261223T185604Z-laptop-01-restrike-asan-gcc-omp/CONTEXT.md) | laptop-01 gcc 11.4 + OpenMP | pass: `make test`, `test-asan`, and `run_polemos_sim.sh` (ASan+UBSan) **10 hold / 0 broken**; 8959 checks, 0 failures; parity 1.53e-14; χ² p = 0.544 |
+| [20261223T185629Z-laptop-02-restrike-asan-clang](../../../../../runs/20261223T185629Z-laptop-02-restrike-asan-clang/CONTEXT.md) | laptop-02 Homebrew clang 23 | pass: same three steps, **10 hold / 0 broken**; parity 1.04e-14; χ² p = 0.808 |
+
+- **Air (clang 15):** `make -C sim test` passes; `run_polemos_sim.sh` with UBSan and Guard Malloc gives 10/0; `check_boundaries.py` passes.
+- **χ² baselines:** the χ² p-value differs by build (0.808 on Apple/Homebrew clang -O2/-O3, 0.544 with gcc+OpenMP). The **pre-fix** source built the same way on the Air also gives 0.808, so the re-strike did not change the sampling. The original report's 0.65 came from another build.
+- **Open:** alice3 unreachable.

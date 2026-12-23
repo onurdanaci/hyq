@@ -20,6 +20,7 @@
 #include <exception>
 #include <new>
 #include <string>
+#include <map>
 #include <vector>
 #ifdef _OPENMP
 #include <omp.h>
@@ -42,6 +43,11 @@ uint64_t smix(uint64_t x) {
     return x ^ (x >> 31);
 }
 uint64_t key4(uint64_t seed, uint64_t a, uint64_t b, uint64_t c) { return smix(smix(smix(smix(seed) ^ a) ^ b) ^ c); }
+// domain-separated 6-input key (distinct RNG streams can never collide through bit packing)
+uint64_t key6(uint64_t seed, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { return key4(key4(seed, a, b, c), d, e, 0x6b65793655ULL); }
+// per-item shot cap shared by quote() and run(): keeps the O(shots) sampling loops bounded and keyed draw
+// indices k < 2^32 (r003 polemos P04)
+const uint64_t MAX_SHOTS = 1ull << 32;
 double u01(uint64_t k) { return (double)(k >> 11) * (1.0 / 9007199254740992.0); }
 
 // ------------------------------------------------------------------ small matrices
@@ -193,18 +199,18 @@ RM ptm_udc(double u, double d, double c) {
     R[0] = 1; R[5] = c; R[10] = c; R[12] = d - u; R[15] = 1 - u - d;
     return R;
 }
-// identity-first Kraus set of the relaxation-only channel (p = 0); omc = 1 - c passed separately (expm1) so that
-// A*D - c^2 and s = A + D - 2c are formed without cancellation for short durations
-std::vector<CM> kraus_relax(double u, double d, double c, double omc) {
-    const double s = 2 * omc - u - d, num = omc * (2 - omc) - u - d + u * d;
+// identity-first Kraus set of the relaxation-only channel (p = 0). With A = 1-u, D = 1-d, c = 1-omc and
+// dac = a - c^2 >= 0 (a = exp(-tau/T1)), both A*D - c^2 = dac + u*d and s = A + D - 2c = omc^2 + dac are sums of
+// non-negative terms: no cancellation even at T2 == 2*T1 or for short durations (r003 polemos P01).
+std::vector<CM> kraus_relax(double u, double d, double dac, double omc) {
+    const double s = omc * omc + dac, num = dac + u * d;
     std::vector<CM> K;
     if (s < 1e-300) { K.push_back(cm_id(2)); return K; }
-    const double k0 = std::sqrt(std::max(0.0, num / s)), rs = std::sqrt(s);
+    const double k0 = std::sqrt(num / s), rs = std::sqrt(s);
     K.push_back(CM{k0, 0, 0, k0});
     K.push_back(CM{(omc - u) / rs, 0, 0, (d - omc) / rs});
     if (u > 0) K.push_back(CM{0, 0, std::sqrt(u), 0});
     if (d > 0) K.push_back(CM{0, std::sqrt(d), 0, 0});
-    (void)c;
     return K;
 }
 std::vector<CM> kraus_depol(int k, double p) {
@@ -540,8 +546,10 @@ int check_circuit(Impl *s, const hyq_circuit *c, int maxq) {
             if (o.q[0] < 0 || o.q[0] >= c->nqubits) return fail(s, HYQ_E_ARG, "qubit out of range");
             if (is2q(o.gate) && (o.q[1] < 0 || o.q[1] >= c->nqubits || o.q[1] == o.q[0])) return fail(s, HYQ_E_ARG, "2Q qubit out of range");
         }
-        for (int k = 0; k < nang(o.gate); ++k)
+        for (int k = 0; k < nang(o.gate); ++k) {
             if (o.a[k].param >= c->nparams) return fail(s, HYQ_E_ARG, "angle param >= nparams");
+            if (!std::isfinite(o.a[k].scale) || !std::isfinite(o.a[k].shift)) return fail(s, HYQ_E_ARG, "non-finite angle scale/shift");
+        }
     }
     return HYQ_OK;
 }
@@ -683,10 +691,13 @@ void dm_superop(std::vector<cd> &v, int n, const CM &S, int k, const int *qs) {
 CM embed_kraus_2q(const CM &K1, int wire) { return wire == 0 ? cm_kron(K1, cm_id(2)) : cm_kron(cm_id(2), K1); }
 std::vector<CM> embed_set(const std::vector<CM> &K, int wire) { std::vector<CM> r; for (const CM &k : K) r.push_back(embed_kraus_2q(k, wire)); return r; }
 
-void relax_params(const QCal &q, double tau, double t2, double &u, double &d, double &c, double &omc) {
+// relaxation-only parameters for duration tau; dac = exp(-tau/T1) - exp(-2 tau/t2) formed as
+// exp(-2 tau/t2) * expm1(tau (2/t2 - 1/T1)) (>= 0 whenever t2 <= 2 T1; clipped at 0 otherwise)
+void relax_params(const QCal &q, double tau, double t2, double &u, double &d, double &dac, double &omc) {
     const double oma = -std::expm1(-tau / q.T1);
-    omc = -std::expm1(-tau / t2); c = 1.0 - omc;
+    omc = -std::expm1(-tau / t2);
     u = q.pe * oma; d = (1 - q.pe) * oma;
+    dac = std::max(0.0, std::exp(-2.0 * tau / t2) * std::expm1(tau * (2.0 / t2 - 1.0 / q.T1)));
 }
 
 void dm_run(Impl *s, const std::vector<BOp> &ops, int n, bool noisy, bool twirl_exact, std::vector<cd> &v) {
@@ -789,22 +800,27 @@ struct Ctx {
     std::vector<double> g, h, ru, rd;  // readout per logical
 };
 
+// readout-dressed <P>: qubits with h == 0 always stay in the expanded support T (weight g); only the "free"
+// qubits (h != 0) are enumerated, 2^free subsets instead of 2^|supp| (r003 polemos #7)
 double expect_ro(const State &st, const Ctx &cx, uint64_t x, uint64_t z) {
     const uint64_t S = x | z;
-    std::vector<int> qs;
-    for (int k = 0; k < cx.nl; ++k) if ((S >> k) & 1ull) qs.push_back(k);
-    uint64_t must = 0;  // qubits with h == 0 must stay in T
-    for (int k : qs) if (cx.h[k] == 0.0) must |= 1ull << k;
+    std::vector<int> fr;
+    uint64_t must = 0;
+    double wm = 1.0;
+    for (int k = 0; k < cx.nl; ++k) {
+        if (!((S >> k) & 1ull)) continue;
+        if (cx.h[k] == 0.0) { must |= 1ull << k; wm *= cx.g[k]; } else fr.push_back(k);
+    }
+    const int m = (int)fr.size();
+    if (m >= 63) return std::nan("");  // unreachable: readout-dressed simulation is limited to <= 26 qubits
     double tot = 0.0;
-    const int m = (int)qs.size();
-    const uint64_t subsets = m >= 63 ? 0 : (1ull << m);
-    for (uint64_t t = 0; t < subsets; ++t) {
-        uint64_t T = 0; double w = 1.0;
+    for (uint64_t t = 0; t < (1ull << m); ++t) {
+        uint64_t T = must; double w = wm;
         for (int j = 0; j < m; ++j) {
-            if ((t >> j) & 1) { T |= 1ull << qs[j]; w *= cx.g[qs[j]]; }
-            else w *= cx.h[qs[j]];
+            if ((t >> j) & 1) { T |= 1ull << fr[j]; w *= cx.g[fr[j]]; }
+            else w *= cx.h[fr[j]];
         }
-        if ((T & must) != must || w == 0.0) continue;
+        if (w == 0.0) continue;
         uint64_t lx = 0, lz = 0;
         for (int k = 0; k < cx.nl; ++k) if ((T >> k) & 1ull) {
             if ((x >> k) & 1ull) lx |= 1ull << cx.lmap[k];
@@ -883,6 +899,7 @@ int check_item(Impl *s, const hyq_item &it, int maxq) {
     if (it.kind != HYQ_AVERAGES && it.kind != HYQ_COUNTS && it.kind != HYQ_EXACT_STATE)
         return fail(s, HYQ_E_UNSUPPORTED, "unsupported request kind " + std::to_string(it.kind));
     if (it.kind == HYQ_COUNTS && it.shots == 0) return fail(s, HYQ_E_ARG, "HYQ_COUNTS requires shots > 0");
+    if (it.shots > MAX_SHOTS) return fail(s, HYQ_E_ARG, "shots=" + std::to_string(it.shots) + " exceeds the per-item cap 2^32");
     if (it.kind == HYQ_EXACT_STATE && s->noisy) return fail(s, HYQ_E_UNSUPPORTED, "HYQ_EXACT_STATE is unavailable on a noisy simulator");
     if (it.kind == HYQ_EXACT_STATE && s->method != HYQ_SIM_NATIVE_SV) return fail(s, HYQ_E_UNSUPPORTED, "HYQ_EXACT_STATE requires HYQ_SIM_NATIVE_SV");
     if (it.kind == HYQ_AVERAGES) {
@@ -924,7 +941,8 @@ int get_plan(Impl *s, const hyq_item &it, uint64_t inst, const Plan **out) {
     const int st = s->cb(s->compiler, b, t, it.fold, inst, &nat);
     if (st < 0 || !nat) return fail(s, st < 0 ? st : HYQ_E_BACKEND, "compile_cb failed (" + std::to_string(st) + ")");
     // validate compiled output against the calibrated device
-    if (nat->nphysical < 1 || nat->nphysical > s->nq || nat->nlogical != b->nqubits || nat->nparams != b->nparams || !nat->layout)
+    if (nat->nphysical < 1 || nat->nphysical > s->nq || nat->nlogical != b->nqubits || nat->nlogical > nat->nphysical ||
+        nat->nparams != b->nparams || !nat->layout || nat->nangles < 0)
         return fail(s, HYQ_E_BACKEND, "compiled native shape mismatch");
     if (nat->nops > 0 && (!nat->gate || !nat->q0 || !nat->q1 || !nat->ang_base || !nat->op_flags)) return fail(s, HYQ_E_BACKEND, "compiled native arrays NULL");
     Plan p;
@@ -939,10 +957,16 @@ int get_plan(Impl *s, const hyq_item &it, uint64_t inst, const Plan **out) {
     if (nat->nangles > 0) {
         if (!nat->ptr || !nat->off) return fail(s, HYQ_E_BACKEND, "compiled native angle arrays NULL");
         p.ptr.assign(nat->ptr, nat->ptr + nat->nangles + 1); p.off.assign(nat->off, nat->off + nat->nangles);
+        // CSR shape: ptr[0] == 0 and non-decreasing (r003 polemos P05)
+        if (p.ptr[0] != 0) return fail(s, HYQ_E_BACKEND, "compiled native CSR ptr[0] != 0");
+        for (size_t a = 0; a + 1 < p.ptr.size(); ++a)
+            if (p.ptr[a + 1] < p.ptr[a]) return fail(s, HYQ_E_BACKEND, "compiled native CSR ptr not monotone");
         const int32_t nt = p.ptr.back();
-        if (nt < 0 || (nt > 0 && (!nat->idx || !nat->coef))) return fail(s, HYQ_E_BACKEND, "compiled native CSR invalid");
+        if (nt > 0 && (!nat->idx || !nat->coef)) return fail(s, HYQ_E_BACKEND, "compiled native CSR invalid");
         p.idx.assign(nat->idx, nat->idx + nt); p.coef.assign(nat->coef, nat->coef + nt);
         for (int32_t k : p.idx) if (k < 0 || k >= p.nparams) return fail(s, HYQ_E_BACKEND, "compiled native param index out of range");
+        for (double v : p.off) if (!std::isfinite(v)) return fail(s, HYQ_E_BACKEND, "compiled native angle offset non-finite");
+        for (double v : p.coef) if (!std::isfinite(v)) return fail(s, HYQ_E_BACKEND, "compiled native angle coefficient non-finite");
     } else p.ptr.assign(1, 0);
     p.layout.assign(nat->layout, nat->layout + nat->nlogical);
     std::vector<char> used(p.nphys, 0);
@@ -962,7 +986,14 @@ int get_plan(Impl *s, const hyq_item &it, uint64_t inst, const Plan **out) {
         if (!std::isfinite(p.idle[2 * i]) || !std::isfinite(p.idle[2 * i + 1]) || p.idle[2 * i] < 0 || p.idle[2 * i + 1] < 0)
             return fail(s, HYQ_E_BACKEND, "compiled native idle_before invalid");
     }
-    for (int32_t l : p.layout) { if (l < 0 || l >= p.nphys) return fail(s, HYQ_E_BACKEND, "compiled layout out of range"); used[l] = 1; }
+    {
+        std::vector<char> seen(p.nphys, 0);  // the layout must be injective (distinct physical qubits)
+        for (int32_t l : p.layout) {
+            if (l < 0 || l >= p.nphys) return fail(s, HYQ_E_BACKEND, "compiled layout out of range");
+            if (seen[l]) return fail(s, HYQ_E_BACKEND, "compiled layout not injective (physical qubit " + std::to_string(l) + " repeated)");
+            seen[l] = 1; used[l] = 1;
+        }
+    }
     p.loc.assign(p.nphys, -1);
     for (int32_t q = 0; q < p.nphys; ++q) if (used[q]) { p.loc[q] = (int)p.act.size(); p.act.push_back(q); }
     const int lim = s->method == HYQ_SIM_DENSITY_MAT ? MAX_DM_Q : MAX_PTM_Q;
@@ -989,12 +1020,15 @@ void bind_plan(const Plan &p, const double *theta, std::vector<BOp> &out) {
     }
 }
 
-uint64_t twirl_inst(const Impl *s, const hyq_item &it, int32_t sample) {
-    return 1 + (key4(s->seed ^ 0x7717u, it.circuit->id, (it.tail ? it.tail->id : 0) ^ ((uint64_t)it.fold << 48), (uint64_t)sample) & 0x7fffffffffffffffULL);
+// twirl instance keyed on (seed, request id, item index, circuit, tail, fold, sample): every request draws fresh
+// twirls (traps.md #8), and quote() / run() of the same request compile the same instances
+uint64_t twirl_inst(const Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, int32_t sample) {
+    const uint64_t h = key4(s->seed ^ 0x7717u, it.circuit->id, (it.tail ? it.tail->id : 0) ^ ((uint64_t)it.fold << 48), (uint64_t)sample);
+    return 1 + (key4(h, req_id, (uint64_t)item_idx, 0x7177u) & 0x7fffffffffffffffULL);
 }
 
 // simulate one item into State (+ context)
-int simulate(Impl *s, const hyq_item &it, State &st, Ctx &cx) {
+int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, State &st, Ctx &cx) {
     const hyq_circuit *c = it.circuit;
     if (!s->noisy) {
         std::vector<BOp> ops;
@@ -1020,7 +1054,7 @@ int simulate(Impl *s, const hyq_item &it, State &st, Ctx &cx) {
     const bool exact = s->o.twirl_samples == 0;
     for (int smp = 0; smp < ns; ++smp) {
         const Plan *p = nullptr;
-        const int rc = get_plan(s, it, exact ? 0 : twirl_inst(s, it, smp), &p);
+        const int rc = get_plan(s, it, exact ? 0 : twirl_inst(s, req_id, item_idx, it, smp), &p);
         if (rc < 0) return rc;
         std::vector<BOp> ops; bind_plan(*p, it.theta, ops);
         const int n = (int)p->act.size();
@@ -1067,15 +1101,20 @@ int cost_of(Impl *s, const hyq_request *req, hyq_cost *cost) {
         if (cost->shots > UINT64_MAX - it.shots) return fail(s, HYQ_E_ARG, "total shots overflow");
         cost->shots += it.shots;
         if (s->noisy) {
-            const Plan *p = nullptr;
-            st = get_plan(s, it, s->o.twirl_samples == 0 ? 0 : twirl_inst(s, it, 0), &p);
-            if (st < 0) return st;
-            cost->two_qubit_gates += p->n2q;
+            // honesty rule #4: every sampled twirl instance is a separately compiled and executed circuit
+            const int ns = s->o.twirl_samples > 0 ? s->o.twirl_samples : 1;
+            for (int smp = 0; smp < ns; ++smp) {
+                const Plan *p = nullptr;
+                st = get_plan(s, it, s->o.twirl_samples == 0 ? 0 : twirl_inst(s, req->id, i, it, smp), &p);
+                if (st < 0) return st;
+                cost->two_qubit_gates += p->n2q;
+            }
+            cost->circuits += (uint64_t)ns;
         } else {
             cost->two_qubit_gates += (count2q_logical(it.circuit) + count2q_logical(it.tail)) * (uint64_t)it.fold;
+            cost->circuits += 1;
         }
     }
-    cost->circuits = req->nitems;
     return HYQ_OK;
 }
 
@@ -1094,7 +1133,7 @@ int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
         hyq_result &r = s->res[i];
         std::memset(&r, 0, sizeof(r));
         State stt; Ctx cx;
-        if ((st = simulate(s, it, stt, cx)) < 0) return st;
+        if ((st = simulate(s, req->id, i, it, stt, cx)) < 0) return st;
         uint32_t fl = s->noisy ? 0u : (uint32_t)HYQ_FLAG_NOISELESS;
         if (it.kind == HYQ_EXACT_STATE) {
             s->state[i].resize(2 * stt.v.size());
@@ -1102,17 +1141,13 @@ int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
             r.state = s->state[i].data(); fl |= HYQ_FLAG_EXACT;
         } else if (it.kind == HYQ_COUNTS) {
             Sampler sm(probs_ro(stt, cx));
-            std::vector<uint64_t> draws(it.shots);
-            for (uint64_t j = 0; j < it.shots; ++j) draws[j] = sm.draw(u01(key4(s->seed, req->id, i, j)));
-            std::sort(draws.begin(), draws.end());
-            for (uint64_t j = 0; j < it.shots;) {
-                uint64_t k = j; while (k < it.shots && draws[k] == draws[j]) ++k;
-                s->keys[i].push_back(draws[j]); s->counts[i].push_back(k - j); j = k;
-            }
+            std::map<uint64_t, uint64_t> hist;  // memory O(distinct outcomes), not O(shots)
+            for (uint64_t j = 0; j < it.shots; ++j) ++hist[sm.draw(u01(key4(s->seed, req->id, i, j)))];
+            for (const auto &kv : hist) { s->keys[i].push_back(kv.first); s->counts[i].push_back(kv.second); }
             r.nkeys = s->keys[i].size(); r.keys = s->keys[i].data(); r.counts = s->counts[i].data();
         } else {
             s->mean[i].assign(it.nobs, 0.0); s->var[i].assign(it.nobs, 0.0);
-            std::vector<double> zbatch;  // per-shot logical outcomes, lazily drawn
+            std::map<uint64_t, uint64_t> zhist;  // histogram of the shared per-shot Z-basis outcomes, lazily drawn
             for (size_t j = 0; j < it.nobs; ++j) {
                 const hyq_observable &ob = it.obs[j];
                 std::vector<double> ex(ob.nterms);
@@ -1128,25 +1163,27 @@ int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
                 if (s->o.analytic_shots == 1 && s->noisy) {
                     double v = 0.0;
                     for (size_t t = 0; t < ob.nterms; ++t) if (ob.terms[t].x | ob.terms[t].z) v += ob.terms[t].coeff * ob.terms[t].coeff * std::max(0.0, 1 - ex[t] * ex[t]) / sh;
-                    const double u1 = std::max(1e-300, u01(key4(s->seed, req->id, i, (3ull << 60) | (2 * j)))), u2 = u01(key4(s->seed, req->id, i, (3ull << 60) | (2 * j + 1)));
+                    const double u1 = std::max(1e-300, u01(key6(s->seed ^ 0xA7A1u, req->id, i, j, 0, 0))), u2 = u01(key6(s->seed ^ 0xA7A1u, req->id, i, j, 1, 0));
                     s->mean[i][j] = m + std::sqrt(v) * std::sqrt(-2 * std::log(u1)) * std::cos(2 * PI * u2);
                     s->var[i][j] = v; fl |= HYQ_FLAG_SYNTHETIC_SHOTS;
                 } else if (diag) {
-                    if (zbatch.empty()) {
+                    if (zhist.empty()) {
                         Sampler sm(probs_ro(stt, cx));
-                        zbatch.resize(it.shots);
-                        for (uint64_t k = 0; k < it.shots; ++k) zbatch[k] = (double)sm.draw(u01(key4(s->seed, req->id, i, k)));
+                        for (uint64_t k = 0; k < it.shots; ++k) ++zhist[sm.draw(u01(key4(s->seed, req->id, i, k)))];
                     }
-                    double sum = 0, sum2 = 0;
-                    for (uint64_t k = 0; k < it.shots; ++k) {
-                        const uint64_t bits = (uint64_t)zbatch[k];
+                    // two-pass weighted mean / variance over distinct outcomes (no sum-of-squares cancellation, P10)
+                    std::vector<double> vals; vals.reserve(zhist.size());
+                    double sum = 0;
+                    for (const auto &kv : zhist) {
                         double val = 0;
-                        for (size_t t = 0; t < ob.nterms; ++t) val += ob.terms[t].coeff * ((popc(ob.terms[t].z & bits) & 1) ? -1.0 : 1.0);
-                        sum += val; sum2 += val * val;
+                        for (size_t t = 0; t < ob.nterms; ++t) val += ob.terms[t].coeff * ((popc(ob.terms[t].z & kv.first) & 1) ? -1.0 : 1.0);
+                        vals.push_back(val); sum += (double)kv.second * val;
                     }
                     const double mu = sum / sh;
+                    double ss = 0; size_t q = 0;
+                    for (const auto &kv : zhist) { const double dv = vals[q++] - mu; ss += (double)kv.second * dv * dv; }
                     s->mean[i][j] = mu;
-                    s->var[i][j] = it.shots > 1 ? std::max(0.0, (sum2 - sh * mu * mu) / (sh - 1)) / sh : 0.0;
+                    s->var[i][j] = it.shots > 1 ? ss / (sh - 1) / sh : 0.0;
                 } else {
                     double mu = 0, v = 0;
                     for (size_t t = 0; t < ob.nterms; ++t) {
@@ -1154,7 +1191,7 @@ int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
                         if (!(ob.terms[t].x | ob.terms[t].z)) { mu += c; continue; }
                         const double pp = std::min(1.0, std::max(0.0, (1 + ex[t]) / 2));
                         uint64_t plus = 0;
-                        for (uint64_t k = 0; k < it.shots; ++k) plus += u01(key4(s->seed, req->id, i, ((uint64_t)(j + 1) << 48) ^ ((uint64_t)t << 32) ^ k)) < pp;
+                        for (uint64_t k = 0; k < it.shots; ++k) plus += u01(key6(s->seed ^ 0xBE11u, req->id, i, j, t, k)) < pp;
                         const double est = (2.0 * (double)plus - sh) / sh;
                         mu += c * est; v += c * c * std::max(0.0, 1 - est * est) / sh;
                     }
@@ -1228,6 +1265,7 @@ void calibrate(Impl *s, const hyq_hardware *hw) {
         }
         if (!std::isfinite(c.t1) || c.t1 < 0) { std::snprintf(b, sizeof(b), "Q%d gate duration t1 invalid", (int)q); add(b); continue; }
         if (!(c.ru >= 0 && c.ru <= 1 && c.rd >= 0 && c.rd <= 1 && c.ru + c.rd < 1)) { std::snprintf(b, sizeof(b), "Q%d readout (ro_u=%g, ro_d=%g) invalid", (int)q, c.ru, c.rd); add(b); continue; }
+        if (!std::isfinite(hw->temperature_k)) { std::snprintf(b, sizeof(b), "Q%d temperature_k=%g is not finite", (int)q, hw->temperature_k); add(b); continue; }
         if (hw->temperature_k > 0 && hw->freq_ghz) {
             const double f = hw->freq_ghz[q];
             if (!fin_pos(f)) { std::snprintf(b, sizeof(b), "Q%d freq_ghz invalid", (int)q); add(b); continue; }
@@ -1249,20 +1287,26 @@ void calibrate(Impl *s, const hyq_hardware *hw) {
             const double a = std::exp(-kap * c.t1 / c.T1), bb = std::exp(-kap * c.t1 / c.T2);
             return o.overrot_axis == HYQ_OVERROT_XY ? bb + (a + bb) * cd_ : o.overrot_axis == HYQ_OVERROT_Z ? a + 2 * bb * cd_ : a + 2 * bb;
         };
-        const double target = 3 * (1 - 2 * eps);
-        double lam = target / denom(1.0);
-        if (lam > 1 + 1e-12) {
-            if (o.cp_policy == HYQ_CP_STRICT) {
-                std::snprintf(b, sizeof(b), "Q%d eps1=%.3e below relaxation floor %.3e (CP_STRICT)", (int)q, eps, (3 - denom(1.0)) / 6); add(b); continue;
-            } else if (o.cp_policy == HYQ_CP_CLIP_AER) lam = 1.0;
-            else {
-                if (denom(0.0) < target) { std::snprintf(b, sizeof(b), "Q%d eps1=%.3e unreachable by time rescaling", (int)q, eps); add(b); continue; }
-                double lo = 0, hi = 1;
-                for (int it = 0; it < 200; ++it) { const double mid = 0.5 * (lo + hi); if (denom(mid) > target) lo = mid; else hi = mid; }
-                c.kap1 = 0.5 * (lo + hi); lam = 1.0;
-            }
+        // lam * D(kap) = target with lam in (0, 1] (a depolarizing p = 1 - lam in [0, 1)); D(1) <= 0 (strong
+        // over-rotation) or D(1) < target leaves the relaxation floor, handled by the CP policy (r003 polemos P02)
+        const double target = 3 * (1 - 2 * eps), d1 = denom(1.0);
+        double lam;
+        if (d1 >= target) lam = target / d1;  // target > 0, so d1 > 0 here
+        else if (o.cp_policy == HYQ_CP_STRICT) {
+            std::snprintf(b, sizeof(b), "Q%d eps1=%.3e below relaxation floor %.3e (CP_STRICT)", (int)q, eps, (3 - d1) / 6); add(b); continue;
+        } else if (o.cp_policy == HYQ_CP_CLIP_AER) lam = 1.0;
+        else {
+            // D(kap) = a(kap) + w b(kap) is a sum of two exponentials and need not be monotone: take the largest
+            // kap in [0, 1] with D(kap) >= target (grid scan from kap = 1 down, then bisection on the crossing)
+            const int G = 4096;
+            int gi = -1;
+            for (int i = G; i >= 0; --i) if (denom((double)i / G) >= target) { gi = i; break; }
+            if (gi < 0) { std::snprintf(b, sizeof(b), "Q%d eps1=%.3e unreachable by time rescaling", (int)q, eps); add(b); continue; }
+            double lo = (double)gi / G, hi = gi == G ? lo : (double)(gi + 1) / G;
+            for (int it = 0; it < 200 && hi > lo; ++it) { const double mid = 0.5 * (lo + hi); if (denom(mid) >= target) lo = mid; else hi = mid; }
+            c.kap1 = lo; lam = target / denom(lo);
+            if (!(lam > 0.0) || lam > 1.0) lam = std::min(1.0, std::max(lam, 0.0));
         }
-        if (lam < -1.0 / 3 - 1e-12) { std::snprintf(b, sizeof(b), "Q%d eps1=%g exceeds the CP depolarizing bound", (int)q, eps); add(b); continue; }
         c.p1 = 1 - lam;
         double u, d, cc; composed_udc(c.kap1 * c.t1, c.T1, c.T2, c.pe, c.p1, o.noise_order, u, d, cc);
         c.N1 = ptm_udc(u, d, cc);
