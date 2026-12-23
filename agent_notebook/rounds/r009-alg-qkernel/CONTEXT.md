@@ -1,7 +1,7 @@
 ---
 title: "r009: Phase 3C Quantum Kernels (Fidelity, Projected, Swap-Test Helstrom)"
 description: "Build hyq_qkernel with exact adjoint fidelity, projected RBF, Blank et al. swap classifier, KRR, and SMO SVM"
-status: briefed
+status: in-polemos
 phase: "3"
 target_dir: "alg"
 strike_agent: "claude-opus-hitman"
