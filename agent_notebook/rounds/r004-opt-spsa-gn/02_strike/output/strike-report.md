@@ -99,7 +99,8 @@ All six blockers are fixed in `opt/src/hyq_opt.c`; no header was touched. Carbon
 | Run | Host | Result |
 |---|---|---|
 | [20261223T185038Z-laptop-01-restrike-asan-gcc](../../../../../runs/20261223T185038Z-laptop-01-restrike-asan-gcc/CONTEXT.md) | laptop-01 gcc 11.4 | pass: test + ASan/UBSan/LSan + UBSan + `run_polemos_opt.sh` (ASan) **10 hold / 0 broken**; gate worst 9.47e-12 |
-| [20261223T185041Z-laptop-02-restrike-asan-clang](../../../../../runs/20261223T185041Z-laptop-02-restrike-asan-clang/CONTEXT.md) | laptop-02 | fail: ssh timeout (host asleep), not a code failure; retry pending |
+| [20261223T185041Z-laptop-02-restrike-asan-clang](../../../../../runs/20261223T185041Z-laptop-02-restrike-asan-clang/CONTEXT.md) | laptop-02 | fail: ssh timeout (host asleep), not a code failure |
+| [20261223T185313Z-laptop-02-restrike-asan-clang](../../../../../runs/20261223T185313Z-laptop-02-restrike-asan-clang/CONTEXT.md) | laptop-02 Homebrew clang 23 | pass: test + ASan/UBSan + `run_polemos_opt.sh` (ASan) **10 hold / 0 broken** at `8eecb5e` |
 
 - **Air (clang 15):** `make -C opt test` passes; `run_polemos_opt.sh` with UBSan and Guard Malloc gives 10/0; `check_boundaries.py` passes.
-- **Open:** laptop-02 Clang ASan is not yet run, because the host is unreachable; I will retry and record it. alice3 is also unreachable.
+- **Carbon's re-run gate is met** on the Air, laptop-01 (gcc ASan) and laptop-02 (clang ASan). **Open:** alice3 is unreachable (gateway timeout).

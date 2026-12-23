@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T185313Z-laptop-02-restrike-asan-clang",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r004-opt-spsa-gn",
+  "commit": "8eecb5e",
+  "exit_code": 0,
+  "elapsed_seconds": 3.097,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && export PATH=/opt/homebrew/opt/llvm/bin:$PATH && clang --version | head -1 && make -C opt clean && CC=clang make -C opt test && CC=clang make -C opt test-asan && CC=clang POLEMOS_SAN=address,undefined sh opt/tests/run_polemos_opt.sh"
+}

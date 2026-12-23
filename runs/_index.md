@@ -49,3 +49,4 @@
 - [20261223T184504Z-laptop-01-polemos-probes-asan-gcc-omp-v2](20261223T184504Z-laptop-01-polemos-probes-asan-gcc-omp-v2/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): polemos-probes-asan-gcc-omp-v2 [8.474s] (fail)
 - [20261223T185038Z-laptop-01-restrike-asan-gcc](20261223T185038Z-laptop-01-restrike-asan-gcc/CONTEXT.md) - laptop-01 (r004-opt-spsa-gn): restrike-asan-gcc [3.086s] (pass)
 - [20261223T185041Z-laptop-02-restrike-asan-clang](20261223T185041Z-laptop-02-restrike-asan-clang/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): restrike-asan-clang [7.795s] (fail)
+- [20261223T185313Z-laptop-02-restrike-asan-clang](20261223T185313Z-laptop-02-restrike-asan-clang/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): restrike-asan-clang [3.097s] (pass)
