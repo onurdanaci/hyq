@@ -43,3 +43,7 @@
 - [20261223T181500Z-laptop-02-strike-test-asan-clang21](20261223T181500Z-laptop-02-strike-test-asan-clang21/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): strike-test-asan-clang21 [2.491s] (pass)
 - [20261223T181530Z-laptop-01-strike-test-asan-gcc](20261223T181530Z-laptop-01-strike-test-asan-gcc/CONTEXT.md) - laptop-01 (r004-opt-spsa-gn): strike-test-asan-gcc [1.808s] (pass)
 - [20261223T181540Z-laptop-02-strike-final-asan-clang](20261223T181540Z-laptop-02-strike-final-asan-clang/CONTEXT.md) - laptop-02 (r004-opt-spsa-gn): strike-final-asan-clang [2.106s] (pass)
+- [20261223T184416Z-laptop-01-polemos-probes-asan-gcc](20261223T184416Z-laptop-01-polemos-probes-asan-gcc/CONTEXT.md) - laptop-01 (r004-opt-spsa-gn): polemos-probes-asan-gcc [1.019s] (fail)
+- [20261223T184417Z-laptop-01-polemos-probes-asan-gcc-omp](20261223T184417Z-laptop-01-polemos-probes-asan-gcc-omp/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): polemos-probes-asan-gcc-omp [8.252s] (fail)
+- [20261223T184426Z-laptop-01-polemos-probes-asan-gcc](20261223T184426Z-laptop-01-polemos-probes-asan-gcc/CONTEXT.md) - laptop-01 (r002-compile-qiskit-spike): polemos-probes-asan-gcc [22.898s] (fail)
+- [20261223T184504Z-laptop-01-polemos-probes-asan-gcc-omp-v2](20261223T184504Z-laptop-01-polemos-probes-asan-gcc-omp-v2/CONTEXT.md) - laptop-01 (r003-sim-pauli-engine): polemos-probes-asan-gcc-omp-v2 [8.474s] (fail)

@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T184426Z-laptop-01-polemos-probes-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r002-compile-qiskit-spike",
+  "commit": "100f602",
+  "exit_code": 1,
+  "elapsed_seconds": 22.898,
+  "command": "CC=gcc POLEMOS_SAN=address,undefined sh compile/tests/run_polemos_compile.sh"
+}

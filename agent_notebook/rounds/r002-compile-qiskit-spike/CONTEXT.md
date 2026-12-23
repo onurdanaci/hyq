@@ -1,7 +1,7 @@
 ---
 title: "r002: Phase 1A Symbolic Compiler, 6-Step Pass Order & Qiskit C Spike"
 description: "Build libhyq_compile 6-step pass pipeline, affine CSR angles, QASM3 export, and Qiskit C 2.6.3 linkage spike"
-status: briefed
+status: in-polemos
 phase: "1"
 target_dir: "compile"
 strike_agent: "claude-opus-hitman"
