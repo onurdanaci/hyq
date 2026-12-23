@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T202626Z-laptop-01-strike-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r005-alg-vqls",
+  "commit": "21da162",
+  "exit_code": 0,
+  "elapsed_seconds": 36.421,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && CC=gcc make -C alg test-vqls && CC=gcc make -C alg test-vqls-asan"
+}

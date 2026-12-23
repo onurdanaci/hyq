@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T202801Z-laptop-02-strike-root-ctest",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r005-alg-vqls",
+  "commit": "21da162",
+  "exit_code": 0,
+  "elapsed_seconds": 8.001,
+  "command": "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && cd ~/hyq_work/qiskit_scaluq_c && cmake -S . -B build/cmk005 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null && cmake --build build/cmk005 -j8 2>&1 | grep -E \"error|warning: \" ; cd build/cmk005 && ctest --output-on-failure -j4 2>&1 | tail -20"
+}

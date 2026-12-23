@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T203043Z-laptop-01-strike-final-asan-gcc",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r005-alg-vqls",
+  "commit": "21da162",
+  "exit_code": 0,
+  "elapsed_seconds": 36.57,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && CC=gcc make -C alg test-vqls 2>&1 | grep -E 'vqls (40x|random|refinement|purif|2000)|vqls checks|KILL' && CC=gcc make -C alg test-vqls-asan 2>&1 | grep -E 'vqls checks|KILL|ERROR|runtime error'; exit ${PIPESTATUS[0]}"
+}

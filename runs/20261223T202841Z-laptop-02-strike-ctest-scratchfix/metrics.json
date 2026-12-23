@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T202841Z-laptop-02-strike-ctest-scratchfix",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r005-alg-vqls",
+  "commit": "21da162",
+  "exit_code": 0,
+  "elapsed_seconds": 10.588,
+  "command": "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && rm -rf ~/hyq_work/ctfix && mkdir -p ~/hyq_work/ctfix && cd ~/hyq_work/qiskit_scaluq_c && tar cf - CMakeLists.txt include core compile sim opt alg | tar xf - -C ~/hyq_work/ctfix && cd ~/hyq_work/ctfix && printf \"enable_testing()\\n\" | cat - alg/CMakeLists.txt > alg/CMakeLists.fix && mv alg/CMakeLists.fix alg/CMakeLists.txt && echo \"scratch copy: enable_testing() prepended to alg/CMakeLists.txt\" && cmake -S . -B b -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null && cmake --build b -j8 2>&1 | grep -E \"error|warning: \"; cd b && ctest --output-on-failure -j4 -E icm_links_check 2>&1 | grep -E \"Test #|tests passed|vqls checks|KILL\""
+}

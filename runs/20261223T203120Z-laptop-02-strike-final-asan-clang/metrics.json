@@ -1,0 +1,10 @@
+{
+  "run_id": "20261223T203120Z-laptop-02-strike-final-asan-clang",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r005-alg-vqls",
+  "commit": "21da162",
+  "exit_code": 0,
+  "elapsed_seconds": 18.972,
+  "command": "cd ~/hyq_work/qiskit_scaluq_c && export PATH=/opt/homebrew/opt/llvm/bin:$PATH && CC=clang make -C alg test-vqls 2>&1 | grep -E 'vqls (40x|random|refinement|purif|2000)|vqls checks|KILL' && CC=clang make -C alg test-vqls-asan 2>&1 | grep -E 'vqls checks|KILL|ERROR|runtime error'"
+}
