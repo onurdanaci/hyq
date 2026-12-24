@@ -1,0 +1,48 @@
+# `hyq` Undergraduate Wiki & Concept Guide
+
+Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 ABI headers and shared mathematical specs. Every chapter starts with physical or algorithmic intuition, builds up through small worked examples, and cites the exact `hyq` header symbols and [known traps](../_shared/traps.md) that protect the codebase.
+
+> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`). Hardware calibration parsing (`cal`, planned for `r015`) and `QAOA` (`qaoa`, planned for `r016`) are upcoming/in-progress additions and are not documented as finalized APIs here.
+
+## Inputs
+
+- [ABI and C99 Interface Rules](../_shared/abi-rules.md)
+- [Pre-Simulation Gate & Noise-Channel Fusion Algebra](../_shared/noise-math.md)
+- [Scientific Honesty & Benchmark Control Rules](../_shared/honesty-rules.md)
+- [Known Traps Ledger](../_shared/traps.md)
+- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h)
+
+## Guided Reading Roadmap
+
+```mermaid
+flowchart LR
+    C1["01 Architecture & ABI"] --> C2["02 Compilation & Routing"]
+    C2 --> C3["03 Noise Physics & CP"]
+    C3 --> C4["04 Simulators (SV/PTM/SO/Traj)"]
+    C4 --> C5["05 Error Mitigation"]
+    C1 --> C6["06 Optimizers & Algorithms"]
+    C5 --> C6
+    C6 --> C7["07 Honesty & Reproducibility"]
+    C7 --> JT["Jupyter Tutorials (r018)"]
+```
+
+| Chapter | What you will learn | Primary sources |
+|---|---|---|
+| [01 — Architecture & ABI](01-architecture-and-abi.md) | Why a frozen C99 ABI (`HYQ_ABI = 3`), ask/tell inversion of control, library firewalls (`core`, `opt`, `alg`, `compile`, `sim`, `py`) | [core.h](../include/hyq/core.h), [abi-rules.md](../_shared/abi-rules.md) |
+| [02 — Compilation & Routing](02-compilation-and-routing.md) | Logical vs. physical qubits, heavy-hex / T-topology routing, affine symbolic angles, the mandatory 6-step pass order, virtual `RZ(0)` idle carriers, `qk_transpile` determinism | [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h) |
+| [03 — Noise Physics & Complete Positivity](03-noise-physics-and-cp.md) | Amplitude damping ($T_1$), dephasing ($T_2$ vs. $T_2^*$), thermal excitation ($p_e$), 1Q/2Q depolarizing, `ibmq_ourense` CP floor, `CP_STRICT` vs. `CLIP_AER` vs. `RESCALE_TIME` | [noise-math.md](../_shared/noise-math.md), [sim.h](../include/hyq/sim.h) |
+| [04 — Simulators: SV, PTM, Superop & Trajectories](04-simulators-sv-ptm-superop-traj.md) | Memory scaling & math of `NATIVE_SV`, `DENSITY_MAT`, `PTM_PAULI`, `SUPEROP_2N`, and `TRAJECTORIES`; why PTM shines for Pauli expectations while `vec(rho)` and trajectories shine for sampling | [sim.h](../include/hyq/sim.h), [noise-math.md](../_shared/noise-math.md) |
+| [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md) | Pauli twirling's 15 distinct rates, ZNE folding & equal-shot variance penalty, DD $T_2$ vs. $T_2^*$, spectator idles, readout mitigation on `AVERAGES` vs. `COUNTS`, Krylov degradation | [core.h](../include/hyq/core.h), [compile.h](../include/hyq/compile.h), [traps.md](../_shared/traps.md) |
+| [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, and `QKernel` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h) |
+| [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) | Honesty flags (`EXACT`, `SYNTHETIC_SHOTS`, `MITIGATED`, `ZNE_FALLBACK`), equal-budget classical controls, keyed stateless RNG, record/replay logs | [honesty-rules.md](../_shared/honesty-rules.md), [core.h](../include/hyq/core.h) |
+| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | Upcoming `r018` 6-notebook hands-on series (`4.1`–`4.6`) and 8-arm ZNE/DD/Twirl ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
+
+## Suggested Paths by Reader
+
+- **New undergraduate student:** Read chapters `01` → `03` → `04` → `05` → `06` in order, pausing on the worked examples.
+- **Debugging a noisy simulation:** Jump to [03 — Noise Physics](03-noise-physics-and-cp.md) and [05 — Error Mitigation](05-error-mitigation-zne-dd-twirl-ro.md), then check [traps.md](../_shared/traps.md).
+- **Writing a new algorithm or benchmark:** Read [01 — Architecture & ABI](01-architecture-and-abi.md) and [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) before touching any solver.
+
+## Do NOT load
+
+Do not load raw source trees (`sim/src/`, `compile/src/`, `alg/src/`), run logs, or calibration JSONs when reading this wiki for conceptual onboarding. Stay under ~8,000 tokens per step.

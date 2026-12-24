@@ -8,6 +8,7 @@ Standalone C/C++ quantum compilation, AOT channel-fused simulation, optimization
 |---|---|
 | `include/hyq/` | [Frozen C99 ABI headers](include/hyq/CONTEXT.md) (`core.h`, `device.h`, `opt.h`, `compile.h`, `sim.h`, `alg.h`) |
 | `core/` `compile/` `sim/` `opt/` `alg/` `cal/` `py/` | Linkable libraries; each has its own `CONTEXT.md`, `src/`, and `tests/` |
+| `glossary/` `wiki/` | [ICM Glossary](glossary/CONTEXT.md) & [undergrad pedagogical Wiki](wiki/CONTEXT.md) (`jupyter_tutorials/` ready for `r018`) |
 | `agent_notebook/` | [Polemos rounds & header proposals](agent_notebook/CONTEXT.md) (`01_brief` .. `04_aufhebung`) |
 | `map/` | [ICM System Map](map/AGENTS.md): C types (`objects/`), flows (`processes/`), blast radius (`effects/`) |
 | `hardware_configs/` | [QPU calibration library](hardware_configs/CONTEXT.md): daily IBM snapshots & synthetic topologies |
