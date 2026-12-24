@@ -83,11 +83,14 @@ flowchart LR
     CORE --> DEV
     DEV --> COMP
     DEV --> SIM
+    DEV --> CAL["cal (cal.h)"]
+    SIM --> CAL
     CORE --> PY
     ALG --> PY
     OPT --> PY
     COMP --> PY
     SIM --> PY
+    CAL --> PY
 ```
 
 | Library | Can include | Forbidden to include | Responsibility |
@@ -97,11 +100,10 @@ flowchart LR
 | `alg` | `core.h`, `opt.h`, `alg.h` | `device.h`, `compile.h`, `sim.h` | `VQE`, `VQLS`, `SKQD`, `RT-QKLS`, `HHL`, `QKernel` |
 | `compile` | `core.h`, `device.h`, `compile.h` | `sim.h`, `alg.h`, `opt.h`, `Python.h` | Qiskit C / TKET routing, folding, twirling, scheduling, DD |
 | `sim` | `core.h`, `device.h`, `sim.h` | `compile.h`, `alg.h`, `opt.h`, `qiskit.h`, `Python.h` | AOT fused SV, PTM, 2n-superop, density matrix, trajectories |
+| `cal` | `core.h`, `device.h`, `sim.h`, `cal.h` | `compile.h`, `alg.h`, `opt.h`, `qiskit.h`, `Python.h` | 4-format calibration parser, pre-fused noisy-gate superops, two-file cache ([cal.h](../include/hyq/cal.h), [cal.py](../py/hyq/cal.py)) |
 | `py` | Python `ctypes` mirrors | direct C++ linkage | Safe Python wrappers with borrow-counted handle lifetimes ([Trap #38](../_shared/traps.md)) |
 
-Crucially, `compile` and `sim` never `#include` each other—they communicate solely through `device.h` (`hyq_native` + `hyq_compile_fn`).
-
-*(Note: `cal` for hardware calibration JSON parsing is planned for `r015`, and `qaoa` is planned for `r016`.)*
+Crucially, `compile` and `sim` never `#include` each other—they communicate solely through `device.h` (`hyq_native` + `hyq_compile_fn`). `cal` (`r015`) is additive to `HYQ_ABI = 3` (`hyq_cal_bundle` is a forward-declared opaque handle) and plugs its effective `hyq_hardware` view into `compile` and `sim` unchanged. *(Only `qaoa` / `r016` remains planned.)*
 
 ## 4. Bit, Gate, and Memory Ownership Rules
 

@@ -78,6 +78,22 @@ On real IBM hardware—specifically **`ibmq_ourense` Q1 and Q4**—calibration d
 2. **Long-gate `s_q == 0` division by zero (Trap #25):** For very long gates ($t_2 / T_1 > 745$), $a$ and $b$ underflow so $s_q = 0$, causing `CORRELATED_DEPOL` division by zero and `LOCAL_DEPOL` `0/0 = NaN` that can bypass `CP_STRICT` checks. Always verify $(1+s_0)(1+s_1) - 1 \ge T_{\mathrm{dep}}$ (where $T_{\mathrm{dep}} = 15 - 20\epsilon_2$) *before* dividing, and use Citardauq's cancellation-free quadratic root for `LOCAL_DEPOL`:
    $$\lambda = \frac{2 T_{\mathrm{dep}}}{(s_0 + s_1) + \sqrt{(s_0 + s_1)^2 + 4 s_0 s_1 T_{\mathrm{dep}}}}$$
 
+## 5. Calibration Parsing & Pre-Fused Noisy-Gate Cache (`cal`)
+
+Building noise tables from scratch on every run is slow and error-prone when different QPU vendors use different JSON/CSV units. The additive `cal` library ([cal.h](../include/hyq/cal.h), Python wrapper `CalBundle` in [cal.py](../py/hyq/cal.py)) turns a calibration snapshot into an immutable `hyq_cal_bundle`:
+
+- **4 auto-detected formats (`hyq_cal_parse_file`, 128 MiB limit):**
+  1. `hyq` canonical `hardware.json`
+  2. IBM `backend_properties` JSON
+  3. Qiskit v2 `Target` / Runtime JSON (SI units: seconds and Hz)
+  4. IBM Quantum dashboard CSV
+- **Pre-fused noisy-gate superoperators & PTMs:** Computes `N_j` (1Q), untwirled/twirled `N_e` (2Q, `diag(diag(N_e))`), and odd-fold superoperators (`folds = {1, 3, 5}` default, up to `HYQ_CAL_MAX_FOLDS = 4`) for native 1Q (`HYQ_SX`, `HYQ_X`) and 2Q (`HYQ_CX`, `HYQ_CZ`, `HYQ_ECR`, `HYQ_SWAP`) gates.
+- **Direct plug-in via `hyq_cal_hardware(b)`:** Returns a bundle-owned `hyq_hardware` whose effective `T2`/`T2star` (capped at $2 T_1$ under `HYQ_CP_CLIP_AER`), `gst_ptm1 = N_j`, and `gst_ptm2 = N_e` plug straight into `hyq_compile_new` and `hyq_sim_noisy_new(..., HYQ_NOISE_DIRECT_PTM, ...)`. In Python, `b.hardware` is a borrow-counted `CalHardware` view ([Trap #38](../_shared/traps.md)).
+- **Two-file FNV-1a-64 cache (`hyq_cal_save_cache` / `hyq_cal_load_cache`):** Persists `<dir_path>/manifest.json` and `<dir_path>/gates.hyqcal` so repeated runs load pre-fused tables immediately without re-parsing.
+- **Parser & wrapper traps to watch:**
+  - **[Trap #46](../_shared/traps.md):** Never range-check a `double`-backed JSON integer with `x <= (double)INT64_MAX` (rounds up to `2^63`, causing C99 `float-cast-overflow` UB); guard `|x| <= 2^53` first, and never combine `ferror(f)` and `fclose(f)` with bitwise `|` (unsequenced read-after-free).
+  - **[Trap #47](../_shared/traps.md):** Never pre-coerce `ctypes` arguments with `int(x)` before `check_int()` (silently accepts `bool`/`float`/`str`), and skip fallback `rzz` error requirements in IBM Heron `Target` / `backend_properties` snapshots (`"error": null`) when `cz`/`ecr`/`cx` already calibrated the directed pair.
+
 ## Further Reading
 
 - Previous: [02 — Compilation & Routing](02-compilation-and-routing.md)

@@ -1,9 +1,9 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py).
 
-Note: `cal` (`r015`) bindings are excluded here pending closure of `r015`.
+For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). Only `qaoa` (`r016`) remains upcoming.
 
 ## 1. `_abi.py` — Library Loader & ABI Safety
 

@@ -1,8 +1,8 @@
-# Jupyter Tutorials — `r018` Landing Card (Upcoming)
+# Jupyter Tutorials — `r018` Hands-On Series (`4.1`–`4.6`)
 
-This folder will hold the upcoming **`r018` hands-on 6-notebook tutorial series** (`4.1`–`4.6`), designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
+This folder holds the **`r018` 6-notebook tutorial series**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
 
-> **Status:** Planned (`r018`). No tutorial notebooks exist yet in this directory. Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first while `cal` (`r015`) and `qaoa` (`r016`) complete.
+> **Status:** Wave 1 (`_tutorial_utils.py` + `4.3`–`4.6`) is **verified & Carbon `PASS`**. Wave 2 (`4.1` using `cal` `CalBundle`, `4.2` after `r016` `qaoa` closes) is next. Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
 
 ## Inputs
 
@@ -15,20 +15,19 @@ This folder will hold the upcoming **`r018` hands-on 6-notebook tutorial series*
 - [Scientific Honesty & Benchmark Control Rules](../../_shared/honesty-rules.md)
 - [Known Traps Ledger](../../_shared/traps.md)
 
-## Planned 6-Notebook Series (`r018`)
+## Tutorial Series (`r018`)
 
-| ID | Topic | Qubits | Primary Concepts Covered |
+| ID | File / Status | Qubits | Primary Concepts Covered |
 |---|---|---|---|
-| `4.1` | Frozen-oxygen $\text{H}_2\text{O}$ NP-Fabric `VQE` | 8Q | QWC Pauli grouping, optimizer comparison (`SPSA` / `CMA-ES` / `COBYLA`), equal-budget random control |
-| `4.2` | `QAOA` Max-Cut / Exact-Cover *(depends on `r016`)* | 8Q | Combinatorial cost Hamiltonians, `RZZ` decomposition before twirling |
-| `4.3` | `HHL` Linear Solver | 8Q | Signed two's-complement QPE Nyquist bound ($t_0 \le \pi / \|A\|_1$, Trap #40), survival probability & exact classical fidelity |
-| `4.4` | `VQLS` Linear Solver | 8Q | CSR sparse systems, bond-wise `RY`+`CZ` ansatz reachability (Trap #1), damped Gauss-Newton refinement |
-| `4.5` | `RT-QKLS` Real-Time Krylov Linear Solver | 8Q | Toeplitz vs. full overlaps, `S`-whitened normal equations (Trap #32), random subspace control |
-| `4.6` | $\text{H}_2\text{O}$ `QKD` / `SKQD` / `VQE` Comparison | 8Q | Symmetry-filtered bitstrings, equal-budget random bitstring control (Trap #17), `HYQ_COUNTS` readout caveats (Trap #42) |
+| Shared | [`_tutorial_utils.py`](_tutorial_utils.py) (**`PASS`**) | — | Pure `numpy`/`scipy`/`matplotlib` STO-3G $\text{H}_2\text{O}$ CAS(4e, 4o) integrals, 4Q QNP GateFabric (`QNP_PX`/`QNP_OR`), per-item `make_routed_readout_fix()`, 8-arm & 4-arm ablation runners |
+| `4.1` | Frozen-oxygen $\text{H}_2\text{O}$ QNP-Fabric `VQE` *(Wave 2 — ready using `cal`)* | 8Q | Real-vector Pauli-Liouville `CalBundle` PTMs, `HYQ_FLAG_SYNTHETIC_SHOTS` vs QWC cliques, 8-arm ablation |
+| `4.2` | `QAOA` Max-Cut / Exact-Cover *(Wave 2 — depends on `r016`)* | 8Q | Combinatorial cost Hamiltonians, `RZZ` decomposition before twirling |
+| `4.3` | [`03_hhl_8q_linear_system.ipynb`](03_hhl_8q_linear_system.ipynb) (**`PASS`**) | 8Q (+15Q) | Signed-QPE Nyquist bound ($t_0 \le \pi / \|A\|_1$, Trap #40), diagonal $Z$-basis `qpu_equivalent=True` 8-arm ablation, 15Q `HYQ_SIM_TRAJECTORIES` showcase |
+| `4.4` | [`04_vqls_8q_linear_system.ipynb`](04_vqls_8q_linear_system.ipynb) (**`PASS`**) | 8Q | $256\times 256$ non-symmetric PDE ($\kappa = 10.99$), answer-blind VQLS fit, 29-layout routed `ReadoutFix`, `purify_state=1 vs 0`, 151-draw random control |
+| `4.5` | [`05_rtqkls_8q_linear_system.ipynb`](05_rtqkls_8q_linear_system.ipynb) (**`PASS`**) | 8Q/9Q (+4Q) | TFIM resolvent ($\kappa = 95.84$), palindromic Strang `U_trot`, Trap #32 plug-in vs true error, 5-seed Trap #9 bias-vs-variance crossover |
+| `4.6` | [`06_qkd_skqd_vqe_h2o_8q.ipynb`](06_qkd_skqd_vqe_h2o_8q.ipynb) (**`PASS`**) | 8Q | $\text{H}_2\text{O}$ CAS(4e, 4o) `HF` vs `VQE` vs `SKQD` vs `QKD`, $C=70$ QWC `qpu_equivalent=True`, Trap #17 saturation, Trap #41 $\sqrt{5}$ check |
 
-## Planned 8-Arm ZNE / DD / Twirl Ablation Matrix
-
-Each applicable tutorial will evaluate the same fixed shot budget across the 8 combinations of Pauli twirling, Dynamical Decoupling (DD), and Zero-Noise Extrapolation (ZNE):
+## Unified 8-Arm ZNE / DD / Twirl Ablation Matrix
 
 | Arm | Pauli Twirl (`pauli_twirl_2q`) | DD (`dd_kind`, $T_2$ vs. $T_2^*$) | ZNE (`hyq_zne_new`) | What it isolates |
 |---|---|---|---|---|
@@ -41,12 +40,8 @@ Each applicable tutorial will evaluate the same fixed shot budget across the 8 c
 | 7 | Off | On | On | DD + untwirled ZNE |
 | 8 | On | On | On | Full mitigation stack (check equal-shot variance penalty, Traps #39 & #41) |
 
-## Verification Rules for Every Upcoming Notebook
+## Verification Rules for Every Notebook
 
-- Never run benchmarks solely at `shots = 0` (`HYQ_FLAG_EXACT`) when claiming QPU-like performance.
-- Display `hyq_report.flags` and `hyq_cost` prominently alongside every plot.
+- Execute end-to-end with zero cell errors and embedded plots; annotate `hyq_report.flags` and `hyq_cost` prominently.
+- Use per-item `make_routed_readout_fix()` for multi-circuit batches on `HYQ_AVERAGES`; omit ZNE and `ReadoutFix` on discrete `HYQ_COUNTS` (Trap #42).
 - Keep ZNE off by default for Krylov baselines (`SKQD`, `RT-QKLS`) per [Trap #9](../../_shared/traps.md).
-
-## Do NOT load
-
-Do not load raw source trees or unfinished `r015`/`r016` files when preparing this landing card.

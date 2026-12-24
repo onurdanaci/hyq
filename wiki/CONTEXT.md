@@ -2,7 +2,7 @@
 
 Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 ABI headers and shared mathematical specs. Every chapter starts with physical or algorithmic intuition, builds up through small worked examples, and cites the exact `hyq` header symbols and [known traps](../_shared/traps.md) that protect the codebase.
 
-> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`). Hardware calibration parsing (`cal`, planned for `r015`) and `QAOA` (`qaoa`, planned for `r016`) are upcoming/in-progress additions and are not documented as finalized APIs here.
+> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`) plus the additive calibration library `cal` (`r015`, [cal.h](../include/hyq/cal.h) + [cal.py](../py/hyq/cal.py)), which is now live. Only `QAOA` (`qaoa`, planned for `r016`) remains upcoming/in-progress and is not documented as a finalized API here.
 
 ## Inputs
 
@@ -10,7 +10,7 @@ Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 A
 - [Pre-Simulation Gate & Noise-Channel Fusion Algebra](../_shared/noise-math.md)
 - [Scientific Honesty & Benchmark Control Rules](../_shared/honesty-rules.md)
 - [Known Traps Ledger](../_shared/traps.md)
-- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h)
+- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [cal.h](../include/hyq/cal.h)
 
 ## Guided Reading Roadmap
 
