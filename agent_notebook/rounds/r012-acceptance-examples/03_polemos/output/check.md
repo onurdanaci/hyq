@@ -1,0 +1,1 @@
+fail: 1 BLOCKER (B1: a1_hhl t0=2pi/4 violates hyq_hhl signed-QPE Nyquist |lam|_max*t0<=pi, inverting +3->-1 to 0.0154 fidelity on |11>, masked by 0.32% weight) + 3 MEDIUM (M1: c_molecule_vqe_skqd missing shot=2000 control & asymmetric x0; M2: unsigned long >> 33 C99 UB & SKQD leak; M3: stale pass in laptop-01 run CONTEXT.md/runs/_index.md) + 6 NB. See audit.md for re-strike gate.

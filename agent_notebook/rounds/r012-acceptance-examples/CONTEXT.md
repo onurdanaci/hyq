@@ -1,7 +1,7 @@
 ---
 title: "r012: Phase 5 Full-Stack Acceptance & Domain Examples"
 description: "Consumer-only acceptance suite (6 algs + 3 hardware snapshots + 10Q-12Q fold scaling) and C/Python domain examples"
-status: briefed
+status: in-polemos
 phase: "5"
 target_dir: "acceptance, examples"
 strike_agent: "claude-opus-hitman"
