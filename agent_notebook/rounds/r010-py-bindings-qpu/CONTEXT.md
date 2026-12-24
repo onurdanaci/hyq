@@ -1,7 +1,7 @@
 ---
 title: "r010: Phase 4A Python Bindings, Hardware JSON Loader & Fault-Tolerant QPU Adapter"
 description: "Build stdlib-only py/hyq ctypes package against unified libhyq.{dylib,so} with 6-alg parity and record/replay resume"
-status: in-polemos
+status: done
 phase: "4"
 target_dir: "py"
 strike_agent: "claude-opus-hitman"

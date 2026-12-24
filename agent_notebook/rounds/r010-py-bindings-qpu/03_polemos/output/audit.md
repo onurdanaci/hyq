@@ -1,3 +1,21 @@
+# RE-AUDIT #1 — PASS (`py/` @ `7325751`)
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-24 · **Target:** Claude Opus Hitman re-strike 1 (`7325751`)
+**Verdict:** **PASS.** **0 `BLOCKER`, 0 `MEDIUM`, 1 `NON-BLOCKING` note** (`[NEW-NB-1]`: per-item `status < 0` cost attribution in `run_python_loop` adds the failed batch's `rep->cost` before checking item statuses, whereas C `hyq_run` aborts before adding it; `rc` matches identically and the difference is disclosed in `strike-report.md:221`). **Dispute `R1.3` UPHELD** (`alg/src/vqe.c:90-98` emits `nobs = 1` per item in exact mode; `py/tests/test_polemos_py.py:308-315` updated to a genuine `nobs = 3` `HyqItem(kind=HYQ_AVERAGES, nobs=3)`).
+
+| Host / Python | `make test-py` | `py/tests/test_polemos_py.py` |
+|---|---|---|
+| Air (macOS arm64, Python 3.12) | **`149/0`** | **`91 hold, 0 broken`** (exit 0) |
+| `laptop-01` (Linux x86_64 GCC 11.4 + OpenMP, Python 3.10) | **`149/0`** | **`91 hold, 0 broken`** (exit 0) |
+| `laptop-02` (macOS arm64 AppleClang 21, Python 3.9) | **`149/0`** | **`91 hold, 0 broken`** (exit 0) |
+
+All original findings closed:
+- `BLOCKER-1`–`BLOCKER-4`: `Handle` borrow refcounting + deferred C `destroy()` + direct C post-close refusal; exact length validation in `ReadoutFix`, `_publish`, `HyqOpt.tell`, `VQLS`, `QKernel`; ABI-arity gate dispatch (`ARITY`) + unused `op.a[0..2].param = -1`; `run_python_loop` + `_budget` parity on all error paths and cost accounting.
+- `MEDIUM-1`–`MEDIUM-5`: `LIB_ABI != HYQ_ABI` checked before `destroy()`; `Hardware` physical bounds & JSON `null` optionals; unsigned `ctypes` range checks & `Csr` validation; `promote_log(part, log)` multi-crash safety; `strike-report.md` classical 1-NN control, full `cost` + `flags` + `qpu_equivalent` table, equal-shot-budget (`14,400` shots) ZNE $15.66\times$ variance penalty comparison, Gate 2 `-1.418034` context, and cross-host `cost` parity table.
+- `NB-1`–`NB-2` closed (`_err_buf` reset on `HYQ_OK`; `parse_constant` rejecting JSON `NaN`/`Infinity`). `NB-3` accepted (harmless `-0.0` hash miss).
+
+---
+
 # `03_polemos` Cold Red-Team Audit — `r010-py-bindings-qpu` (`9eae0cc`)
 
 **Verdict: `fail` (`4 BLOCKER`, `5 MEDIUM`, `3 NON-BLOCKING`).**

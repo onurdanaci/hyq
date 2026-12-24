@@ -10,5 +10,5 @@
 - [r007: Phase 3A RT-QKLS Real-Time Quantum Krylov Linear Solver](r007-alg-rtqkls/CONTEXT.md) - Build hyq_rtqkls with semigroup Hadamard tests, A^2 normal equations, and SVD-whitened solve (done)
 - [r008: Phase 3B HHL Quantum Linear Solver](r008-alg-hhl/CONTEXT.md) - Build hyq_hhl with uniform-step QPE, signed Gray-code UCR_Y inversion, and post-selected Pauli tomography (done)
 - [r009: Phase 3C Quantum Kernels (Fidelity, Projected, Swap-Test Helstrom)](r009-alg-qkernel/CONTEXT.md) - Build hyq_qkernel with exact adjoint fidelity, projected RBF, Blank et al. swap classifier, KRR, and SMO SVM (done)
-- [r010: Phase 4A Python Bindings, Hardware JSON Loader & Fault-Tolerant QPU Adapter](r010-py-bindings-qpu/CONTEXT.md) - Build stdlib-only py/hyq ctypes package against unified libhyq.{dylib,so} with 6-alg parity and record/replay resume (in-polemos)
+- [r010: Phase 4A Python Bindings, Hardware JSON Loader & Fault-Tolerant QPU Adapter](r010-py-bindings-qpu/CONTEXT.md) - Build stdlib-only py/hyq ctypes package against unified libhyq.{dylib,so} with 6-alg parity and record/replay resume (done)
 - [r011: Phase 4B CMA-ES & COBYLA Classical Optimizers](r011-opt-cmaes-cobyla/CONTEXT.md) - Implement pure-C99 hyq_cmaes_new and hyq_cobyla_new in opt/src/cmaes_cobyla.c closing deferred r004b stubs (done)

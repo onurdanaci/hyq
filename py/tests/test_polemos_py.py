@@ -305,13 +305,15 @@ def audit_backends(tmp: Path) -> None:
     )
     probe(p_ro.returncode == 0, "ReadoutFix rejects len(ro_u) < nqubits with ValueError before C OOB read")
 
-    with PythonQpuBackend(lambda req: ([ItemResult(mean=[0.1], var=[0.01]) for _ in range(req.nitems)],
-                                       Cost(req.nitems, 0, 0, 0.0))) as qpu_short:
-        c_3obs = Circuit(2, 1).ry(0, param(0))
-        v_3obs = VQE(c_3obs, Observable([("ZI", 1.0), ("IZ", 1.0), ("ZZ", 1.0)]),
-                     SPSA([0.1], max_evals=2, seed=1), shots_per_group=0, group_commuting=1)
-        e_sm = raises(HyqError, run, v_3obs, qpu_short)
-        probe(e_sm is not None and e_sm.rc == _abi.HYQ_E_BACKEND and "ValueError" in qpu_short.error(),
+    with PythonQpuBackend(lambda req: ([ItemResult(mean=[0.1], var=[0.01])], Cost(1, 0, 0, 0.0))) as qpu_short:
+        c_3obs = Circuit(2, 0).h(0)
+        obs3 = (Observable([("ZI", 1.0)]), Observable([("IZ", 1.0)]), Observable([("ZZ", 1.0)]))
+        obs_arr = (_abi.HyqObservable * 3)(*[o._obs for o in obs3])
+        it_3 = _abi.HyqItem(circuit=c_3obs.ptr, theta=None, tail=None, kind=_abi.HYQ_AVERAGES, fold=1, shots=0,
+                            nobs=3, obs=ctypes.cast(obs_arr, ctypes.POINTER(_abi.HyqObservable)))
+        req_3 = _abi.HyqRequest(id=78, nitems=1, items=ctypes.pointer(it_3))
+        rc_sm, _ = qpu_short.run_raw(ctypes.pointer(req_3))
+        probe(rc_sm == _abi.HYQ_E_BACKEND and "ValueError" in qpu_short.error(),
               "PythonQpuBackend._publish rejects len(mean) < nobs before C OOB read")
 
     with PythonQpuBackend(lambda req: ([ItemResult(keys=[-1], counts=[200]) for _ in range(req.nitems)],
