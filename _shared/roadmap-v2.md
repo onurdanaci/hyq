@@ -1,6 +1,6 @@
 # hyq Roadmap v2 — Phases 6–8 (Post-`r012` Expansion)
 
-**Status:** Owner-approved roadmap (2026-12-24) · **Frozen Core ABI:** `HYQ_ABI = 3` (`include/hyq/{core,device,opt,compile,sim,alg}.h` remain untouched; new libraries use additive headers).
+**Status:** Owner-approved roadmap (2026-12-24) · **Architectural specs:** [roadmap-v2-specs.md](roadmap-v2-specs.md) · **Frozen Core ABI:** `HYQ_ABI = 3` (`include/hyq/{core,device,opt,compile,sim,alg}.h` remain untouched; new libraries use additive headers).
 
 > [!NOTE]
 > **ICM Context-Budget Rule:** Only Orchestrator (Neon), Carbon during architectural design, and the project owner load this file. Tactical `02_strike` / `03_polemos` rounds load only their assigned round's `01_brief/output/brief.md`.

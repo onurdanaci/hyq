@@ -12,6 +12,6 @@ status: verified
 - **Scratch Path:** `/scratch/$USER/hyq_runs`
 - **Python Venv:** `/scratch/$USER/venvs/hyq-db/bin/python`
 - **Modules:** `2024r1`, `gcc`, `cmake`, `openblas`, `python`
-- **Slurm Defaults:** `--partition=compute`, `--cpus-per-task=24`, `--mem-per-cpu=4G` (sufficient for 14Q dense $16\times 16$ $2n$-qubit superoperators & 24Q+ statevectors).
+- **Slurm Defaults:** `--partition=compute`, `--cpus-per-task=24`, `--mem-per-cpu=3900M` *(Slurm enforces `<= 3996 MB/CPU`; `4G` is rejected)* (sufficient for 14Q dense $16\times 16$ $2n$-qubit superoperators & 24Q+ statevectors).
 - **Assigned Workloads:** Dense untwirled $16 \times 16$ superoperator vs twirled PTM scaling, `LiH` (12Q) & larger chemistry SKQD/VQE noisy campaigns.
 - **Note:** eduVPN tunnel required for access (verified working 2026-12-24; Leiden `alice3` still unreachable).

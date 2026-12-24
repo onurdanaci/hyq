@@ -55,7 +55,7 @@ build/shlib_compile_src_hyq_compile.o: compile/src/hyq_compile.c
 	@mkdir -p build
 	$(CC) $(SHLIB_CFLAGS) $(QK_CFLAGS) -c compile/src/hyq_compile.c -o $@
 
-build/shlib_sim_src_hyq_sim.o: sim/src/hyq_sim.cpp
+build/shlib_sim_src_hyq_sim.o: sim/src/hyq_sim.cpp $(wildcard sim/src/*.hpp)
 	@mkdir -p build
 	$(CXX) $(SHLIB_CXXFLAGS) -c sim/src/hyq_sim.cpp -o $@
 
