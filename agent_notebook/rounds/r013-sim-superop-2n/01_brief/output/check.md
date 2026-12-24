@@ -1,0 +1,1 @@
+pass: Carbon-vetted Phase 6 brief for r013-sim-superop-2n (sim/src/superop_2n.hpp, MAX_SUPEROP_Q=13, k_eff<=7 OpenMP pre-alloc guard, sparse-real 2-rail kernel, zero-imag diag guard, HYQ_COUNTS determinism & 10Q/12Q gates, <7.6k tokens).
