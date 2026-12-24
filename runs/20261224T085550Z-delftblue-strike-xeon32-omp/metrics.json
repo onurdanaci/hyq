@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T085550Z-delftblue-strike-xeon32-omp",
+  "target": "delftblue",
+  "host": "delftblue",
+  "round": "r013-sim-superop-2n",
+  "commit": "75ef584",
+  "exit_code": 0,
+  "elapsed_seconds": 310.656,
+  "command": "set -o pipefail; source /etc/profile >/dev/null 2>&1; srun --partition=compute --ntasks=1 --cpus-per-task=24 --mem-per-cpu=3900M --time=00:40:00 ./r013_db.sh"
+}

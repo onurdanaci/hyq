@@ -1,0 +1,3 @@
+pass: HYQ_SIM_SUPEROP_2N in sim/ only (new sim/src/superop_2n.hpp + 36-line hyq_sim.cpp wiring; no header/ABI edits). Accuracy vs DM 4.2e-15, vs PTM 1.6e-14 (312 noise configs x fold 1/3/5), vs NATIVE_SV 1.0e-14. COUNTS chi2 p 0.505-0.743, 0-shot TV vs DM; bitwise across nthreads 1/2/4. 10Q speedup 17-23x single-thread (77x @16, 183x @24 threads). 12Q fused t5/t1 1.00-1.01, unfused 2.85-3.03 @1 thread (contrast gated at nthreads 1, see report section 4). ASan+UBSan(+LSan) clean on laptop-01/-02 (incl. AppleClang 21), UBSan+gmalloc on Air; polemos_sim 13/13; test-py 149/0. links 0 broken, boundaries pass. Hosts: Air, laptop-01, laptop-02, delftblue (srun).
+
+Report: [strike-report.md](strike-report.md)

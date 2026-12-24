@@ -1,5 +1,6 @@
 // sim/src/hyq_sim.cpp - libhyq_sim: PTM_PAULI (4^n real Pauli-Liouville, k-qubit cache blocked, 8-wide outer SIMD),
-// DENSITY_MAT (unfused 2^n x 2^n Kraus/superoperator referee) and NATIVE_SV (noiseless statevector).
+// DENSITY_MAT (unfused 2^n x 2^n Kraus/superoperator referee), SUPEROP_2N (AOT-fused k-rail cache-blocked vec(rho),
+// sim/src/superop_2n.hpp, r013) and NATIVE_SV (noiseless statevector).
 //
 // Two deliberately independent noise derivations (the r003 kill gate compares them to <= 1e-12):
 //   PTM_PAULI   : closed-form composed (u, d, c) table of _shared/noise-math.md section 1, Pauli-basis PTMs,
@@ -33,7 +34,7 @@ typedef std::vector<cd> CM;      // dense complex matrix, row-major
 typedef std::vector<double> RM;  // dense real matrix, row-major
 const double PI = 3.14159265358979323846;
 const double HF_OVER_KB = 0.047992430733662212;  // h * 1e9 / kB  [K / GHz], SI 2019 exact
-const int MAX_PTM_Q = 13, MAX_DM_Q = 11, MAX_SV_Q = 26;
+const int MAX_PTM_Q = 13, MAX_DM_Q = 11, MAX_SV_Q = 26, MAX_SUPEROP_Q = 13;  // SUPEROP_2N: 4^13 complex = 1 GiB
 
 // ------------------------------------------------------------------ RNG (keyed SplitMix64)
 uint64_t smix(uint64_t x) {
@@ -594,7 +595,7 @@ void bind_logical(const hyq_circuit *c, const double *theta, bool lower_prot, st
 
 // ------------------------------------------------------------------ engines over bound ops
 struct State {
-    int kind = 0;  // HYQ_SIM_PTM_PAULI, DENSITY_MAT, NATIVE_SV
+    int kind = 0;  // HYQ_SIM_PTM_PAULI, DENSITY_MAT, SUPEROP_2N (same vec(rho) layout as DENSITY_MAT), NATIVE_SV
     int n = 0;
     std::vector<double> r;
     std::vector<cd> v;
@@ -763,6 +764,11 @@ void dm_run(Impl *s, const std::vector<BOp> &ops, int n, bool noisy, bool twirl_
     }
 }
 
+// --- 2n-qubit superoperator engine (r013) ---
+#include "superop_2n.hpp"
+
+bool is_rho(int kind) { return kind == HYQ_SIM_DENSITY_MAT || kind == HYQ_SIM_SUPEROP_2N; }
+
 void sv_run(const std::vector<BOp> &ops, int n, std::vector<cd> &v) {
     for (const BOp &b : ops) {
         if (b.gate == HYQ_PAULI_ROT) { sv_pauli_rot(v.data(), n, b.x, b.z, b.a[0]); continue; }
@@ -788,7 +794,7 @@ double expect(const State &st, uint64_t x, uint64_t z) {
     cd acc = 0;
     for (uint64_t c = 0; c < N; ++c) {
         const double sg = (popc(z & c) & 1) ? -1.0 : 1.0;
-        if (st.kind == HYQ_SIM_DENSITY_MAT) acc += sg * st.v[c + ((c ^ x) << st.n)];          // rho[c][c^x]
+        if (is_rho(st.kind)) acc += sg * st.v[c + ((c ^ x) << st.n)];                          // rho[c][c^x]
         else acc += std::conj(st.v[c ^ x]) * sg * st.v[c];
     }
     return (ph * acc).real();
@@ -855,7 +861,7 @@ std::vector<double> probs_ro(const State &st, const Ctx &cx) {
     }
     const uint64_t N = 1ull << st.n;
     for (uint64_t c = 0; c < N; ++c) {
-        const double pc = st.kind == HYQ_SIM_DENSITY_MAT ? st.v[c + (c << st.n)].real() : std::norm(st.v[c]);
+        const double pc = is_rho(st.kind) ? st.v[c + (c << st.n)].real() : std::norm(st.v[c]);
         uint64_t b = 0;
         for (int k = 0; k < nl; ++k) if ((c >> cx.lmap[k]) & 1ull) b |= 1ull << k;
         p[b] += pc;
@@ -997,7 +1003,7 @@ int get_plan(Impl *s, const hyq_item &it, uint64_t inst, const Plan **out) {
     }
     p.loc.assign(p.nphys, -1);
     for (int32_t q = 0; q < p.nphys; ++q) if (used[q]) { p.loc[q] = (int)p.act.size(); p.act.push_back(q); }
-    const int lim = s->method == HYQ_SIM_DENSITY_MAT ? MAX_DM_Q : MAX_PTM_Q;
+    const int lim = s->method == HYQ_SIM_DENSITY_MAT ? MAX_DM_Q : s->method == HYQ_SIM_SUPEROP_2N ? MAX_SUPEROP_Q : MAX_PTM_Q;
     if ((int)p.act.size() > lim) return fail(s, HYQ_E_UNSUPPORTED, "too many active qubits for this method (" + std::to_string(p.act.size()) + ")");
     if (s->cache.size() < 64) { s->cache.push_back(std::move(p)); *out = &s->cache.back(); }
     else { s->cache[s->cache_next] = std::move(p); *out = &s->cache[s->cache_next]; s->cache_next = (s->cache_next + 1) % 64; }
@@ -1040,6 +1046,7 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
         st.kind = s->method; st.n = n;
         if (s->method == HYQ_SIM_NATIVE_SV) { st.v.assign(1ull << n, cd(0, 0)); st.v[0] = 1; sv_run(ops, n, st.v); }
         else if (s->method == HYQ_SIM_DENSITY_MAT) { st.v.assign(1ull << (2 * n), cd(0, 0)); st.v[0] = 1; dm_run(s, ops, n, false, false, st.v); }
+        else if (s->method == HYQ_SIM_SUPEROP_2N) { st.v.assign(1ull << (2 * n), cd(0, 0)); st.v[0] = 1; so_simulate(s, ops, n, false, false, st.v); }
         else {
             std::vector<POp> pops; ptm_build(s, ops, n, false, false, pops);
             st.r.assign(1ull << (2 * n), 0.0);
@@ -1061,6 +1068,7 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
         const int n = (int)p->act.size();
         State one; one.kind = s->method; one.n = n;
         if (s->method == HYQ_SIM_DENSITY_MAT) { one.v.assign(1ull << (2 * n), cd(0, 0)); one.v[0] = 1; dm_run(s, ops, n, true, exact, one.v); }
+        else if (s->method == HYQ_SIM_SUPEROP_2N) { one.v.assign(1ull << (2 * n), cd(0, 0)); one.v[0] = 1; so_simulate(s, ops, n, true, exact, one.v); }
         else {
             std::vector<POp> pops; ptm_build(s, ops, n, true, exact, pops);
             one.r.assign(1ull << (2 * n), 0.0);
@@ -1069,7 +1077,7 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
             s->dbg[0] = s->dbg[1] = s->dbg[2] = 0; for (const POp &q : pops) ++s->dbg[q.kind - 1]; s->dbg[3] = passes;
         }
         if (smp == 0) {
-            st = one;
+            st = std::move(one);  // no 1 GiB copy at 13Q
             cx.nl = p->nlog; cx.lmap.resize(p->nlog); cx.g.resize(p->nlog); cx.h.resize(p->nlog); cx.ru.resize(p->nlog); cx.rd.resize(p->nlog);
             for (int k = 0; k < p->nlog; ++k) {
                 const int32_t ph = p->layout[k];
@@ -1078,12 +1086,12 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
                 cx.g[k] = 1 - cx.ru[k] - cx.rd[k]; cx.h[k] = cx.rd[k] - cx.ru[k];
             }
         } else {
-            if (one.kind == HYQ_SIM_DENSITY_MAT) for (size_t i = 0; i < st.v.size(); ++i) st.v[i] += one.v[i];
+            if (is_rho(one.kind)) for (size_t i = 0; i < st.v.size(); ++i) st.v[i] += one.v[i];
             else for (size_t i = 0; i < st.r.size(); ++i) st.r[i] += one.r[i];
         }
     }
     if (ns > 1) {
-        if (st.kind == HYQ_SIM_DENSITY_MAT) for (cd &x : st.v) x /= (double)ns;
+        if (is_rho(st.kind)) for (cd &x : st.v) x /= (double)ns;
         else for (double &x : st.r) x /= (double)ns;
     }
     return HYQ_OK;
@@ -1094,7 +1102,8 @@ int cost_of(Impl *s, const hyq_request *req, hyq_cost *cost) {
     std::memset(cost, 0, sizeof(*cost));
     if (!req || (req->nitems > 0 && !req->items)) return fail(s, HYQ_E_ARG, "NULL request");
     if (!s->calib.empty()) return fail(s, HYQ_E_CALIBRATION, s->calib);
-    const int maxq = s->noisy ? s->nq : s->method == HYQ_SIM_NATIVE_SV ? MAX_SV_Q : s->method == HYQ_SIM_DENSITY_MAT ? MAX_DM_Q : MAX_PTM_Q;
+    const int maxq = s->noisy ? s->nq : s->method == HYQ_SIM_NATIVE_SV ? MAX_SV_Q : s->method == HYQ_SIM_DENSITY_MAT ? MAX_DM_Q
+                   : s->method == HYQ_SIM_SUPEROP_2N ? MAX_SUPEROP_Q : MAX_PTM_Q;
     for (size_t i = 0; i < req->nitems; ++i) {
         const hyq_item &it = req->items[i];
         int st = check_item(s, it, maxq);
@@ -1396,7 +1405,7 @@ void hyq_sim_options_init(hyq_sim_options *o) {
 }
 
 hyq_backend *hyq_sim_noiseless_new(int32_t method, int32_t nthreads, uint64_t seed) {
-    if (method != HYQ_SIM_NATIVE_SV && method != HYQ_SIM_PTM_PAULI && method != HYQ_SIM_DENSITY_MAT) return nullptr;
+    if (method != HYQ_SIM_NATIVE_SV && method != HYQ_SIM_PTM_PAULI && method != HYQ_SIM_DENSITY_MAT && method != HYQ_SIM_SUPEROP_2N) return nullptr;
     if (nthreads < 0) return nullptr;
     try {
         Impl *s = new Impl;
@@ -1410,7 +1419,7 @@ hyq_backend *hyq_sim_noiseless_new(int32_t method, int32_t nthreads, uint64_t se
 
 hyq_backend *hyq_sim_noisy_new(const hyq_hardware *hw, const hyq_sim_options *o, hyq_compile_fn cb, void *compiler, uint64_t seed) {
     if (!hw || !o || !cb || o->struct_size != sizeof(hyq_sim_options)) return nullptr;
-    if (o->method != HYQ_SIM_PTM_PAULI && o->method != HYQ_SIM_DENSITY_MAT) return nullptr;  // NATIVE_SV noiseless only; others deferred
+    if (o->method != HYQ_SIM_PTM_PAULI && o->method != HYQ_SIM_DENSITY_MAT && o->method != HYQ_SIM_SUPEROP_2N) return nullptr;  // NATIVE_SV noiseless only; others deferred
     if (o->noise_order < HYQ_NOISE_DEPOL_FIRST || o->noise_order > HYQ_NOISE_DIRECT_PTM) return nullptr;
     if (o->two_q_noise_model != HYQ_2Q_CORRELATED_DEPOL && o->two_q_noise_model != HYQ_2Q_LOCAL_DEPOL) return nullptr;
     if (o->cp_policy < HYQ_CP_STRICT || o->cp_policy > HYQ_CP_RESCALE_TIME) return nullptr;
@@ -1444,7 +1453,8 @@ hyq_backend *hyq_sim_noisy_new(const hyq_hardware *hw, const hyq_sim_options *o,
     } catch (...) { return nullptr; }
 }
 
-/* test-only introspection (not in the frozen headers): last PTM plan op counts {kind1, kind2, kind3, passes} */
+/* test-only introspection (not in the frozen headers): last PTM plan op counts {kind1, kind2, kind3, passes};
+   after a SUPEROP_2N run: {1-rail ops, 2-rail ops, 2-rail nonzeros, passes} */
 int hyq_sim__debug_counts(const hyq_backend *b, int32_t out[4]) {
     if (!b || !b->self || !out) return HYQ_E_ARG;
     const Impl *s = static_cast<const Sim *>(b->self)->impl;

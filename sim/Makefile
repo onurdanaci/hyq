@@ -1,5 +1,5 @@
 # sim/Makefile - libhyq_sim (r003). Run from repo root: make -C sim test | test-asan | test-ubsan | bench
-# C++17 library (PTM_PAULI / DENSITY_MAT / NATIVE_SV), C99 tests linked with $(CXX). OpenMP is probed:
+# C++17 library (PTM_PAULI / SUPEROP_2N / DENSITY_MAT / NATIVE_SV), C99 tests linked with $(CXX). OpenMP is probed:
 # -fopenmp is used when the compiler accepts it (gcc), otherwise a 1-thread build (Apple clang).
 CC       ?= clang
 CXX      ?= clang++
@@ -13,13 +13,13 @@ SANBASE  := -O1 -g -fno-omit-frame-pointer -fno-sanitize-recover=all
 CORE_SRCS := $(ROOT)/core/src/hyq_run.c $(ROOT)/core/src/ref_sim.c $(ROOT)/core/src/wrappers.c
 HDRS     := $(ROOT)/include/hyq/core.h $(ROOT)/include/hyq/device.h $(ROOT)/include/hyq/sim.h
 
-.PHONY: all test test-asan test-ubsan bench clean
+.PHONY: all test test-asan test-ubsan bench bench-superop clean
 all: $(BUILD)/libhyq_sim.a
 
 $(BUILD)/libhyq_core.a:
 	$(MAKE) -C $(ROOT) build/libhyq_core.a
 
-$(BUILD)/hyq_sim.o: src/hyq_sim.cpp $(HDRS)
+$(BUILD)/hyq_sim.o: src/hyq_sim.cpp src/superop_2n.hpp $(HDRS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -c src/hyq_sim.cpp -o $@
 
@@ -37,7 +37,7 @@ test: $(BUILD)/test_sim
 	$(BUILD)/test_sim
 
 # Sanitizer builds compile sim + core + test from source (no instrumented/uninstrumented mixing).
-$(BUILD)/test_sim_asan: tests/test_sim.c src/hyq_sim.cpp $(CORE_SRCS) $(HDRS)
+$(BUILD)/test_sim_asan: tests/test_sim.c src/hyq_sim.cpp src/superop_2n.hpp $(CORE_SRCS) $(HDRS)
 	@mkdir -p $(BUILD)/san_asan
 	$(CXX) -std=c++17 $(WARN) $(SANBASE) -fsanitize=address,undefined $(OMP) -I$(ROOT)/include -c src/hyq_sim.cpp -o $(BUILD)/san_asan/hyq_sim.o
 	$(CC) -std=c99 $(WARN) $(SANBASE) -fsanitize=address,undefined -I$(ROOT)/include -c tests/test_sim.c -o $(BUILD)/san_asan/test_sim.o
@@ -49,7 +49,7 @@ $(BUILD)/test_sim_asan: tests/test_sim.c src/hyq_sim.cpp $(CORE_SRCS) $(HDRS)
 test-asan: $(BUILD)/test_sim_asan
 	$(BUILD)/test_sim_asan
 
-$(BUILD)/test_sim_ubsan: tests/test_sim.c src/hyq_sim.cpp $(CORE_SRCS) $(HDRS)
+$(BUILD)/test_sim_ubsan: tests/test_sim.c src/hyq_sim.cpp src/superop_2n.hpp $(CORE_SRCS) $(HDRS)
 	@mkdir -p $(BUILD)/san_ubsan
 	$(CXX) -std=c++17 $(WARN) $(SANBASE) -fsanitize=undefined $(OMP) -I$(ROOT)/include -c src/hyq_sim.cpp -o $(BUILD)/san_ubsan/hyq_sim.o
 	$(CC) -std=c99 $(WARN) $(SANBASE) -fsanitize=undefined -I$(ROOT)/include -c tests/test_sim.c -o $(BUILD)/san_ubsan/test_sim.o
@@ -68,6 +68,14 @@ $(BUILD)/bench_sim: tests/bench_sim.c $(BUILD)/libhyq_sim.a $(BUILD)/libhyq_core
 bench: $(BUILD)/bench_sim
 	$(BUILD)/bench_sim
 
+# r013 SUPEROP_2N performance kill gates (10Q speedup vs DENSITY_MAT, 12Q fold scaling): optimized build only
+$(BUILD)/bench_superop: tests/bench_superop.c $(BUILD)/libhyq_sim.a $(BUILD)/libhyq_core.a $(HDRS)
+	$(CC) $(CFLAGS) -c tests/bench_superop.c -o $(BUILD)/bench_superop.o
+	$(CXX) $(OMP) $(BUILD)/bench_superop.o $(BUILD)/libhyq_sim.a $(BUILD)/libhyq_core.a -lm -o $@
+
+bench-superop: $(BUILD)/bench_superop
+	$(BUILD)/bench_superop
+
 clean:
-	rm -f $(BUILD)/hyq_sim.o $(BUILD)/libhyq_sim.a $(BUILD)/test_sim.o $(BUILD)/test_sim $(BUILD)/test_sim_asan $(BUILD)/test_sim_ubsan $(BUILD)/bench_sim $(BUILD)/bench_sim.o
+	rm -f $(BUILD)/hyq_sim.o $(BUILD)/libhyq_sim.a $(BUILD)/test_sim.o $(BUILD)/test_sim $(BUILD)/test_sim_asan $(BUILD)/test_sim_ubsan $(BUILD)/bench_sim $(BUILD)/bench_sim.o $(BUILD)/bench_superop $(BUILD)/bench_superop.o
 	rm -f $(BUILD)/san_asan/*.o $(BUILD)/san_ubsan/*.o

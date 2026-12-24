@@ -1,4 +1,5 @@
-/* sim/tests/test_sim.c - r003 kill gate for libhyq_sim (C99, through the frozen ABI only).
+/* sim/tests/test_sim.c - r003 kill gate for libhyq_sim (C99, through the frozen ABI only); r013 adds the
+   HYQ_SIM_SUPEROP_2N gates (test_superop_*; performance gates live in bench_superop.c).
    A mock hyq_compile_fn (no compile/ dependency) maps logical gates 1:1 onto a permuted physical layout,
    folds contiguously, and tags idles / DD / TWIRL_2Q so PTM_PAULI can be checked against DENSITY_MAT. */
 #include "hyq/sim.h"
@@ -427,8 +428,13 @@ static void test_calibration_and_contracts(void) {
     hyq_sim_options_init(&o); o.cp_policy = 9; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "cp_policy enum");
     hyq_sim_options_init(&o); o.overrot_angle_rad = NAN; o.overrot_axis = 1; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "NaN overrot");
     CHECK(hyq_sim_noiseless_new(HYQ_SIM_SCALUQ_SV, 0, 1) == NULL && hyq_sim_noiseless_new(HYQ_SIM_QULACS_SV, 0, 1) == NULL &&
-          hyq_sim_noiseless_new(HYQ_SIM_SUPEROP_2N, 0, 1) == NULL && hyq_sim_noiseless_new(HYQ_SIM_TRAJECTORIES, 0, 1) == NULL &&
+          hyq_sim_noiseless_new(HYQ_SIM_TRAJECTORIES, 0, 1) == NULL &&
           hyq_sim_noiseless_new(99, 0, 1) == NULL && hyq_sim_noiseless_new(HYQ_SIM_NATIVE_SV, -1, 1) == NULL, "noiseless deferred/invalid -> NULL");
+    { /* r013: SUPEROP_2N is implemented (no longer deferred) */
+        hyq_backend *so = hyq_sim_noiseless_new(HYQ_SIM_SUPEROP_2N, 0, 1);
+        CHECK(so != NULL && hyq_sim_noiseless_new(HYQ_SIM_SUPEROP_2N, -1, 1) == NULL, "noiseless SUPEROP_2N -> backend (nthreads -1 -> NULL)");
+        if (so) so->destroy(so->self);
+    }
     /* request-level contracts on a valid noisy backend */
     dev_build(&d, 0); hyq_sim_options_init(&o); o.cp_policy = HYQ_CP_CLIP_AER;
     b = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1);
@@ -583,6 +589,327 @@ static void test_wave2_regressions(void) {
     }
 }
 
+/* ------------------------------------------------------------------ r013: HYQ_SIM_SUPEROP_2N kill gates */
+/* linear-chain device (identity layout, nearest-neighbour pairs in alternating orientation) for n <= LMAX */
+#define LMAX 14
+typedef struct {
+    double T1[LMAX], T2[LMAX], T2s[LMAX], eps1[LMAX], t1[LMAX], ru[LMAX], rd[LMAX], f[LMAX], eps2[LMAX], t2[LMAX];
+    int32_t pairs[2 * LMAX];
+    hyq_hardware hw;
+} lin_t;
+static void lin_build(lin_t *d, int n) {
+    int i;
+    memset(d, 0, sizeof(*d));
+    for (i = 0; i < n; ++i) {
+        d->T1[i] = 60.0 + 9.0 * i; d->T2[i] = 1.3 * d->T1[i] - 2.0 * i; d->T2s[i] = 0.7 * d->T2[i];
+        d->t1[i] = 0.05 + 0.005 * i; d->eps1[i] = 8e-4 + 1e-4 * i;
+        d->ru[i] = 0.01 + 0.002 * i; d->rd[i] = 0.02 - 0.001 * i; d->f[i] = 4.9 + 0.05 * i;
+    }
+    for (i = 0; i + 1 < n; ++i) {
+        d->pairs[2 * i] = (i & 1) ? i + 1 : i; d->pairs[2 * i + 1] = (i & 1) ? i : i + 1;
+        d->t2[i] = 0.3 + 0.01 * i; d->eps2[i] = 8e-3 + 5e-4 * i;
+    }
+    snprintf(d->hw.device_name, sizeof(d->hw.device_name), "synthetic_line%d", n);
+    d->hw.nqubits = n; d->hw.npairs = n - 1; d->hw.native_mask = 0x1ffffu; d->hw.virtual_rz = 1;
+    d->hw.temperature_k = 0.05; d->hw.freq_ghz = d->f;
+    d->hw.T1 = d->T1; d->hw.T2 = d->T2; d->hw.T2star = d->T2s; d->hw.eps1 = d->eps1; d->hw.t1 = d->t1;
+    d->hw.ro_u = d->ru; d->hw.ro_d = d->rd; d->hw.pairs = d->pairs; d->hw.eps2 = d->eps2; d->hw.t2 = d->t2;
+}
+/* identity-layout mock compiler: 1:1 ops with constant angles (shift only), idles / DD / TWIRL_2Q tags, and
+   contiguous folds g (g^-1 g)^((fold-1)/2) of every gate except virtual RZ */
+typedef struct {
+    int twirl;
+    size_t cap, nops; int32_t nang;
+    int32_t *gate, *q0, *q1, *ab, *ptr, layout[LMAX];
+    uint32_t *fl; double *idle, *off;
+    hyq_native nat;
+} lmock_t;
+static void lm_init(lmock_t *m) {
+    memset(m, 0, sizeof(*m)); m->cap = 16384;
+    m->gate = malloc(m->cap * sizeof(int32_t)); m->q0 = malloc(m->cap * sizeof(int32_t)); m->q1 = malloc(m->cap * sizeof(int32_t));
+    m->ab = malloc(m->cap * sizeof(int32_t)); m->ptr = malloc((m->cap + 1) * sizeof(int32_t)); m->fl = malloc(m->cap * sizeof(uint32_t));
+    m->idle = malloc(2 * m->cap * sizeof(double)); m->off = malloc(m->cap * sizeof(double));
+}
+static void lm_free(lmock_t *m) { free(m->gate); free(m->q0); free(m->q1); free(m->ab); free(m->ptr); free(m->fl); free(m->idle); free(m->off); }
+static void lm_emit(lmock_t *m, int32_t g, int32_t q0, int32_t q1, double a, uint32_t fl, double idl) {
+    size_t i = m->nops++;
+    m->gate[i] = g; m->q0[i] = q0; m->q1[i] = q1; m->fl[i] = fl; m->idle[2 * i] = idl; m->idle[2 * i + 1] = is2q(g) ? 0.7 * idl : 0.0;
+    m->ab[i] = -1;
+    if (nang(g)) { m->ab[i] = m->nang; m->off[m->nang] = a; ++m->nang; m->ptr[m->nang] = 0; }
+}
+static int lm_cb(void *self, const hyq_circuit *body, const hyq_circuit *tail, int32_t fold, uint64_t inst, const hyq_native **out) {
+    lmock_t *m = (lmock_t *)self; size_t i; int r, k;
+    (void)tail; (void)inst;
+    m->nops = 0; m->nang = 0; m->ptr[0] = 0;
+    for (i = 0; i < body->nops; ++i) {
+        const hyq_op *o = &body->ops[i];
+        const int32_t g = o->gate, q1 = is2q(g) ? o->q[1] : -1;
+        const double a = o->a[0].shift;
+        const uint32_t fl = ((m->twirl && is2q(g) && g != HYQ_RZZ) ? HYQ_OP_FLAG_TWIRL_2Q : 0u) | ((i % 3 == 1) ? HYQ_OP_FLAG_DD_PULSE : 0u);
+        if (m->nops + (size_t)fold > m->cap) return HYQ_E_MEMORY;
+        lm_emit(m, g, o->q[0], q1, a, fl, 0.03 * (double)(i % 4));
+        if (fold > 1 && g != HYQ_RZ)
+            for (r = 0; r < (fold - 1) / 2; ++r) {
+                if (g == HYQ_SX) lm_emit(m, HYQ_RX, o->q[0], q1, -PI / 2, fl | HYQ_OP_FLAG_FOLDED, 0.0);
+                else lm_emit(m, g, o->q[0], q1, nang(g) ? -a : a, fl | HYQ_OP_FLAG_FOLDED, 0.0);
+                lm_emit(m, g, o->q[0], q1, a, fl | HYQ_OP_FLAG_FOLDED, 0.0);
+            }
+    }
+    for (k = 0; k < body->nqubits; ++k) m->layout[k] = k;
+    memset(&m->nat, 0, sizeof(m->nat));
+    m->nat.nphysical = body->nqubits; m->nat.nlogical = body->nqubits; m->nat.nparams = body->nparams; m->nat.nangles = m->nang;
+    m->nat.nops = m->nops; m->nat.gate = m->gate; m->nat.q0 = m->q0; m->nat.q1 = m->q1; m->nat.ang_base = m->ab;
+    m->nat.op_flags = m->fl; m->nat.idle_before = m->idle; m->nat.ptr = m->ptr; m->nat.idx = NULL; m->nat.coef = NULL;
+    m->nat.off = m->off; m->nat.layout = m->layout;
+    *out = &m->nat;
+    return HYQ_OK;
+}
+/* random nearest-neighbour circuit in the IBM-like set {H, SX, X, RZ, RX, RY, CX, CZ, ECR, RZZ} (constant angles) */
+static size_t lin_circ(hyq_op *ops, int depth, int nq) {
+    static const int32_t g1[6] = {HYQ_H, HYQ_SX, HYQ_X, HYQ_RZ, HYQ_RX, HYQ_RY}, g2[4] = {HYQ_CX, HYQ_CZ, HYQ_ECR, HYQ_RZZ};
+    size_t n = 0; int i;
+    for (i = 0; i < depth; ++i) {
+        hyq_op o; int a = irand(nq);
+        memset(&o, 0, sizeof(o));
+        o.a[0] = ang(-1, 0, urand() * 2 * PI - PI); o.a[1] = ang(-1, 0, 0); o.a[2] = ang(-1, 0, 0);
+        if (nq > 1 && irand(5) < 2) {
+            const int b = a + 1 < nq ? a + 1 : a - 1;
+            o.gate = g2[irand(4)];
+            if (irand(2)) { o.q[0] = a; o.q[1] = b; } else { o.q[0] = b; o.q[1] = a; }
+        } else { o.gate = g1[irand(6)]; o.q[0] = a; }
+        ops[n++] = o;
+    }
+    return n;
+}
+static void probs16(const double *z, double *p) {
+    int b, s;
+    for (b = 0; b < 16; ++b) { double acc = 0; for (s = 0; s < 16; ++s) acc += ((__builtin_popcount((unsigned)(s & b)) & 1) ? -1 : 1) * z[s]; p[b] = acc / 16; }
+}
+
+/* (1) SUPEROP_2N vs DENSITY_MAT and PTM_PAULI on <P> and readout-dressed probabilities across every noise option */
+static void test_superop_parity(void) {
+    static const int orders[3] = {HYQ_NOISE_DEPOL_FIRST, HYQ_NOISE_THERMAL_FIRST, HYQ_NOISE_DIRECT_PTM};
+    static const int models[2] = {HYQ_2Q_CORRELATED_DEPOL, HYQ_2Q_LOCAL_DEPOL};
+    static const int cps[3] = {HYQ_CP_STRICT, HYQ_CP_CLIP_AER, HYQ_CP_RESCALE_TIME};
+    static const int folds[3] = {1, 3, 5}, ks[3] = {2, 3, 6};
+    dev5_t d; mock_t m; hyq_op ops[64]; hyq_circuit c; double th[NPAR] = {0.61, -0.45, 1.7};
+    double ms[NOBS], md[NOBS], mp[NOBS], ps[16], pd[16], wd = 0, wp = 0, wpr = 0; int oi, mi, ci, ov, tw, ts, fi, sub, ncfg = 0, nfus = 0, nm7 = 0;
+    mock_init(&m); build_obs(NL);
+    for (sub = 0; sub < 2; ++sub) {
+        dev_build(&d, sub);
+        for (oi = 0; oi < 3; ++oi) for (mi = 0; mi < 2; ++mi) for (ci = 0; ci < 3; ++ci) for (ov = 0; ov < 3; ++ov) for (tw = 0; tw < 2; ++tw) for (ts = 0; ts < 2; ++ts) {
+            hyq_sim_options o; hyq_backend *bs, *bd, *bp; int32_t k2[3] = {0, 0, 0};
+            if (oi == 2 && (mi || ci != 1)) continue; /* DIRECT_PTM ignores the 2Q model and the CP policy */
+            hyq_sim_options_init(&o);
+            o.noise_order = orders[oi]; o.two_q_noise_model = models[mi]; o.cp_policy = cps[ci];
+            o.overrot_axis = ov; o.overrot_angle_rad = ov ? 0.07 : 0.0; o.twirl_samples = ts ? 4 : 0;
+            o.cache_block_qubits = ks[ncfg % 3]; o.fuse_superops = (ncfg % 5 == 2) ? 0 : 1;
+            m.twirl = tw;
+            o.method = HYQ_SIM_SUPEROP_2N; bs = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 5);
+            o.method = HYQ_SIM_DENSITY_MAT; bd = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 5);
+            o.method = HYQ_SIM_PTM_PAULI; bp = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 5);
+            CHECK(bs && bd && bp, "SUPEROP parity noisy_new cfg %d", ncfg);
+            if (!bs || !bd || !bp) continue;
+            ++ncfg;
+            c.id = 2000 + (uint64_t)ncfg; c.nqubits = NL; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 14, NL, 0);
+            if (sub && oi < 2 && (ci == 0 || (ov && ci == 2))) {
+                /* sub-floor eps under CP_STRICT (or RESCALE with over-rotation): every engine reports sticky -7 */
+                const int a = run_avg(bs, &c, NULL, th, 1, 0, ms, NOBS, NULL), b = run_avg(bd, &c, NULL, th, 1, 0, md, NOBS, NULL);
+                CHECK(a == HYQ_E_CALIBRATION && b == HYQ_E_CALIBRATION, "SUPEROP sub-floor cfg %d: %d %d", ncfg, a, b);
+                ++nm7;
+                bs->destroy(bs->self); bd->destroy(bd->self); bp->destroy(bp->self);
+                continue;
+            }
+            for (fi = 0; fi < 3; ++fi) {
+                int s1 = run_avg(bs, &c, NULL, th, folds[fi], 0, ms, NOBS, NULL), s2, s3, j; int32_t dc[4];
+                hyq_sim__debug_counts(bs, dc); k2[fi] = dc[1];
+                s2 = run_avg(bd, &c, NULL, th, folds[fi], 0, md, NOBS, NULL);
+                s3 = run_avg(bp, &c, NULL, th, folds[fi], 0, mp, NOBS, NULL);
+                CHECK(s1 == 0 && s2 == 0 && s3 == 0, "SUPEROP parity run cfg %d fold %d: %d %d %d (%s)", ncfg, folds[fi], s1, s2, s3, bs->error(bs->self));
+                if (s1 || s2 || s3) continue;
+                for (j = 0; j < NOBS; ++j) {
+                    const double e1 = fabs(ms[j] - md[j]), e2 = fabs(ms[j] - mp[j]);
+                    if (e1 > wd) wd = e1;
+                    if (e2 > wp) wp = e2;
+                    CHECK(e1 <= 1e-12 && e2 <= 1e-12, "SUPEROP |S-DM|=%.3e |S-PTM|=%.3e obs %d order=%d 2q=%d cp=%d ovr=%d tw=%d ts=%d fuse=%d k=%d fold=%d",
+                          e1, e2, j, o.noise_order, o.two_q_noise_model, o.cp_policy, ov, tw, o.twirl_samples, o.fuse_superops, o.cache_block_qubits, folds[fi]);
+                }
+                probs16(ms, ps); probs16(md, pd);
+                for (j = 0; j < 16; ++j) { const double e = fabs(ps[j] - pd[j]); if (e > wpr) wpr = e; CHECK(e <= 1e-12, "SUPEROP readout-dressed prob %d err %.3e", j, e); }
+            }
+            if (o.fuse_superops && !ts) { ++nfus; CHECK(k2[0] == k2[1] && k2[1] == k2[2], "SUPEROP fused 2-rail count differs across fold: %d %d %d", k2[0], k2[1], k2[2]); }
+            bs->destroy(bs->self); bd->destroy(bd->self); bp->destroy(bp->self);
+        }
+    }
+    printf("SUPEROP_2N parity: %d noise configs (%d sticky -7) x fold{1,3,5} x %d obs: worst |S-DM| = %.3e, |S-PTM| = %.3e, readout probs %.3e; fold-invariant 2-rail count in %d fused configs\n",
+           ncfg, nm7, NOBS, wd, wp, wpr, nfus);
+    mock_free(&m);
+}
+
+/* (2) noiseless SUPEROP_2N vs NATIVE_SV (PAULI_ROT included, 2..9 qubits: 7..9 exercise the Hermitian mirror) and
+   bitwise self-determinism across nthreads {1, 2, 4} */
+static void test_superop_noiseless(void) {
+    hyq_backend *sv = hyq_sim_noiseless_new(HYQ_SIM_NATIVE_SV, 0, 1), *so[3];
+    hyq_op ops[64]; hyq_circuit c; double th[NPAR] = {-0.3, 1.1, 0.77}, a[NOBS], b[3][NOBS], worst = 0; int rep, t, j, nbit = 0;
+    so[0] = hyq_sim_noiseless_new(HYQ_SIM_SUPEROP_2N, 1, 1); so[1] = hyq_sim_noiseless_new(HYQ_SIM_SUPEROP_2N, 2, 1); so[2] = hyq_sim_noiseless_new(HYQ_SIM_SUPEROP_2N, 4, 1);
+    CHECK(sv && so[0] && so[1] && so[2], "noiseless SUPEROP_2N backends");
+    if (!sv || !so[0] || !so[1] || !so[2]) return;
+    for (rep = 0; rep < 32; ++rep) {
+        const int nq = 2 + rep % 8;
+        c.id = 7000 + (uint64_t)rep; c.nqubits = nq; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 40, nq, 1);
+        build_obs(nq < 5 ? nq : 5);
+        CHECK(run_avg(sv, &c, NULL, th, 1, 0, a, NOBS, NULL) == 0, "sv avg");
+        for (t = 0; t < 3; ++t) CHECK(run_avg(so[t], &c, NULL, th, 1 + 2 * t, 0, b[t], NOBS, NULL) == 0, "superop avg: %s", so[t]->error(so[t]->self));
+        for (j = 0; j < NOBS; ++j) {
+            const double e = fabs(a[j] - b[0][j]);
+            if (e > worst) worst = e;
+        }
+        CHECK(memcmp(b[0], b[1], sizeof(b[0])) == 0 && memcmp(b[0], b[2], sizeof(b[0])) == 0, "noiseless SUPEROP nthreads bitwise nq=%d", nq);
+        ++nbit;
+    }
+    CHECK(worst <= 1e-12, "noiseless SUPEROP_2N vs NATIVE_SV <P> err %.3e", worst);
+    printf("SUPEROP_2N noiseless: vs NATIVE_SV max |d<P>| = %.3e over 32 circuits (2..9Q, PAULI_ROT); nthreads {1,2,4} bitwise in %d/32\n", worst, nbit);
+    sv->destroy(sv->self); for (t = 0; t < 3; ++t) so[t]->destroy(so[t]->self);
+}
+
+/* (3) 8Q line device: multi-block / multi-group schedules (k = 2, 3, 10 -> clamped 7), unfused, twirl samples,
+   nthreads, vs DENSITY_MAT; fold-invariant fused 2-rail count and the 4-nonzeros/row sparse twirled Clifford */
+static void test_superop_line(void) {
+    lin_t d; lmock_t m; hyq_op ops[64]; hyq_circuit c; hyq_sim_options o; int cfg, fi, j; double worst = 0, md[NOBS], ms[NOBS], m2[NOBS];
+    static const int folds[2] = {1, 3};
+    lm_init(&m); lin_build(&d, 8); build_obs(8);
+    for (cfg = 0; cfg < 4; ++cfg) {
+        hyq_backend *bd, *bs, *bt, *bk;
+        hyq_sim_options_init(&o); o.cp_policy = HYQ_CP_CLIP_AER; o.noise_order = cfg == 3 ? HYQ_NOISE_THERMAL_FIRST : HYQ_NOISE_DEPOL_FIRST;
+        o.two_q_noise_model = (cfg & 1) ? HYQ_2Q_LOCAL_DEPOL : HYQ_2Q_CORRELATED_DEPOL; o.twirl_samples = cfg == 2 ? 2 : 0;
+        o.overrot_axis = cfg == 1 ? HYQ_OVERROT_XY : HYQ_OVERROT_NONE; o.overrot_angle_rad = cfg == 1 ? 0.05 : 0.0;
+        m.twirl = cfg != 1;
+        o.method = HYQ_SIM_DENSITY_MAT; bd = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 3);
+        o.method = HYQ_SIM_SUPEROP_2N; o.cache_block_qubits = cfg == 0 ? 2 : 3; o.nthreads = 1; o.fuse_superops = cfg == 3 ? 0 : 1;
+        bs = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 3);
+        o.nthreads = 4; bt = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 3);
+        o.cache_block_qubits = 10; o.nthreads = 2; bk = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 3);
+        CHECK(bd && bs && bt && bk, "line backends cfg %d", cfg);
+        if (!bd || !bs || !bt || !bk) continue;
+        c.id = 300 + (uint64_t)cfg; c.nqubits = 8; c.nparams = 0; c.ops = ops; c.nops = lin_circ(ops, 36, 8);
+        for (fi = 0; fi < 2; ++fi) {
+            CHECK(run_avg(bd, &c, NULL, NULL, folds[fi], 0, md, NOBS, NULL) == 0, "line DM: %s", bd->error(bd->self));
+            CHECK(run_avg(bs, &c, NULL, NULL, folds[fi], 0, ms, NOBS, NULL) == 0, "line SUPEROP: %s", bs->error(bs->self));
+            for (j = 0; j < NOBS; ++j) { const double e = fabs(ms[j] - md[j]); if (e > worst) worst = e; CHECK(e <= 1e-12, "line 8Q |S-DM| %.3e cfg %d obs %d", e, cfg, j); }
+            CHECK(run_avg(bt, &c, NULL, NULL, folds[fi], 0, m2, NOBS, NULL) == 0 && memcmp(ms, m2, sizeof(ms)) == 0, "line 8Q nthreads 1 vs 4 bitwise cfg %d", cfg);
+            CHECK(run_avg(bk, &c, NULL, NULL, folds[fi], 0, m2, NOBS, NULL) == 0, "cache_block_qubits=10: %s", bk->error(bk->self));
+            for (j = 0; j < NOBS; ++j) { const double e = fabs(m2[j] - md[j]); if (e > worst) worst = e; CHECK(e <= 1e-12, "line 8Q k=10 |S-DM| %.3e", e); }
+        }
+        bd->destroy(bd->self); bs->destroy(bs->self); bt->destroy(bt->self); bk->destroy(bk->self);
+    }
+    printf("SUPEROP_2N 8Q line (k = 2, 3, 10->7; unfused; twirl_samples 2; nthreads 1/2/4): worst |S-DM| = %.3e\n", worst);
+    { /* fused folds: CX / CZ chain with exact Pauli twirl -> 3 sparse 2-rail ops at every fold, each with <= 4 nonzeros
+         per row (<= 64 / 256: Pauli channel x monomial Clifford; depolarizing terms only scale coherences, so fewer) */
+        hyq_backend *b; int32_t dc[3][4]; static const int f3[3] = {1, 3, 5};
+        hyq_sim_options_init(&o); o.method = HYQ_SIM_SUPEROP_2N; o.cp_policy = HYQ_CP_CLIP_AER; m.twirl = 1;
+        b = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 1);
+        c.id = 399; c.nqubits = 4; c.nparams = 0; c.ops = ops; c.nops = 0;
+        memset(ops, 0, 6 * sizeof(hyq_op));
+        ops[0].gate = HYQ_H; ops[0].q[0] = 0; ops[1].gate = HYQ_CX; ops[1].q[0] = 0; ops[1].q[1] = 1;
+        ops[2].gate = HYQ_RZ; ops[2].q[0] = 1; ops[2].a[0] = ang(-1, 0, 0.3); ops[3].gate = HYQ_CZ; ops[3].q[0] = 2; ops[3].q[1] = 1;
+        ops[4].gate = HYQ_SX; ops[4].q[0] = 3; ops[5].gate = HYQ_CX; ops[5].q[0] = 3; ops[5].q[1] = 2; c.nops = 6;
+        build_obs(4);
+        for (fi = 0; fi < 3; ++fi) {
+            CHECK(b && run_avg(b, &c, NULL, NULL, f3[fi], 0, ms, 16, NULL) == 0, "fold fusion run");
+            hyq_sim__debug_counts(b, dc[fi]);
+            printf("SUPEROP_2N fused ops fold=%d: 1-rail=%d 2-rail=%d 2-rail nnz=%d passes=%d (native ops %zu)\n", f3[fi], dc[fi][0], dc[fi][1], dc[fi][2], dc[fi][3], m.nops);
+            CHECK(dc[fi][1] == 3 && dc[fi][2] > 3 * 16 && dc[fi][2] <= 3 * 64, "fold %d: expected 3 fused 2-rail ops with 16 < nnz <= 64 each, got %d / %d", f3[fi], dc[fi][1], dc[fi][2]);
+        }
+        if (b) b->destroy(b->self);
+    }
+    lm_free(&m);
+}
+
+/* (4) HYQ_COUNTS: chi-square vs DENSITY_MAT probabilities, <= 1 boundary shot vs DENSITY_MAT at the same seed,
+   bitwise self-determinism across nthreads {1, 2, 4}, repeats and batch splitting */
+static int counts_of(hyq_backend *b, hyq_request *rq, uint64_t *keys, uint64_t *cnt, size_t *nk) {
+    const hyq_reply *rp; size_t k;
+    const int st = b->run(b->self, rq, &rp);
+    if (st < 0) return st;
+    *nk = rp->results[0].nkeys;
+    for (k = 0; k < *nk && k < 16; ++k) { keys[k] = rp->results[0].keys[k]; cnt[k] = rp->results[0].counts[k]; }
+    return 0;
+}
+static void test_superop_counts(void) {
+    dev5_t d; mock_t m; hyq_op ops[64], op2[64]; hyq_circuit c, c2; double th[NPAR] = {0.9, 0.1, -0.6}, p[16], pv;
+    hyq_sim_options o; hyq_backend *bd, *bs[3]; hyq_item it[2]; hyq_request rq; int t;
+    uint64_t ks[16], cs[16], kd[16], cdm[16], kt[16], ct[16]; size_t ns = 0, nd = 0, nt = 0, k;
+    mock_init(&m); m.twirl = 1; dev_build(&d, 0);
+    hyq_sim_options_init(&o); o.cp_policy = HYQ_CP_CLIP_AER; o.method = HYQ_SIM_DENSITY_MAT;
+    bd = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 42);
+    o.method = HYQ_SIM_SUPEROP_2N; o.cache_block_qubits = 2;
+    for (t = 0; t < 3; ++t) { o.nthreads = 1 << t; bs[t] = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 42); }
+    c.id = 31; c.nqubits = NL; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 16, NL, 0);
+    probs_from_dm(bd, &c, th, p);
+    memset(it, 0, sizeof(it)); memset(&rq, 0, sizeof(rq));
+    it[0].circuit = &c; it[0].theta = th; it[0].kind = HYQ_COUNTS; it[0].fold = 1; it[0].shots = 200000; rq.id = 99; rq.nitems = 1; rq.items = it;
+    CHECK(counts_of(bs[0], &rq, ks, cs, &ns) == 0, "SUPEROP counts: %s", bs[0]->error(bs[0]->self));
+    CHECK(counts_of(bd, &rq, kd, cdm, &nd) == 0, "DM counts");
+    pv = chi2_p(p, ks, cs, ns, 16, it[0].shots);
+    CHECK(pv > 1e-3, "SUPEROP COUNTS chi2 p=%.3e", pv);
+    {
+        uint64_t a[16] = {0}, b[16] = {0}, tv2 = 0;
+        for (k = 0; k < ns; ++k) a[ks[k]] = cs[k];
+        for (k = 0; k < nd; ++k) b[kd[k]] = cdm[k];
+        for (k = 0; k < 16; ++k) tv2 += a[k] > b[k] ? a[k] - b[k] : b[k] - a[k];
+        CHECK(tv2 <= 2, "SUPEROP vs DM counts at identical seed differ by %llu/2 shots (> 1 boundary shot)", (unsigned long long)tv2);
+        printf("SUPEROP_2N COUNTS (200k shots, readout on): chi2 p = %.3f vs DM probs; |S-DM| total variation at same seed = %llu/2 shots\n", pv, (unsigned long long)tv2);
+    }
+    for (t = 1; t < 3; ++t) {
+        CHECK(counts_of(bs[t], &rq, kt, ct, &nt) == 0 && nt == ns && memcmp(kt, ks, ns * 8) == 0 && memcmp(ct, cs, ns * 8) == 0, "COUNTS nthreads=%d bitwise", 1 << t);
+    }
+    CHECK(counts_of(bs[0], &rq, kt, ct, &nt) == 0 && nt == ns && memcmp(ct, cs, ns * 8) == 0, "COUNTS repeat bitwise");
+    /* batch splitting: item 0 of a two-item request == the single-item request (keyed per request id, item, shot) */
+    c2.id = 32; c2.nqubits = NL; c2.nparams = NPAR; c2.ops = op2; c2.nops = rand_circ(op2, 9, NL, 0);
+    it[1] = it[0]; it[1].circuit = &c2; it[1].kind = HYQ_AVERAGES; it[1].shots = 1000; it[1].nobs = NOBS; it[1].obs = g_obs; build_obs(NL);
+    rq.nitems = 2;
+    CHECK(counts_of(bs[2], &rq, kt, ct, &nt) == 0 && nt == ns && memcmp(ct, cs, ns * 8) == 0, "COUNTS batch-split bitwise");
+    {
+        const hyq_reply *r1, *r2; double m1[NOBS], v1[NOBS];
+        CHECK(bs[0]->run(bs[0]->self, &rq, &r1) == 0, "batch avg");
+        memcpy(m1, r1->results[1].mean, sizeof(m1)); memcpy(v1, r1->results[1].var, sizeof(v1));
+        CHECK(bs[1]->run(bs[1]->self, &rq, &r2) == 0 && memcmp(m1, r2->results[1].mean, sizeof(m1)) == 0 && memcmp(v1, r2->results[1].var, sizeof(v1)) == 0,
+              "HYQ_AVERAGES (shots 1000) nthreads 1 vs 2 bitwise");
+    }
+    bd->destroy(bd->self); for (t = 0; t < 3; ++t) bs[t]->destroy(bs[t]->self);
+    mock_free(&m);
+}
+
+/* (5) contracts: 14Q -> HYQ_E_ARG (noiseless) / HYQ_E_UNSUPPORTED (noisy plan), HYQ_EXACT_STATE unsupported,
+   quote() == run(), NOISELESS / EXACT flags */
+static void test_superop_edges(void) {
+    hyq_backend *b = hyq_sim_noiseless_new(HYQ_SIM_SUPEROP_2N, 0, 1); hyq_op ops[16]; hyq_circuit c; hyq_item it; hyq_request rq;
+    const hyq_reply *rp; hyq_cost q; double mm[NOBS]; uint32_t fl = 0; lin_t d; lmock_t m; hyq_sim_options o; int k;
+    if (!b) { CHECK(0, "noiseless SUPEROP_2N"); return; }
+    memset(ops, 0, sizeof(ops)); for (k = 0; k < 14; ++k) { ops[k].gate = HYQ_H; ops[k].q[0] = k; }
+    c.id = 1; c.nqubits = 14; c.nparams = 0; c.ops = ops; c.nops = 14;
+    build_obs(4);
+    CHECK(run_avg(b, &c, NULL, NULL, 1, 0, mm, 4, NULL) == HYQ_E_ARG, "noiseless 14Q SUPEROP must be HYQ_E_ARG: %s", b->error(b->self));
+    c.nqubits = 4; c.nops = 4;
+    memset(&it, 0, sizeof(it)); memset(&rq, 0, sizeof(rq)); it.circuit = &c; it.kind = HYQ_EXACT_STATE; it.fold = 1; rq.id = 2; rq.nitems = 1; rq.items = &it;
+    CHECK(b->run(b->self, &rq, &rp) == HYQ_E_UNSUPPORTED, "EXACT_STATE on SUPEROP_2N must be HYQ_E_UNSUPPORTED");
+    CHECK(run_avg(b, &c, NULL, NULL, 1, 0, mm, 4, &fl) == 0 && (fl & HYQ_FLAG_NOISELESS) && (fl & HYQ_FLAG_EXACT) && fabs(mm[0] - 1) < 1e-15 && fabs(mm[1]) < 1e-15,
+          "H^4 |0>: <I>=1, <Z0>=0, NOISELESS|EXACT");
+    it.kind = HYQ_COUNTS; it.shots = 777;
+    CHECK(b->quote(b->self, &rq, &q) == 0 && b->run(b->self, &rq, &rp) == 0 && q.shots == rp->cost.shots && q.circuits == rp->cost.circuits && rp->results[0].nkeys > 1,
+          "SUPEROP quote()==run()");
+    b->destroy(b->self);
+    lin_build(&d, 14); lm_init(&m);
+    hyq_sim_options_init(&o); o.method = HYQ_SIM_SUPEROP_2N; o.cp_policy = HYQ_CP_CLIP_AER;
+    b = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 1);
+    c.nqubits = 14; c.nops = 14;
+    CHECK(b && run_avg(b, &c, NULL, NULL, 1, 0, mm, 4, NULL) == HYQ_E_UNSUPPORTED, "noisy 14 active qubits must be HYQ_E_UNSUPPORTED: %s", b ? b->error(b->self) : "");
+    if (b) b->destroy(b->self);
+    o.cache_block_qubits = 11; CHECK(hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 1) == NULL, "cache_block_qubits 11 -> NULL");
+    lm_free(&m);
+    printf("SUPEROP_2N contracts: 14Q -> -1 (noiseless) / -2 (noisy), EXACT_STATE -2, quote()==run()\n");
+}
+
 int main(void) {
     test_calibration_and_contracts();
     test_wave2_regressions();
@@ -592,6 +919,11 @@ int main(void) {
     test_readout_fix();
     test_counts_chi2();
     test_parity_sweep();
+    test_superop_edges();
+    test_superop_noiseless();
+    test_superop_counts();
+    test_superop_line();
+    test_superop_parity();
 #ifdef _OPENMP
     printf("OpenMP: on\n");
 #endif

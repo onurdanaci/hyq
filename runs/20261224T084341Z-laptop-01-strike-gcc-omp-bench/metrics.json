@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T084341Z-laptop-01-strike-gcc-omp-bench",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r013-sim-superop-2n",
+  "commit": "75ef584",
+  "exit_code": 0,
+  "elapsed_seconds": 503.124,
+  "command": "set -o pipefail; gcc --version | head -1; nproc; rm -f build/bench_superop build/bench_superop.o; CC=gcc CXX=g++ make -C sim bench-superop 2>&1 | grep -E '^P[123]|GATE|OpenMP' && CC=gcc CXX=g++ ./build/bench_superop 5 --13q 2>&1 | grep -E '13Q|GATES'"
+}

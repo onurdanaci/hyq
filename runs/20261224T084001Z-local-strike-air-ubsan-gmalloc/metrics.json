@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T084001Z-local-strike-air-ubsan-gmalloc",
+  "target": "local",
+  "host": "localhost",
+  "round": "r013-sim-superop-2n",
+  "commit": "75ef584",
+  "exit_code": 0,
+  "elapsed_seconds": 149.851,
+  "command": "set -o pipefail; clang --version | head -1; make -C sim test 2>&1 | grep -E 'SUPEROP|KILL|FAIL' && make -C sim test-ubsan >/dev/null 2>&1 && DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 ./build/test_sim_ubsan 2>&1 | grep -E 'SUPEROP_2N parity|SUPEROP_2N noiseless|COUNTS \\(200k|KILL|FAIL|runtime error' && sh sim/tests/run_polemos_sim.sh 2>&1 | tail -1 && make -C sim bench-superop 2>&1 | grep -E '^P[123]|GATES' && make test-py 2>&1 | tail -1 && DYLD_LIBRARY_PATH=build python3 -I /private/tmp/claude-501/s/305095304063/scratchpad/py_superop_smoke.py"
+}
