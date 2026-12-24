@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T141742Z-local-restrike1-air-ubsan-gmalloc",
+  "target": "local",
+  "host": "localhost",
+  "round": "r015-cal-parser-noisy-gates",
+  "commit": "5c47a62",
+  "exit_code": 0,
+  "elapsed_seconds": 307.015,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r015_gates.sh dylib gmalloc"
+}

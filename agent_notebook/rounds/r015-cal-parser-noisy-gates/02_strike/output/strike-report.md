@@ -112,3 +112,33 @@ Frozen `include/hyq/{core,device,opt,compile,sim,alg}.h` and every existing `cor
 - **CMake:** executed on Air after the commit (addendum, 2026-12-24). cmake 4.5.1 from a pip venv in the scratchpad; `cmake -S . -B <scratch> -DCMAKE_BUILD_TYPE=Release` and `cmake --build -j8` gave no errors or warnings; `ctest` passed **15/15**, including `cal_kill_gate` (9.17 s). Not run on Linux CMake (ALICE and DelftBlue were unreachable).
 
 Commit: see `git log` for `r015(strike)` [claude-opus].
+
+## 6. Re-strike #1: response to [03_polemos FAIL on 060e6e5](../../03_polemos/output/audit.md)
+
+All fixes stay inside r015 scope: `cal/src/`, `cal/tests/`, `py/hyq/cal.py` and `py/tests/test_cal.py`. There are zero edits to frozen headers or to the existing core/compile/sim/opt/alg sources.
+
+| ID | Fix | Regression test |
+|---|---|---|
+| BLOCKER-01 | `jint()` accepts a JSON integer only if \|x\| ≤ 2^53. It casts only after that check and compares the bounds as `int64_t`, so `(double)INT64_MAX` never takes part in a bound check. | `test_restrike1`: canonical `nqubits` = ±2^63, 2^64, 1e400, INT64_MAX. Manifest `binary_bytes` = 2^63, 2^64−1, −2^63−1, 2^53+1. |
+| BLOCKER-02 | `ferror(f)` is read first and `fclose(f)` called second, in separate statements; no other unsequenced uses remain. | Covered by the save paths under ASan/UBSan/LSan and gmalloc. |
+| BLOCKER-03 | eps1 and eps2 must be in [0, 1) (`in01h`), the same invariant `hyq_compiler_new` (`bad_err`) and `load_cache` enforce. | DIRECT_PTM eps1 = 1.0 and eps2 = 1.0 are rejected with `HYQ_E_CALIBRATION`. With `nextafter(1, 0)` the bundle builds, saves and reloads bit-exact. |
+| MEDIUM-01 | `fold_product` uses square-and-multiply on M = G·Gd, then ·G. Cost is O(log f); the folds cap is INT32_MAX in C, cache and Python. | Folds {1, 1001, 2000001, 2002003} use the self-inverse gates X, CX, CZ and SWAP, where fold f = G^f exactly. The checks are 1Q against a plain 2,000,001-step product, 2Q 1001 against a plain product, and G^2000001·G^1001·G^1001 = G^2002003. Fold 2147483647 builds in < 25 ms. |
+| MEDIUM-02 | **backend_properties:** gates are classified before their qubit list is checked, so unknown 0Q and ≥3Q gates are skipped. Only sx and cx/ecr/cz must carry `gate_error`. An error-less fallback (x, u2/u3, rzz) is skipped, but a pair with *only* an error-less rzz is still rejected. **Target:** arity and an already-calibrated pair are checked before the error; x/u2/u3 may have `"error": null`. **CSV:** whitespace after `:` in pair cells; frequency in Hz/kHz; gate lengths in (ms)/(s)/(µs). | Edited copies of the three fixtures must parse to the canonical device (native-mask extras asserted). Negative cases: rzz-only pair (0,2), sx without error, ecr without error, 3-qubit `cx`. |
+| MEDIUM-03 | `twirled` is passed to `_abi.check_int` unconverted. `nfolds=` / `folds=` given as options raise TypeError. | `twirled=True/1.9/"1"` raise ValueError on `noise2_ptm`, `gate2_ptm` and `gate2_superop`. `nfolds=1` and `nfolds=3` raise TypeError. Fold 2147483647 is accepted; 2147483649 is rejected. |
+| NON-BLOCKING-01 | `load_cache` now requires `has_eps1 = has_eps2 = 1` unless noise_order is DIRECT_PTM. **Not adopted:** a CPTP check (`ptm_ok`) on `n1`/`n2u` at load. Measured at 6.6–7.4 ms for 133Q + 300 pairs on the Air (-O2), it would roughly double the release-build load time. It also adds little: when those tables go back to the sim as `gst_ptm1`/`gst_ptm2`, `hyq_sim_noisy_new` already re-checks them for CPTP (`sim/src/hyq_sim.cpp:1296`). Checking only the noise tables would leave the gate tables unchecked, and the fnv1a64 hash detects corruption, not forgery. | Manifest `has_eps1: 0` / `has_eps2: 0` are rejected. |
+| NON-BLOCKING-02 | F-1 unchanged (sim is frozen for r015). | The informational probe still reports 1.337e-02. |
+
+**The tests fail on the old code.** The new `test_cal.c` was compiled against `060e6e5` sources in a temporary worktree, with UBSan on:
+- 10 checks fail, covering BLOCKER-03, MEDIUM-01 and MEDIUM-02.
+- With the folds lowered to fit the old 1000001 cap, UBSan aborts on `cal_parse.c:285: 9.22337e+18 is outside the range of representable values of type 'long long'` (BLOCKER-01).
+- The O(f) loop takes 65.8 s even at f = 200001.
+
+### 6.1 Gates (re-strike tree; records `runs/20261224T141738Z-laptop-0{1,2}-restrike1-*` and `runs/20261224T141742Z-local-restrike1-air-ubsan-gmalloc`)
+
+| Host | test_cal rel / ubsan / asan-or-gmalloc | test_cal.py | 133Q load (budget 50 ms) | fold G^f parity 1Q / 2Q |
+|---|---|---|---|---|
+| laptop-01: GCC 11.4 + OpenMP, ASan + UBSan + LSan | 517/0 ×3 | 67/0 | 15.89 / 16.70 / 21.39 ms | 8.49e-15 / 8.88e-15 |
+| laptop-02: Apple clang 21, ASan + UBSan | 517/0 ×3 | 67/0 | 14.16 / 15.04 / 16.18 ms | 8.49e-15 / 3.33e-15 |
+| Air: Apple clang 15, UBSan + gmalloc | 517/0 ×3 | 67/0 | 19.06 / 20.08 / 21.38 ms | 8.49e-15 / 3.33e-15 |
+
+On every host: sim 48552/0, test-py 149/0 and `make test` pass. Table parity, superop consistency and the DIRECT_PTM plug-in are unchanged (≤ 5.33e-15, 4.44e-16 and ≤ 8.55e-15). The boundaries check passes.

@@ -68,13 +68,16 @@ def _fail(what: str, err) -> HyqError:
 
 
 def _options(folds: Sequence[int], kwargs: dict) -> HyqCalOptions:
+    for k in ("nfolds", "folds"):
+        if k in kwargs:
+            raise TypeError("CalBundle: %r is derived from the folds argument; pass folds=(1, 3, 5) instead" % k)
     o = _abi.fill_options(HyqCalOptions(), lib.hyq_cal_options_init, kwargs, "CalBundle")
     folds = tuple(folds)
     if not 1 <= len(folds) <= HYQ_CAL_MAX_FOLDS:
         raise ValueError("folds: 1..%d odd integers, got %r" % (HYQ_CAL_MAX_FOLDS, folds))
     o.nfolds = len(folds)
     for i in range(HYQ_CAL_MAX_FOLDS):
-        o.folds[i] = _abi.check_int("folds[%d]" % i, folds[i], 1, 1000001) if i < len(folds) else 0
+        o.folds[i] = _abi.check_int("folds[%d]" % i, folds[i], 1, 2147483647) if i < len(folds) else 0
     return o
 
 
@@ -215,10 +218,10 @@ class CalBundle(Handle):
         return self._get(lib.hyq_cal_noise1_superop, 16, True, q)
 
     def noise2_ptm(self, pair_idx: int, twirled: int = 0):
-        return self._get(lib.hyq_cal_noise2_ptm, 256, False, pair_idx, int(twirled))
+        return self._get(lib.hyq_cal_noise2_ptm, 256, False, pair_idx, twirled)
 
     def noise2_superop(self, pair_idx: int, twirled: int = 0):
-        return self._get(lib.hyq_cal_noise2_superop, 256, True, pair_idx, int(twirled))
+        return self._get(lib.hyq_cal_noise2_superop, 256, True, pair_idx, twirled)
 
     def gate1_ptm(self, gate: int, q: int, fold: int = 1):
         return self._get(lib.hyq_cal_gate1_ptm, 16, False, gate, q, fold)
@@ -227,10 +230,10 @@ class CalBundle(Handle):
         return self._get(lib.hyq_cal_gate1_superop, 16, True, gate, q, fold)
 
     def gate2_ptm(self, gate: int, pair_idx: int, twirled: int = 0, fold: int = 1):
-        return self._get(lib.hyq_cal_gate2_ptm, 256, False, gate, pair_idx, int(twirled), fold)
+        return self._get(lib.hyq_cal_gate2_ptm, 256, False, gate, pair_idx, twirled, fold)
 
     def gate2_superop(self, gate: int, pair_idx: int, twirled: int = 0, fold: int = 1):
-        return self._get(lib.hyq_cal_gate2_superop, 256, True, gate, pair_idx, int(twirled), fold)
+        return self._get(lib.hyq_cal_gate2_superop, 256, True, gate, pair_idx, twirled, fold)
 
     def __repr__(self) -> str:
         if self.closed:

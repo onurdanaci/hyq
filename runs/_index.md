@@ -160,3 +160,6 @@
 - [20261224T131521Z-laptop-01-strike2-gcc-omp-asan-lsan](20261224T131521Z-laptop-01-strike2-gcc-omp-asan-lsan/CONTEXT.md) - laptop-01 (r015-cal-parser-noisy-gates): strike2-gcc-omp-asan-lsan [176.863s] (pass)
 - [20261224T131521Z-laptop-02-strike2-appleclang-asan](20261224T131521Z-laptop-02-strike2-appleclang-asan/CONTEXT.md) - laptop-02 (r015-cal-parser-noisy-gates): strike2-appleclang-asan [143.23s] (pass)
 - [20261224T131818Z-local-strike2-air-ubsan-gmalloc](20261224T131818Z-local-strike2-air-ubsan-gmalloc/CONTEXT.md) - local (r015-cal-parser-noisy-gates): strike2-air-ubsan-gmalloc [246.214s] (pass)
+- [20261224T141738Z-laptop-01-restrike1-gcc-omp-asan-lsan](20261224T141738Z-laptop-01-restrike1-gcc-omp-asan-lsan/CONTEXT.md) - laptop-01 (r015-cal-parser-noisy-gates): restrike1-gcc-omp-asan-lsan [180.393s] (pass)
+- [20261224T141738Z-laptop-02-restrike1-appleclang-asan](20261224T141738Z-laptop-02-restrike1-appleclang-asan/CONTEXT.md) - laptop-02 (r015-cal-parser-noisy-gates): restrike1-appleclang-asan [141.471s] (pass)
+- [20261224T141742Z-local-restrike1-air-ubsan-gmalloc](20261224T141742Z-local-restrike1-air-ubsan-gmalloc/CONTEXT.md) - local (r015-cal-parser-noisy-gates): restrike1-air-ubsan-gmalloc [307.015s] (pass)

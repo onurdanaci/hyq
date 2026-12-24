@@ -5,9 +5,11 @@ that cal/ itself may not test (hyq_compiler_new on the bundle hardware), an end-
 Trap #38 borrow counting (closing a bundle while a NoisySim / Compiler pins its hardware view).
 """
 import gc
+import math
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import hyq
@@ -103,9 +105,22 @@ def gate_tables() -> None:
         check(raises(ValueError, b.gate1_ptm, _abi.HYQ_SX, 0, 5) is not None, "fold 5 not built")
         check(raises(ValueError, b.gate1_ptm, _abi.HYQ_SX, 99) is not None, "qubit out of range")
         check(raises(ValueError, b.find_pair, True, 0) is not None, "bool rejected")
+        # re-strike #1 MEDIUM-03: twirled goes through check_int unconverted (no int() pre-coercion)
+        for tw in (True, 1.9, "1"):
+            check(isinstance(raises(Exception, b.noise2_ptm, e, twirled=tw), ValueError), "noise2_ptm twirled=%r rejected" % (tw,))
+            check(isinstance(raises(Exception, b.gate2_ptm, _abi.HYQ_CZ, e, tw, 7), ValueError), "gate2_ptm twirled=%r rejected" % (tw,))
+            check(isinstance(raises(Exception, b.gate2_superop, _abi.HYQ_CZ, e, twirled=tw), ValueError), "gate2_superop twirled=%r rejected" % (tw,))
+    # re-strike #1 MEDIUM-01: fold cap lifted to INT32_MAX, O(log f) tables
+    t0 = time.perf_counter()
+    with CalBundle.from_file(CFG / CONFIGS[1], folds=(1, 2147483647)) as b:
+        dt = time.perf_counter() - t0
+        g = b.gate1_ptm(_abi.HYQ_SX, 0, 2147483647)
+        check(b.folds == (1, 2147483647) and len(g) == 16 and all(math.isfinite(x) for x in g) and dt < 5.0,
+              "fold 2147483647 built in %.3f s" % dt)
+    check(isinstance(raises(Exception, CalBundle.from_file, CFG / CONFIGS[1], folds=(1, 2147483649)), ValueError), "fold > INT32_MAX rejected")
     for bad, want in ((dict(folds=(1, 2)), HyqError), (dict(folds=(1, 1)), HyqError), (dict(folds=()), ValueError),
                       (dict(cp_policy=9), HyqError), (dict(overrot_angle_rad=float("nan")), HyqError),
-                      (dict(bogus=1), TypeError)):
+                      (dict(bogus=1), TypeError), (dict(nfolds=1), TypeError), (dict(nfolds=3), TypeError)):
         e = raises(Exception, CalBundle.from_file, CFG / CONFIGS[1], **bad)
         check(isinstance(e, want), "options %r -> %s (got %r)" % (bad, want.__name__, e))
     e = raises(HyqError, CalBundle.from_file, ROOT / "no_such_dir" / "x.json")

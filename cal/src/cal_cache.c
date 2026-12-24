@@ -108,7 +108,11 @@ int hyq_cal_save_cache(const hyq_cal_bundle *b, const char *dir, char *err, size
             (int)b->has_freq, (int)b->has_eps1, (int)b->has_eps2, (int)b->has_t2star_in);
     fprintf(f, "  \"cp_clipped_entities\": %d,\n  \"binary_bytes\": %llu,\n  \"fnv1a64_hex\": \"%016llx\"\n}\n",
             (int)b->cp_clipped, (unsigned long long)(CAL_HDR + pbytes), (unsigned long long)h);
-    if (ferror(f) | (fclose(f) != 0)) { remove(tm); remove(tb); cal_err(err, cap, "HYQ_E_ARG: write failed on %s", tm); return HYQ_E_ARG; }
+    {
+        const int ferr = ferror(f);              /* Trap #46: query before fclose, never in one unsequenced expression */
+        const int cerr = fclose(f) != 0;
+        if (ferr || cerr) { remove(tm); remove(tb); cal_err(err, cap, "HYQ_E_ARG: write failed on %s", tm); return HYQ_E_ARG; }
+    }
     /* binary first, manifest last: a reader that sees the new manifest also sees the matching binary */
     if (rename(tb, pb) != 0 || rename(tm, pm) != 0) { remove(tm); remove(tb); cal_err(err, cap, "HYQ_E_ARG: cannot rename cache files into %s", dir); return HYQ_E_ARG; }
     return HYQ_OK;
@@ -160,7 +164,7 @@ hyq_cal_bundle *hyq_cal_load_cache(const char *dir, char *err, size_t cap) {
     REQ(cal_json_int(j, "options", "cp_policy", -1000, 1000, &iv), "options.cp_policy invalid"); o.cp_policy = (int32_t)iv;
     REQ(cal_json_int(j, "options", "overrot_axis", -1000, 1000, &iv), "options.overrot_axis invalid"); o.overrot_axis = (int32_t)iv;
     REQ(cal_json_num(j, "options", "overrot_angle_rad", &ang), "options.overrot_angle_rad invalid"); o.overrot_angle_rad = ang;
-    nfo = cal_json_int_array(j, "folds", 1, 1000001, folds, HYQ_CAL_MAX_FOLDS);
+    nfo = cal_json_int_array(j, "folds", 1, INT32_MAX, folds, HYQ_CAL_MAX_FOLDS);
     REQ(nfo >= 1, "folds invalid");
     o.nfolds = nfo;
     for (n1 = 0; n1 < HYQ_CAL_MAX_FOLDS; ++n1) o.folds[n1] = n1 < nfo ? (int32_t)folds[n1] : 0;
@@ -168,6 +172,8 @@ hyq_cal_bundle *hyq_cal_load_cache(const char *dir, char *err, size_t cap) {
     REQ(cal_json_int(j, NULL, "has_freq_ghz", 0, 1, &hf) && cal_json_int(j, NULL, "has_eps1", 0, 1, &he1) &&
         cal_json_int(j, NULL, "has_eps2", 0, 1, &he2) && cal_json_int(j, NULL, "has_t2star_input", 0, 1, &ht2s), "has_* flags invalid");
     REQ(cal_json_int(j, NULL, "cp_clipped_entities", 0, nq + np, &clip), "cp_clipped_entities invalid");
+    /* NON-BLOCKING-01: synthesis (every mode but DIRECT_PTM) always records eps1 and eps2 */
+    REQ(o.noise_order == HYQ_NOISE_DIRECT_PTM || (he1 == 1 && he2 == 1), "has_eps1 / has_eps2 must be 1 unless noise_order is DIRECT_PTM");
     b = cal_alloc((int32_t)nq, (int32_t)np, &o, (uint32_t)mask);
     if (!b) { cal_err(err, cap, "HYQ_E_MEMORY: cache bundle (%d qubits, %d pairs)", (int)nq, (int)np); goto fail_quiet; }
     n1 = cal_json_str_array(j, "gate1", gn1, CAL_G1_MAX);

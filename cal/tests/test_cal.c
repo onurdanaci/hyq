@@ -955,6 +955,8 @@ static void test_cache(void) {
     }
     replace_in_manifest(dir, "\"folds\": [1, 3, 5, 9]", "\"folds\": [1, 3, 5, 7]", "metadata block");
     replace_in_manifest(dir, "\"folds\": [1, 3, 5, 9]", "\"folds\": [1, 3, 3, 9]", "listed twice");
+    replace_in_manifest(dir, "\"has_eps1\": 1", "\"has_eps1\": 0", "has_eps1 / has_eps2 must be 1");
+    replace_in_manifest(dir, "\"has_eps2\": 1", "\"has_eps2\": 0", "has_eps1 / has_eps2 must be 1");
     replace_in_manifest(dir, "\"fnv1a64_hex\": \"", "\"fnv1a64_hex\": \"g", "fnv1a64_hex");
     replace_in_manifest(dir, "\"cp_policy\": 1", "\"cp_policy\": 7", "cp_policy");
     CHECK(hyq_cal_load_cache("/nonexistent/hyq", e, sizeof(e)) == NULL && strstr(e, "cannot open"), "missing dir: %s", e);
@@ -998,6 +1000,283 @@ static void test_cache(void) {
     }
 }
 
+/* ================================================================== (5) re-strike #1 regressions (r015 03_polemos) */
+/* file text with literal replacements applied in order (each must hit exactly once), parsed; NULL + error on reject */
+static hyq_cal_bundle *parse_edited(const char *fx, int nrep, const char *const *from, const char *const *to, const char *name, char *e, size_t cap) {
+    char p[1100];
+    size_t n;
+    char *s, *t;
+    int r, ok = 1;
+    hyq_cal_bundle *b;
+    s = slurp(fx, &n);
+    if (!s) { snprintf(e, cap, "cannot read %s", fx); return NULL; }
+    for (r = 0; r < nrep; ++r) {
+        char *hit = strstr(s, from[r]);
+        if (!hit || strstr(hit + 1, from[r])) { ok = 0; snprintf(e, cap, "fixture edit '%s' not unique in %s", from[r], fx); break; }
+        t = (char *)malloc(strlen(s) + strlen(to[r]) + 1);
+        memcpy(t, s, (size_t)(hit - s));
+        strcpy(t + (hit - s), to[r]);
+        strcat(t, hit + strlen(from[r]));
+        free(s); s = t;
+    }
+    if (!ok) { free(s); return NULL; }
+    tmp_of(p, sizeof(p), name);
+    write_file(p, s, strlen(s));
+    free(s);
+    e[0] = 0;
+    b = hyq_cal_parse_file(p, NULL, e, cap);
+    remove(p);
+    return b;
+}
+/* same device as the canonical fixture, to unit-conversion rounding; extra native bits allowed */
+static int hw_close(const hyq_cal_bundle *b, const hyq_cal_bundle *b0, uint32_t extra_mask) {
+    const hyq_hardware *h = hyq_cal_hardware(b), *h0 = hyq_cal_hardware(b0);
+    int q, k;
+    if (h->nqubits != h0->nqubits || h->npairs != h0->npairs || h->native_mask != (h0->native_mask | extra_mask) || !h->freq_ghz) return 0;
+    for (q = 0; q < h->nqubits; ++q)
+        if (!rel_eq(h->T1[q], h0->T1[q]) || !rel_eq(h->T2[q], h0->T2[q]) || !rel_eq(h->eps1[q], h0->eps1[q]) || !rel_eq(h->t1[q], h0->t1[q]) ||
+            !rel_eq(h->freq_ghz[q], h0->freq_ghz[q]) || !rel_eq(h->ro_u[q] + h->ro_d[q], h0->ro_u[q] + h0->ro_d[q])) return 0;
+    for (k = 0; k < h->npairs; ++k) {
+        const int32_t e = hyq_cal_find_pair(b0, h->pairs[2 * k], h->pairs[2 * k + 1]);
+        if (e < 0 || !rel_eq(h->eps2[k], h0->eps2[e]) || !rel_eq(h->t2[k], h0->t2[e])) return 0;
+    }
+    return 1;
+}
+static void mmul(const double *a, const double *b, double *r, int d) {
+    double t[256];
+    int i, j, k;
+    for (i = 0; i < d * d; ++i) t[i] = 0.0;
+    for (i = 0; i < d; ++i) for (k = 0; k < d; ++k) for (j = 0; j < d; ++j) t[i * d + j] += a[i * d + k] * b[k * d + j];
+    memcpy(r, t, (size_t)d * d * sizeof(double));
+}
+static double mdiff(const double *a, const double *b, int n) {
+    double w = 0;
+    int i;
+    if (!a || !b) return 1e9;   /* a missing table is a failure, not a crash */
+    for (i = 0; i < n; ++i) if (!(fabs(a[i] - b[i]) <= w)) w = fabs(a[i] - b[i]);
+    return w;
+}
+/* G^f by f-1 plain multiplications (independent of cal's square-and-multiply) */
+static void mpow_linear(const double *G, int d, long f, double *out) {
+    long i;
+    memcpy(out, G, (size_t)d * d * sizeof(double));
+    for (i = 1; i < f; ++i) mmul(G, out, out, d);
+}
+static void test_restrike1(void) {
+    char e[1024], dir[1100], p[1200];
+    pdev d;
+    hyq_cal_bundle *b, *l, *b0;
+    /* ---- BLOCKER-01: JSON integers beyond 2^53 / 2^63 rejected cleanly (UBSan float-cast-overflow before the fix) */
+    {
+        static const char *const big[5] = {"9223372036854775808", "-9223372036854775809", "18446744073709551616", "1e400", "9223372036854775807"};
+        int i;
+        for (i = 0; i < 5; ++i) {
+            const char *from[1] = {"\"nqubits\": 3"};
+            char to[64];
+            const char *tp[1];
+            snprintf(to, sizeof(to), "\"nqubits\": %s", big[i]);
+            tp[0] = to;
+            path_of(p, sizeof(p), "cal/tests/fixtures/canonical_3q.json");
+            b = parse_edited(p, 1, from, tp, "rs1_big.json", e, sizeof(e));
+            CHECK(!b && strstr(e, "HYQ_E_ARG"), "canonical nqubits = %s accepted or wrong error: '%s'", big[i], e);
+            hyq_cal_destroy(b);
+        }
+    }
+    /* ---- BLOCKER-03: eps1 / eps2 == 1.0 under DIRECT_PTM rejected; just below 1 builds, survives save/load */
+    {
+        hyq_cal_options o = opts_of(HYQ_NOISE_DEPOL_FIRST, HYQ_2Q_CORRELATED_DEPOL, HYQ_CP_STRICT, 0, 0);
+        double e1[3], e2[3];
+        hyq_hardware h2;
+        pdev_init(&d, 0, 0.0);
+        d.eps1[1] = 5e-4; d.eps2[0] = 0.02; d.eps2[1] = 0.02; d.eps2[2] = 0.02;
+        b0 = hyq_cal_from_hardware(&d.hw, &o, e, sizeof(e));
+        CHECK(b0 != NULL, "DIRECT_PTM base device: %s", e);
+        if (b0) {
+            h2 = *hyq_cal_hardware(b0);
+            memcpy(e1, h2.eps1, sizeof(e1)); memcpy(e2, h2.eps2, sizeof(e2));
+            h2.eps1 = e1; h2.eps2 = e2;
+            o.noise_order = HYQ_NOISE_DIRECT_PTM;
+            e1[1] = 1.0;
+            b = hyq_cal_from_hardware(&h2, &o, e, sizeof(e));
+            CHECK(!b && strstr(e, "HYQ_E_CALIBRATION") && strstr(e, "Q1 eps1=1 out of [0, 1)"), "DIRECT_PTM eps1 = 1.0: '%s'", e);
+            hyq_cal_destroy(b);
+            e1[1] = 5e-4; e2[2] = 1.0;
+            b = hyq_cal_from_hardware(&h2, &o, e, sizeof(e));
+            CHECK(!b && strstr(e, "HYQ_E_CALIBRATION") && strstr(e, "eps2=1 out of [0, 1)"), "DIRECT_PTM eps2 = 1.0: '%s'", e);
+            hyq_cal_destroy(b);
+            e1[1] = nextafter(1.0, 0.0); e2[2] = nextafter(1.0, 0.0);
+            b = hyq_cal_from_hardware(&h2, &o, e, sizeof(e));
+            CHECK(b != NULL, "DIRECT_PTM eps just below 1 accepted: %s", e);
+            if (b) {
+                tmp_of(dir, sizeof(dir), "cache_rs1_eps");
+                mkdir(dir, 0755);
+                CHECK(hyq_cal_save_cache(b, dir, e, sizeof(e)) == HYQ_OK, "save eps<1: %s", e);
+                l = hyq_cal_load_cache(dir, e, sizeof(e));
+                CHECK(l && same_bundle(b, l), "eps<1 round trip: %s", e);
+                hyq_cal_destroy(l);
+                hyq_cal_destroy(b);
+            }
+            hyq_cal_destroy(b0);
+        }
+    }
+    /* ---- MEDIUM-01: O(log f) folds, cap lifted to INT32_MAX; self-inverse gates give fold f = G^f exactly */
+    {
+        hyq_cal_options o = opts_of(HYQ_NOISE_THERMAL_FIRST, HYQ_2Q_LOCAL_DEPOL, HYQ_CP_CLIP_AER, 0, 0);
+        static const int32_t G2[3] = {HYQ_CX, HYQ_CZ, HYQ_SWAP};
+        double t0, tb, tb4 = 0, w1 = 0, w2 = 0, A[256], B[256], w;
+        int q, e2_, gi, tw;
+        pdev_init(&d, 1, 0.05);
+        o.nfolds = 4; o.folds[0] = 1; o.folds[1] = 1001; o.folds[2] = 2000001; o.folds[3] = 2002003;
+        t0 = now_s();
+        b = hyq_cal_from_hardware(&d.hw, &o, e, sizeof(e));
+        tb = now_s() - t0;
+        CHECK(b != NULL, "large folds build: %s", e);
+        if (b) {
+            for (q = 0; q < 3; ++q) {
+                const double *G = hyq_cal_gate1_ptm(b, HYQ_X, q, 1);
+                if (!G) { w1 = 1e9; continue; }
+                mpow_linear(G, 4, 1001, A);
+                w = mdiff(A, hyq_cal_gate1_ptm(b, HYQ_X, q, 1001), 16); if (w > w1) w1 = w;
+                if (q == 0) { mpow_linear(G, 4, 2000001, A); w = mdiff(A, hyq_cal_gate1_ptm(b, HYQ_X, q, 2000001), 16); if (w > w1) w1 = w; }
+            }
+            for (e2_ = 0; e2_ < 3; ++e2_) for (gi = 0; gi < 3; ++gi) for (tw = 0; tw < 2; ++tw) {
+                const double *G = hyq_cal_gate2_ptm(b, G2[gi], e2_, tw, 1), *F1001 = hyq_cal_gate2_ptm(b, G2[gi], e2_, tw, 1001);
+                const double *Fa = hyq_cal_gate2_ptm(b, G2[gi], e2_, tw, o.folds[2]), *Fb = hyq_cal_gate2_ptm(b, G2[gi], e2_, tw, o.folds[3]);
+                if (!G || !F1001 || !Fa || !Fb) { w2 = 1e9; continue; }
+                mpow_linear(G, 16, 1001, A);
+                w = mdiff(A, F1001, 256); if (w > w2) w2 = w;
+                mmul(Fa, F1001, B, 16);                       /* G^2000001 G^1001 G^1001 = G^2002003 */
+                mmul(B, F1001, B, 16);
+                w = mdiff(B, Fb, 256); if (w > w2) w2 = w;
+            }
+            CHECK(w1 <= 1e-12 && w2 <= 1e-12, "fold f = G^f: 1Q %.3e, 2Q %.3e", w1, w2);
+            CHECK(tb < 5.0, "large folds build %.3f s (O(log f) expected)", tb);
+            tb4 = tb;
+            /* cache with folds > 1000001 round-trips; BLOCKER-01 hostile manifest binary_bytes */
+            tmp_of(dir, sizeof(dir), "cache_rs1_fold");
+            mkdir(dir, 0755);
+            CHECK(hyq_cal_save_cache(b, dir, e, sizeof(e)) == HYQ_OK, "save large folds: %s", e);
+            l = hyq_cal_load_cache(dir, e, sizeof(e));
+            CHECK(l && same_bundle(b, l), "large folds round trip: %s", e);
+            hyq_cal_destroy(l);
+            {
+                size_t n;
+                char *m, cur[80];
+                unsigned long long bb = 0;
+                snprintf(p, sizeof(p), "%s/manifest.json", dir);
+                m = slurp(p, &n);
+                CHECK(m && strstr(m, "\"binary_bytes\": ") && sscanf(strstr(m, "\"binary_bytes\": ") + 16, "%llu", &bb) == 1, "manifest binary_bytes");
+                snprintf(cur, sizeof(cur), "\"binary_bytes\": %llu", bb);
+                replace_in_manifest(dir, cur, "\"binary_bytes\": 9223372036854775808", "binary_bytes");
+                replace_in_manifest(dir, cur, "\"binary_bytes\": 18446744073709551615", "binary_bytes");
+                replace_in_manifest(dir, cur, "\"binary_bytes\": -9223372036854775809", "binary_bytes");
+                replace_in_manifest(dir, cur, "\"binary_bytes\": 9007199254740993", "binary_bytes");
+                replace_in_manifest(dir, "\"folds\": [1, 1001, 2000001, 2002003]", "\"folds\": [1, 1001, 2000001, 2147483649]", "folds");
+                free(m);
+            }
+            hyq_cal_destroy(b);
+        }
+        o.nfolds = 2; o.folds[0] = 1; o.folds[1] = 2147483647; o.folds[2] = 0; o.folds[3] = 0;
+        t0 = now_s();
+        b = hyq_cal_from_hardware(&d.hw, &o, e, sizeof(e));
+        tb = now_s() - t0;
+        {
+            int finite = b != NULL, i;
+            const double *F = b ? hyq_cal_gate2_ptm(b, HYQ_ECR, 1, 0, o.folds[1]) : NULL;
+            finite = F != NULL;
+            if (F) for (i = 0; i < 256; ++i) finite &= isfinite(F[i]) != 0;
+            CHECK(finite && tb < 5.0, "fold INT32_MAX: %s (%.3f s)", e, tb);
+        }
+        printf("  re-strike #1: fold G^f parity 1Q %.2e / 2Q %.2e; folds {1,1001,2000001,2002003} build %.1f ms, {1,2147483647} %.1f ms\n", w1, w2, 1e3 * tb4, 1e3 * tb);
+        hyq_cal_destroy(b);
+    }
+    /* ---- MEDIUM-02: Heron-style rzz / rx / 0Q / 3Q entries and dashboard CSV variants parse to the same device */
+    path_of(p, sizeof(p), "cal/tests/fixtures/canonical_3q.json");
+    b0 = hyq_cal_parse_file(p, NULL, e, sizeof(e));
+    CHECK(b0 != NULL, "canonical fixture: %s", e);
+    if (b0) {
+        char TGT[1100], IBM[1100], CSV[1100];
+        const uint32_t RZZ = 1u << HYQ_RZZ, RX = 1u << HYQ_RX;
+        path_of(TGT, sizeof(TGT), "cal/tests/fixtures/qiskit_target_3q.json");
+        path_of(IBM, sizeof(IBM), "cal/tests/fixtures/ibm_backend_properties_3q.json");
+        path_of(CSV, sizeof(CSV), "cal/tests/fixtures/fixture_ecr_3q.csv");
+        {   /* Target: fractional rzz with "error": null on ecr-calibrated pairs, rx and x without error */
+            const char *f[2] = {"\"ecr\": {", "\"x\": {\n   \"0\": {\n    \"error\": 0.00026,"};
+            const char *t[2] = {"\"rzz\": {\"(0, 1)\": {\"error\": null, \"duration\": null}, \"(1, 2)\": {\"error\": null}, \"(2, 1)\": null},\n"
+                                "  \"rx\": {\"(0,)\": {\"error\": null}, \"(1,)\": {}},\n  \"ecr\": {",
+                                "\"x\": {\n   \"0\": {\n    \"error\": null,"};
+            b = parse_edited(TGT, 2, f, t, "rs1_t1.json", e, sizeof(e));
+            CHECK(b && hw_close(b, b0, RZZ | RX), "Target rzz/rx/x error null: %s", e);
+            hyq_cal_destroy(b);
+        }
+        {   /* ... but rzz without error on an otherwise uncalibrated pair, or sx / ecr without error, still fail */
+            const char *f[1] = {"\"ecr\": {"}, *t[1] = {"\"rzz\": {\"(0, 2)\": {\"error\": null}},\n  \"ecr\": {"};
+            const char *f2[1] = {"\"sx\": {\n   \"(0,)\": {\n    \"error\": 0.00025,"}, *t2[1] = {"\"sx\": {\n   \"(0,)\": {\n    \"error\": null,"};
+            const char *f3[1] = {"\"(0, 1)\": {\n    \"error\": 0.01,"}, *t3[1] = {"\"(0, 1)\": {\n    \"error\": null,"};
+            b = parse_edited(TGT, 1, f, t, "rs1_t2.json", e, sizeof(e));
+            CHECK(!b && strstr(e, "'rzz' (0, 2) needs a numeric error"), "Target rzz-only pair without error: '%s'", e);
+            hyq_cal_destroy(b);
+            b = parse_edited(TGT, 1, f2, t2, "rs1_t3.json", e, sizeof(e));
+            CHECK(!b && strstr(e, "'sx' (0,) needs a numeric error"), "Target sx without error: '%s'", e);
+            hyq_cal_destroy(b);
+            b = parse_edited(TGT, 1, f3, t3, "rs1_t4.json", e, sizeof(e));
+            CHECK(!b && strstr(e, "'ecr' (0, 1) needs a numeric error"), "Target ecr without error: '%s'", e);
+            hyq_cal_destroy(b);
+        }
+        {   /* backend_properties: 0Q delay, 3Q ccx, rx without gate_error, rzz "value": null on an ecr pair */
+            const char *f[1] = {"\"gates\": ["};
+            const char *t[1] = {"\"gates\": [\n  {\"qubits\": [], \"gate\": \"delay\", \"parameters\": []},\n"
+                                "  {\"qubits\": [0, 1, 2], \"gate\": \"ccx\", \"parameters\": [{\"name\": \"gate_error\", \"unit\": \"\", \"value\": 0.05}]},\n"
+                                "  {\"qubits\": [0], \"gate\": \"rx\", \"parameters\": [{\"name\": \"gate_length\", \"unit\": \"ns\", \"value\": 32}]},\n"
+                                "  {\"qubits\": [1, 2], \"gate\": \"rzz\", \"parameters\": [{\"name\": \"gate_error\", \"unit\": \"\", \"value\": null}]},\n"
+                                "  {\"qubits\": [0], \"gate\": \"u3\", \"parameters\": []},"};
+            const char *t2[1] = {"\"gates\": [\n  {\"qubits\": [0, 2], \"gate\": \"rzz\", \"parameters\": [{\"name\": \"gate_error\", \"unit\": \"\", \"value\": null}]},"};
+            const char *t3[1] = {"\"gates\": [\n  {\"qubits\": [0, 1, 2], \"gate\": \"cx\", \"parameters\": []},"};
+            b = parse_edited(IBM, 1, f, t, "rs1_i1.json", e, sizeof(e));
+            CHECK(b && hw_close(b, b0, RZZ | RX | (1u << HYQ_U3)), "backend_properties Heron extras: %s", e);
+            hyq_cal_destroy(b);
+            b = parse_edited(IBM, 1, f, t2, "rs1_i2.json", e, sizeof(e));
+            CHECK(!b && strstr(e, "pair (0,2) has only an rzz entry without gate_error"), "backend_properties rzz-only pair: '%s'", e);
+            hyq_cal_destroy(b);
+            b = parse_edited(IBM, 1, f, t3, "rs1_i3.json", e, sizeof(e));
+            CHECK(!b && strstr(e, "(cx) has invalid qubits"), "backend_properties 3Q cx: '%s'", e);
+            hyq_cal_destroy(b);
+        }
+        {   /* CSV: space after ':' in pair cells; Frequency in Hz / kHz; gate lengths in us / ms / s */
+            const char *f[9] = {"0_1:0.01,0_1:660", "1-2:0.011,1_2:660", "Frequency (GHz)", ",4.9,-0.31", ",5.05,-0.31", ",4.95,-0.31",
+                                "Gate time (ns)", "2_1:0.012,2-1:660", "Single-qubit gate length (ns)"};
+            const char *t[9] = {"0_1: 0.01,0_1:\t0.00066", "1-2:   0.011,1_2:0.00066", "Frequency (Hz)", ",4.9e9,-0.31", ",5050000000.0,-0.31", ",4950000000,-0.31",
+                                "Gate time (ms)", "2_1: 0.012,2-1: 0.00066", "Single-qubit gate length (us)"};
+            const char *t2[9] = {"0_1: 0.01,0_1:6.6e-7", "1-2:0.011,1_2:6.6e-7", "Frequency (kHz)", ",4900000,-0.31", ",5050000,-0.31", ",4950000,-0.31",
+                                 "Gate time (s)", "2_1:0.012,2-1:6.6e-7", "Single-qubit gate length (\xC2\xB5s)"};
+            char *csv, *c2 = NULL, base[1100];
+            size_t n, k, m = 0;
+            csv = slurp(CSV, &n);
+            CHECK(csv != NULL, "read CSV fixture");
+            if (csv) {
+                /* base: the single-qubit length column in us (0.032) so the (us) / (\xC2\xB5s) header variants keep the device */
+                c2 = (char *)malloc(n + 64);
+                for (k = 0; k < n; ++k) {
+                    if (strncmp(csv + k, ",32,", 4) == 0) { memcpy(c2 + m, ",0.032,", 7); m += 7; k += 3; }
+                    else c2[m++] = csv[k];
+                }
+                c2[m] = 0;
+                tmp_of(base, sizeof(base), "rs1_base.csv");
+                write_file(base, c2, m);
+                b = parse_edited(base, 9, f, t, "rs1_c1.csv", e, sizeof(e));
+                CHECK(b && hw_close(b, b0, 0), "CSV ': ' cells, Hz, ms, us: %s", e);
+                hyq_cal_destroy(b);
+                b = parse_edited(base, 9, f, t2, "rs1_c2.csv", e, sizeof(e));
+                CHECK(b && hw_close(b, b0, 0), "CSV kHz, s, \xC2\xB5s: %s", e);
+                hyq_cal_destroy(b);
+                remove(base);
+            }
+            free(csv); free(c2);
+        }
+        hyq_cal_destroy(b0);
+    }
+}
+
 int main(int argc, char **argv) {
     double t0 = now_s();
     if (argc > 1) g_root = argv[1];
@@ -1010,6 +1289,7 @@ int main(int argc, char **argv) {
     test_hostile();
     test_parity();
     test_cache();
+    test_restrike1();
     printf("test_cal: %ld checks, %d failures (%.1f s)\n", g_checks, g_fail, now_s() - t0);
     return g_fail ? 1 : 0;
 }

@@ -268,7 +268,7 @@ int cal_check_options(const hyq_cal_options *o, char *err, size_t cap) {
     if (o->nfolds < 1 || o->nfolds > HYQ_CAL_MAX_FOLDS) { cal_err(err, cap, "HYQ_E_ARG: nfolds %d outside [1, %d]", (int)o->nfolds, (int)HYQ_CAL_MAX_FOLDS); return 0; }
     for (i = 0; i < o->nfolds; ++i) {
         const int32_t f = o->folds[i];
-        if (f < 1 || f % 2 == 0 || f > 1000001) { cal_err(err, cap, "HYQ_E_ARG: folds[%d] = %d must be odd and in [1, 1000001]", i, (int)f); return 0; }
+        if (f < 1 || f % 2 == 0) { cal_err(err, cap, "HYQ_E_ARG: folds[%d] = %d must be an odd integer >= 1", i, (int)f); return 0; }
         for (j = 0; j < i; ++j) if (o->folds[j] == f) { cal_err(err, cap, "HYQ_E_ARG: fold %d listed twice", (int)f); return 0; }
     }
     return 1;
@@ -384,11 +384,20 @@ static int fold_index(const hyq_cal_bundle *b, int32_t fold) {
     for (i = 0; i < b->opts.nfolds; ++i) if (b->opts.folds[i] == fold) return i;
     return -1;
 }
-/* acc = G [Gd G]^((f-1)/2), applied in circuit order g, g^dag, g, ... (sim's left-multiply fusion order) */
+/* Circuit g, g^dag, g, ... (f gates) fuses left-multiplied to (G Gd)^k G with k = (f-1)/2.
+   O(log f): square-and-multiply on M = G Gd (d <= 16), then right-multiply G. */
 static void fold_product(const double *G, const double *Gd, int d, int32_t f, double *out) {
-    int32_t i;
-    memcpy(out, G, (size_t)d * d * sizeof(double));
-    for (i = 0; i < (f - 1) / 2; ++i) { rm_mul(Gd, out, out, d); rm_mul(G, out, out, d); }
+    double M[256], P[256];
+    uint32_t k = (uint32_t)(f - 1) / 2u;
+    int i;
+    for (i = 0; i < d * d; ++i) P[i] = (i % (d + 1) == 0) ? 1.0 : 0.0;
+    rm_mul(G, Gd, M, d);
+    while (k) {
+        if (k & 1u) rm_mul(P, M, P, d);
+        k >>= 1;
+        if (k) rm_mul(M, M, M, d);
+    }
+    rm_mul(P, G, out, d);
 }
 
 static void build_gate_tables(hyq_cal_bundle *b) {
@@ -462,6 +471,8 @@ static void rep(char *acc, size_t cap, size_t *len, const char *msg) {
 }
 static int fin_pos(double x) { return isfinite(x) && x > 0; }
 static int in01(double x) { return x >= 0.0 && x <= 1.0; }
+/* eps1 / eps2: [0, 1), the invariant hyq_compiler_new (bad_err) and load_cache also enforce */
+static int in01h(double x) { return x >= 0.0 && x < 1.0; }
 
 /* physics: fills n1 / n2u from the copied tables; returns the number of reported problems */
 static int synthesize(hyq_cal_bundle *b, const hyq_hardware *hw, char *acc, size_t cap, size_t *len) {
@@ -625,13 +636,13 @@ hyq_cal_bundle *hyq_cal_from_hardware(const hyq_hardware *hw, const hyq_cal_opti
         if (!fin_pos(hw->T1[q]) || !fin_pos(hw->T2[q]) || !fin_pos(t2s)) { snprintf(m, sizeof(m), "Q%d T1/T2/T2star must be finite and > 0", (int)q); rep(acc, sizeof(acc), &len, m); continue; }
         if (!isfinite(hw->t1[q]) || hw->t1[q] < 0) { snprintf(m, sizeof(m), "Q%d gate duration t1 invalid", (int)q); rep(acc, sizeof(acc), &len, m); continue; }
         if (!(in01(hw->ro_u[q]) && in01(hw->ro_d[q]) && hw->ro_u[q] + hw->ro_d[q] < 1)) { snprintf(m, sizeof(m), "Q%d readout (ro_u=%g, ro_d=%g) invalid", (int)q, hw->ro_u[q], hw->ro_d[q]); rep(acc, sizeof(acc), &len, m); continue; }
-        if (hw->eps1 && !in01(hw->eps1[q])) { snprintf(m, sizeof(m), "Q%d eps1=%g out of [0, 1]", (int)q, hw->eps1[q]); rep(acc, sizeof(acc), &len, m); continue; }
+        if (hw->eps1 && !in01h(hw->eps1[q])) { snprintf(m, sizeof(m), "Q%d eps1=%g out of [0, 1)", (int)q, hw->eps1[q]); rep(acc, sizeof(acc), &len, m); continue; }
         if (hw->freq_ghz && !fin_pos(hw->freq_ghz[q])) { snprintf(m, sizeof(m), "Q%d freq_ghz invalid", (int)q); rep(acc, sizeof(acc), &len, m); continue; }
     }
     for (e = 0; e < np; ++e) {
         char m[160];
         if (!isfinite(hw->t2[e]) || hw->t2[e] < 0) { snprintf(m, sizeof(m), "pair (%d,%d) gate duration t2 invalid", (int)hw->pairs[2 * e], (int)hw->pairs[2 * e + 1]); rep(acc, sizeof(acc), &len, m); continue; }
-        if (hw->eps2 && !in01(hw->eps2[e])) { snprintf(m, sizeof(m), "pair (%d,%d) eps2=%g out of [0, 1]", (int)hw->pairs[2 * e], (int)hw->pairs[2 * e + 1], hw->eps2[e]); rep(acc, sizeof(acc), &len, m); continue; }
+        if (hw->eps2 && !in01h(hw->eps2[e])) { snprintf(m, sizeof(m), "pair (%d,%d) eps2=%g out of [0, 1)", (int)hw->pairs[2 * e], (int)hw->pairs[2 * e + 1], hw->eps2[e]); rep(acc, sizeof(acc), &len, m); continue; }
     }
     if (len) { cal_err(err, cap, "HYQ_E_CALIBRATION: %s", acc); return NULL; }
     b = cal_alloc(nq, np, &o, hw->native_mask);

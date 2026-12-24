@@ -281,8 +281,16 @@ static int jnum(const jparser *p, int32_t v, double *out) {
 }
 static int jint(const jparser *p, int32_t v, int64_t lo, int64_t hi, int64_t *out) {
     if (v < 0 || p->nd[v].type != J_NUM || !p->nd[v].is_int) return 0;
-    if (!(p->nd[v].num >= (double)lo && p->nd[v].num <= (double)hi)) return 0;
-    *out = (int64_t)p->nd[v].num;
+    /* Trap #46: (double)INT64_MAX rounds up to 2^63, so a double-domain bound check cannot guard the cast.
+       JSON integers are held as doubles: accept only |x| <= 2^53 (exact), cast, then compare as int64. */
+    {
+        const double x = p->nd[v].num;
+        int64_t k;
+        if (!(x >= -9007199254740992.0 && x <= 9007199254740992.0)) return 0;
+        k = (int64_t)x;
+        if (k < lo || k > hi) return 0;
+        *out = k;
+    }
     return 1;
 }
 static int ci_eq(const char *a, const char *b) {
@@ -538,6 +546,8 @@ static hyq_cal_bundle *parse_ibm_props(const jparser *p, const hyq_cal_options *
     const int32_t qs = jget(p, 0, "qubits"), gs = jget(p, 0, "gates");
     int32_t nq = p->nd[qs].count, c, q, g;
     int has_freq = 1, *best1 = NULL, *bestp = NULL;
+    int64_t *pend = NULL;                 /* error-less rzz pairs, resolved after the scan */
+    int32_t npend = 0;
     const char *s;
     memset(&h, 0, sizeof(h));
     if (nq < 1 || nq > CAL_MAX_QUBITS) { cal_err(err, cap, "HYQ_E_ARG: backend_properties: %d qubits outside [1, %d]", (int)nq, CAL_MAX_QUBITS); return NULL; }
@@ -580,16 +590,29 @@ static hyq_cal_bundle *parse_ibm_props(const jparser *p, const hyq_cal_options *
         double ge, gl = 0, sc;
         int32_t pe_, pl;
         if (!gn || ql < 0 || p->nd[ql].type != J_ARR || pa < 0 || p->nd[pa].type != J_ARR) { cal_err(err, cap, "HYQ_E_ARG: backend_properties: gates[%d] needs gate, qubits and parameters", (int)g); goto fail; }
-        nql = p->nd[ql].count;
-        if (nql < 1 || nql > 2 || !jint(p, p->nd[ql].first, 0, nq - 1, &qa) || (nql == 2 && !jint(p, p->nd[p->nd[ql].first].next, 0, nq - 1, &qb))) {
-            cal_err(err, cap, "HYQ_E_ARG: backend_properties: gates[%d] has invalid qubits", (int)g); goto fail;
-        }
+        /* unknown gates (reset, delay, measure, 3Q ccx, ...) are ignored whatever their arity */
         bit = gate_bit(gn, &is_rz);
         if (bit < 0) continue;
+        nql = p->nd[ql].count;
+        if (nql < 1 || nql > 2 || !jint(p, p->nd[ql].first, 0, nq - 1, &qa) || (nql == 2 && !jint(p, p->nd[p->nd[ql].first].next, 0, nq - 1, &qb))) {
+            cal_err(err, cap, "HYQ_E_ARG: backend_properties: gates[%d] (%s) has invalid qubits", (int)g, gn); goto fail;
+        }
         h.hw.native_mask |= 1u << bit;
         if (is_rz) { h.hw.virtual_rz = 1; continue; }
+        if (nql == 1 && pref1(gn) == 99) continue;            /* rx etc.: native but never an error source */
+        if (nql == 2 && pref2(gn) == 99) continue;            /* swap etc. */
         pe_ = prop_find(p, pa, "gate_error"); pl = prop_find(p, pa, "gate_length");
-        if (!prop_val(p, pe_, &ge)) { cal_err(err, cap, "HYQ_E_ARG: backend_properties: gates[%d] (%s) lacks gate_error", (int)g, gn); goto fail; }
+        if (!prop_val(p, pe_, &ge)) {
+            /* only the primary sources (sx; cx/ecr/cz) must carry an error; a fallback source (x/u2/u3; Heron's
+               fractional rzz, often "value": null) without one is skipped. An rzz-only pair is checked below. */
+            if ((nql == 1 ? pref1(gn) : pref2(gn)) == 0) { cal_err(err, cap, "HYQ_E_ARG: backend_properties: gates[%d] (%s) lacks gate_error", (int)g, gn); goto fail; }
+            if (nql == 2) {
+                int64_t *np_ = (int64_t *)realloc(pend, (size_t)(npend + 1) * 2 * sizeof(int64_t));
+                if (!np_) { cal_err(err, cap, "HYQ_E_MEMORY"); goto fail; }
+                pend = np_; pend[2 * npend] = qa; pend[2 * npend + 1] = qb; ++npend;
+            }
+            continue;
+        }
         if (pl >= 0) {
             if (!prop_val(p, pl, &gl) || !time_scale(jstr(p, jget(p, pl, "unit")), &sc)) { cal_err(err, cap, "HYQ_E_ARG: backend_properties: gates[%d] (%s) gate_length has an unknown unit", (int)g, gn); goto fail; }
             gl *= sc;
@@ -613,10 +636,13 @@ static hyq_cal_bundle *parse_ibm_props(const jparser *p, const hyq_cal_options *
         }
     }
     for (q = 0; q < nq; ++q) if (best1[q] == 99) { cal_err(err, cap, "HYQ_E_ARG: backend_properties: Q%d has no sx/x/u2/u3 gate error", (int)q); goto fail; }
-    free(best1); free(bestp);
+    for (g = 0; g < npend; ++g) if (hwb_find(&h, (int32_t)pend[2 * g], (int32_t)pend[2 * g + 1]) < 0) {
+        cal_err(err, cap, "HYQ_E_ARG: backend_properties: pair (%d,%d) has only an rzz entry without gate_error", (int)pend[2 * g], (int)pend[2 * g + 1]); goto fail;
+    }
+    free(best1); free(bestp); free(pend);
     return hwb_finish(&h, has_freq, 1, o, err, cap);
 fail:
-    free(best1); free(bestp); hwb_free(&h);
+    free(best1); free(bestp); free(pend); hwb_free(&h);
     return NULL;
 }
 
@@ -691,7 +717,15 @@ static hyq_cal_bundle *parse_target(const jparser *p, const hyq_cal_options *o, 
                 double er = 0, du = 0;
                 if (ar == 0) { cal_err(err, cap, "HYQ_E_ARG: Target: gate '%.20s' has a bad qubit key '%.20s'", gn, p->str + p->nd[e].k_off); goto fail; }
                 if (p->nd[e].type == J_NULL) continue;
-                if (p->nd[e].type != J_OBJ || !jnum(p, jget(p, e, "error"), &er)) { cal_err(err, cap, "HYQ_E_ARG: Target: gate '%.20s' %.20s needs a numeric error", gn, p->str + p->nd[e].k_off); goto fail; }
+                if (pass == 0 && ar != 1) { cal_err(err, cap, "HYQ_E_ARG: Target: 1Q gate '%.20s' keyed by a pair", gn); goto fail; }
+                if (pass > 0 && ar != 2) { cal_err(err, cap, "HYQ_E_ARG: Target: 2Q gate '%.20s' keyed by one qubit", gn); goto fail; }
+                if (pass > 0 && hwb_find(&h, qq[0], qq[1]) >= 0) continue;   /* rzz on a cz/ecr/cx-calibrated pair */
+                if (p->nd[e].type != J_OBJ) { cal_err(err, cap, "HYQ_E_ARG: Target: gate '%.20s' %.20s must be an object or null", gn, p->str + p->nd[e].k_off); goto fail; }
+                if (!jnum(p, jget(p, e, "error"), &er)) {
+                    /* fallback sources (x, u2/u3) may omit the error ("error": null); sx, measure and 2Q gates may not */
+                    if (pass == 0 && !meas && pref1(gn) > 0) continue;
+                    cal_err(err, cap, "HYQ_E_ARG: Target: gate '%.20s' %.20s needs a numeric error", gn, p->str + p->nd[e].k_off); goto fail;
+                }
                 if (jget(p, e, "duration") >= 0 && p->nd[jget(p, e, "duration")].type != J_NULL && !jnum(p, jget(p, e, "duration"), &du)) { cal_err(err, cap, "HYQ_E_ARG: Target: gate '%.20s' duration must be a number", gn); goto fail; }
                 du *= 1e6;
                 if (pass == 0) {
@@ -731,6 +765,13 @@ static void norm_header(const char *s, size_t n, char *out, size_t cap) {
     }
     out[j] = '\0';
 }
+/* gate-length column unit -> microseconds; the dashboard default is ns */
+static double dur_scale(const char *h) {
+    if (strstr(h, "(us)") || strstr(h, "(\xC2\xB5s)") || strstr(h, "(\xCE\xBCs)")) return 1.0;
+    if (strstr(h, "(ms)")) return 1e3;
+    if (strstr(h, "(s)")) return 1e6;
+    return 1e-3;
+}
 static ccol classify(const char *h) {
     ccol c;
     c.kind = C_IGN; c.scale = 1.0; c.gate = -1;
@@ -740,7 +781,11 @@ static ccol classify(const char *h) {
         if (strstr(h, "(ms)")) c.scale = 1e3; else if (strstr(h, "(ns)")) c.scale = 1e-3; else if (strstr(h, "(s)")) c.scale = 1e6;
         return c;
     }
-    if (strncmp(h, "frequency", 9) == 0) { c.kind = C_FREQ; if (strstr(h, "(mhz)")) c.scale = 1e-3; return c; }
+    if (strncmp(h, "frequency", 9) == 0) {
+        c.kind = C_FREQ;
+        if (strstr(h, "(mhz)")) c.scale = 1e-3; else if (strstr(h, "(khz)")) c.scale = 1e-6; else if (strstr(h, "(hz)")) c.scale = 1e-9;
+        return c;
+    }
     if (strstr(h, "probmeas0prep1")) { c.kind = C_P01; return c; }
     if (strstr(h, "probmeas1prep0")) { c.kind = C_P10; return c; }
     if (strstr(h, "readoutassignmenterror") || strcmp(h, "readouterror") == 0) { c.kind = C_RO; return c; }
@@ -755,10 +800,10 @@ static ccol classify(const char *h) {
         return c;
     }
     if (strstr(h, "single-qubitgatelength") || strstr(h, "single-qubitgatetime") || strstr(h, "sxgatelength") || strstr(h, "1qgatelength")) {
-        c.kind = C_DUR1; c.scale = strstr(h, "(us)") ? 1.0 : 1e-3; return c;
+        c.kind = C_DUR1; c.scale = dur_scale(h); return c;
     }
     if (strncmp(h, "gatetime", 8) == 0 || strncmp(h, "gatelength", 10) == 0 || strstr(h, "2qgatelength") || strstr(h, "two-qubitgatelength")) {
-        c.kind = C_DUR2; c.scale = strstr(h, "(us)") ? 1.0 : 1e-3; return c;
+        c.kind = C_DUR2; c.scale = dur_scale(h); return c;
     }
     return c;
 }
@@ -815,7 +860,9 @@ static int parse_pair_cell(fld f, int32_t nq, pv *out, int maxn) {
         ++i;
         while (i < f.n && f.s[i] >= '0' && f.s[i] <= '9') { if (b > 100000) return -1; b = b * 10 + (f.s[i++] - '0'); ++db; }
         if (!db || i >= f.n || f.s[i] != ':' || a >= nq || b >= nq || k >= maxn) return -1;
-        st = ++i;
+        ++i;
+        while (i < f.n && (f.s[i] == ' ' || f.s[i] == '\t')) ++i;   /* "0_1: 0.004" */
+        st = i;
         while (i < f.n && f.s[i] != ';') ++i;
         { size_t e = i; while (e > st && f.s[e - 1] == ' ') --e; if (!num_parse(f.s + st, e - st, &v, &ii)) return -1; }
         out[k].a = (int32_t)a; out[k].b = (int32_t)b; out[k].v = v; ++k;
