@@ -1,0 +1,1 @@
+pass: Carbon-vetted Phase 5 brief for r012-acceptance-examples (HYQ_SIM_DENSITY_MAT replacing unimplemented SUPEROP_2N, MAX_PTM_Q=13/MAX_DM_Q=11 caps, Trap #23/#39 tweaks, macOS dyld install_name rule, <6.5k tokens).
