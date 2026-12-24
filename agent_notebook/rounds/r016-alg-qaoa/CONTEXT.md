@@ -1,7 +1,7 @@
 ---
 title: "r016: Phase 7B Pure-C99 QAOA Algorithm"
 description: "Additive include/hyq/qaoa.h, alg/src/qaoa.c, and py/hyq/algorithms.py QAOA binding for weighted Max-Cut, QUBO, and k-SAT/Exact-Cover"
-status: briefed
+status: in-polemos
 phase: "7"
 target_dir: "alg"
 strike_agent: "claude-opus-hitman"
@@ -15,6 +15,6 @@ One job: run the 4-stage Polemos cycle (`01_brief` -> `02_strike` -> `03_polemos
 | Stage | Owner | Gate Artifact |
 |---|---|---|
 | [01_brief](01_brief/CONTEXT.md) | Orchestrator (Neon) + Carbon | [01_brief/output/check.md](01_brief/output/check.md) |
-| [02_strike](02_strike/CONTEXT.md) | Claude Opus Hitman | `02_strike/output/check.md` |
-| [03_polemos](03_polemos/CONTEXT.md) | Carbon (cross-vendor!) | `03_polemos/output/check.md` |
+| [02_strike](02_strike/CONTEXT.md) | Claude Opus Hitman | [02_strike/output/check.md](02_strike/output/check.md) |
+| [03_polemos](03_polemos/CONTEXT.md) | Carbon (cross-vendor!) | [03_polemos/output/check.md](03_polemos/output/check.md) |
 | [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | `04_aufhebung/output/check.md` |
