@@ -7,7 +7,7 @@ Standalone C/C++ quantum compilation, AOT channel-fused simulation, optimization
 | Folder | What it holds |
 |---|---|
 | `include/hyq/` | [Frozen C99 ABI headers](include/hyq/CONTEXT.md) (`core.h`, `device.h`, `opt.h`, `compile.h`, `sim.h`, `alg.h`) |
-| `core/` `compile/` `sim/` `opt/` `alg/` `py/` | Linkable libraries; each has its own `CONTEXT.md`, `src/`, and `tests/` |
+| `core/` `compile/` `sim/` `opt/` `alg/` `cal/` `py/` | Linkable libraries; each has its own `CONTEXT.md`, `src/`, and `tests/` |
 | `agent_notebook/` | [Polemos rounds & header proposals](agent_notebook/CONTEXT.md) (`01_brief` .. `04_aufhebung`) |
 | `map/` | [ICM System Map](map/AGENTS.md): C types (`objects/`), flows (`processes/`), blast radius (`effects/`) |
 | `hardware_configs/` | [QPU calibration library](hardware_configs/CONTEXT.md): daily IBM snapshots & synthetic topologies |
@@ -20,7 +20,7 @@ Standalone C/C++ quantum compilation, AOT channel-fused simulation, optimization
 
 ## Route by task
 
-- **Completed rounds (Phases 0–6B, `HYQ_ABI = 3` frozen; [r001](agent_notebook/rounds/r001-phase0-polemos-freeze/CONTEXT.md) · [r002](agent_notebook/rounds/r002-compile-qiskit-spike/CONTEXT.md) · [r003](agent_notebook/rounds/r003-sim-pauli-engine/CONTEXT.md) · [r004](agent_notebook/rounds/r004-opt-spsa-gn/CONTEXT.md) · [r005](agent_notebook/rounds/r005-alg-vqls/CONTEXT.md) · [r006](agent_notebook/rounds/r006-alg-vqe-skqd/CONTEXT.md) · [r007](agent_notebook/rounds/r007-alg-rtqkls/CONTEXT.md) · [r008](agent_notebook/rounds/r008-alg-hhl/CONTEXT.md) · [r009](agent_notebook/rounds/r009-alg-qkernel/CONTEXT.md) · [r010](agent_notebook/rounds/r010-py-bindings-qpu/CONTEXT.md) · [r011](agent_notebook/rounds/r011-opt-cmaes-cobyla/CONTEXT.md) · [r012](agent_notebook/rounds/r012-acceptance-examples/CONTEXT.md) · [r013](agent_notebook/rounds/r013-sim-superop-2n/CONTEXT.md) · [r014](agent_notebook/rounds/r014-sim-trajectories/CONTEXT.md) `done`):** Next up: Phase 7A (`r015-cal-parser-noisy-gates`, Roadmap v2)
+- **Active rounds (Phase 7A, `HYQ_ABI = 3` frozen; Phases 0–6B [r001](agent_notebook/rounds/r001-phase0-polemos-freeze/CONTEXT.md) · [r002](agent_notebook/rounds/r002-compile-qiskit-spike/CONTEXT.md) · [r003](agent_notebook/rounds/r003-sim-pauli-engine/CONTEXT.md) · [r004](agent_notebook/rounds/r004-opt-spsa-gn/CONTEXT.md) · [r005](agent_notebook/rounds/r005-alg-vqls/CONTEXT.md) · [r006](agent_notebook/rounds/r006-alg-vqe-skqd/CONTEXT.md) · [r007](agent_notebook/rounds/r007-alg-rtqkls/CONTEXT.md) · [r008](agent_notebook/rounds/r008-alg-hhl/CONTEXT.md) · [r009](agent_notebook/rounds/r009-alg-qkernel/CONTEXT.md) · [r010](agent_notebook/rounds/r010-py-bindings-qpu/CONTEXT.md) · [r011](agent_notebook/rounds/r011-opt-cmaes-cobyla/CONTEXT.md) · [r012](agent_notebook/rounds/r012-acceptance-examples/CONTEXT.md) · [r013](agent_notebook/rounds/r013-sim-superop-2n/CONTEXT.md) · [r014](agent_notebook/rounds/r014-sim-trajectories/CONTEXT.md) `done`):** [r015-cal-parser-noisy-gates](agent_notebook/rounds/r015-cal-parser-noisy-gates/CONTEXT.md) *(assigned to Claude Opus Hitman `02_strike`)*
 
 | If | Go to | Then stop at |
 |---|---|---|

@@ -11,9 +11,10 @@ Rules enforced:
      - alg/     : only core.h, opt.h, alg.h, and standard C/math headers (never device.h, compile.h, sim.h, Python)
      - sim/     : only core.h, device.h, sim.h, OpenMP/BLAS/Scaluq/Qulacs (never alg.h, compile.h, Qiskit, TKET, Python)
      - compile/ : only core.h, device.h, compile.h, Qiskit C / TKET C++ (never alg.h, sim.h, Python)
+     - cal/     : only core.h, device.h, sim.h, cal.h, and standard C/math headers (never alg.h, opt.h, compile.h, Python, Qiskit)
      - include/hyq/core.h : only <stddef.h> and <stdint.h>
   2. Application-domain firewall:
-     - Words {epanet, wntr, pump, molecule, orbital} must never appear in include/, core/, compile/, sim/, opt/, alg/, py/.
+     - Words {epanet, wntr, pump, molecule, orbital} must never appear in include/, core/, compile/, sim/, opt/, alg/, cal/, py/.
 """
 import argparse
 import re
@@ -28,6 +29,7 @@ FORBIDDEN_INCLUDES = {
     "alg": {"device.h", "compile.h", "sim.h", "Python.h", "qiskit.h"},
     "sim": {"alg.h", "compile.h", "Python.h", "qiskit.h"},
     "compile": {"alg.h", "sim.h", "Python.h"},
+    "cal": {"alg.h", "opt.h", "compile.h", "Python.h", "qiskit.h"},
 }
 
 BANNED_WORDS = re.compile(r"\b(epanet|wntr|pump|molecule|orbital)\b", re.IGNORECASE)
@@ -61,7 +63,7 @@ def scan():
                 ):
                     errors.append(f"{rel}: forbidden #include '{inc}' in library '{lib}'")
 
-    for area in ["include", "core", "compile", "sim", "opt", "alg", "py"]:
+    for area in ["include", "core", "compile", "sim", "opt", "alg", "py", "cal"]:
         area_dir = ROOT / area
         if not area_dir.is_dir():
             continue
