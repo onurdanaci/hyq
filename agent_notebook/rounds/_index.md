@@ -12,4 +12,4 @@
 - [r009: Phase 3C Quantum Kernels (Fidelity, Projected, Swap-Test Helstrom)](r009-alg-qkernel/CONTEXT.md) - Build hyq_qkernel with exact adjoint fidelity, projected RBF, Blank et al. swap classifier, KRR, and SMO SVM (done)
 - [r010: Phase 4A Python Bindings, Hardware JSON Loader & Fault-Tolerant QPU Adapter](r010-py-bindings-qpu/CONTEXT.md) - Build stdlib-only py/hyq ctypes package against unified libhyq.{dylib,so} with 6-alg parity and record/replay resume (done)
 - [r011: Phase 4B CMA-ES & COBYLA Classical Optimizers](r011-opt-cmaes-cobyla/CONTEXT.md) - Implement pure-C99 hyq_cmaes_new and hyq_cobyla_new in opt/src/cmaes_cobyla.c closing deferred r004b stubs (done)
-- [r012: Phase 5 Full-Stack Acceptance & Domain Examples](r012-acceptance-examples/CONTEXT.md) - Consumer-only acceptance suite (6 algs + 3 hardware snapshots + 10Q-12Q fold scaling) and C/Python domain examples (in-polemos)
+- [r012: Phase 5 Full-Stack Acceptance & Domain Examples](r012-acceptance-examples/CONTEXT.md) - Consumer-only acceptance suite (6 algs + 3 hardware snapshots + 10Q-12Q fold scaling) and C/Python domain examples (done)

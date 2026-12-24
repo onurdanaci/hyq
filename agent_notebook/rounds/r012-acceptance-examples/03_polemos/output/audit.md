@@ -1,3 +1,22 @@
+# `RE-AUDIT #1` — PASS (`acceptance/` + `examples/` @ `ce173cb`)
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-24 · **Target:** Claude Opus Hitman re-strike 1 (`ce173cb`)
+**Verdict:** **PASS.** **0 `BLOCKER`, 0 `MEDIUM`, 1 cosmetic doc note** (`strike-report.md:57` prefaces that older §3–§7 body text outside rewritten §3.5 & §7.3 cites the first-strike `52`-arm/3Q figures). All of `B1`, `M1`–`M3`, and `NB1`–`NB6` resolved cleanly with **zero edits** to `include/hyq/`, `core/`, `compile/`, `sim/`, `opt/`, `alg/`, or `py/`.
+
+| Host / Toolchain | Acceptance (87 arms) | HHL 5Q `1q-c b=H` (`ctrl=0.6622`) | 10Q fused `t5/t1` | 12Q fused `t5/t1` | 10Q unfused | Examples |
+|---|---|---|---|---|---|---|
+| Air (clang 15, UBSan) | **`124/0`** (`55.3 s`) | `0.99892` / `0.99537` | `1.051` | **`0.988`** (`0.378 s`) | `3.796` | `4/4` (`O2 + UBSan` + Python) |
+| `laptop-01` (GCC 11.4 + OpenMP + ASan) | **`124/0`** (`56 s`) | `0.99892` / `0.99537` | `1.086` | **`1.017`** (`0.287 s`) | `2.910` | `4/4` + `test-asan` |
+| `laptop-02` (AppleClang 21 + ASan) | **`124/0`** (`46 s`) | `0.99892` / `0.99537` | `1.039` | **`0.992`** (`0.252 s`) | `3.953` | `4/4` + `test-asan` |
+
+- `B1`: `t0 = pi / ||A||_1` (signed-QPE Nyquist safe), `4x3` 5Q sweep `median = 0.9759` (`12/12` beat no-inversion control; monotonic `m = 2 -> 3 -> 4`).
+- `M1`: `c_molecule_vqe_skqd.c` adds equal-shot-budget (`2000` shots/group) HF and `7`-angle random controls.
+- `M2`: `uint64_t` + `ULL` LCG (`*state >> 33` ISO C99 portable) + unconditional `sk`/`be` cleanup.
+- `M3`: `runs/20261224T005701Z-laptop-01-accept-gcc-omp-asan/CONTEXT.md` synced to `status: fail` (`runs/_index.md` renders `(fail)`).
+- `NB1`–`NB6`: All 6 resolved (4Q star non-identity `layout = [0, 3, 2, 1]` `ReadoutFix`, 600-draw random VQE control, `RT-QKLS` 200k-shot guard, `TABLE A1.3` ref-det row, `synthetic-heron-14q` fractional `RZZ` `PTM == DM`, `allow_nan=False` + `opt.h` dep).
+
+---
+
 # Cold Cross-Vendor `03_polemos` Audit — `r012-acceptance-examples` (`76b9fd4`)
 
 **Verdict: `fail` (`1 BLOCKER`, `3 MEDIUM`, `6 NON-BLOCKING`).**
