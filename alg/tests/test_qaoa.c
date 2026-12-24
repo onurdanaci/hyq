@@ -21,7 +21,7 @@ static double urand(void) { g_rng = g_rng * 6364136223846793005ULL + 14426950408
 static int popc(uint64_t v) { int c = 0; while (v) { v &= v - 1u; ++c; } return c; }
 
 /* ------------------------------------------------------------------ fixed-point optimizer: asks x once */
-typedef struct { hyq_opt base; double x[64]; int np, asked, best_rc, nan_best, nan_ask, huge; } fixopt;
+typedef struct { hyq_opt base; double x[64]; int np, asked, best_rc, nan_best, nan_ask, huge, best_huge_beta; } fixopt;
 static int fx_ask(void *self, size_t *n, const double **pts) {
     fixopt *f = (fixopt *)self;
     static double bad[64];
@@ -37,6 +37,7 @@ static int fx_best(void *self, double *x, double *v) {
     if (f->best_rc < 0) return f->best_rc;
     memcpy(x, f->x, (size_t)f->np * sizeof(double));
     if (f->nan_best) x[0] = NAN;
+    if (f->best_huge_beta) x[f->np / 2] = 9e307; /* 2 beta overflows */
     *v = 0.0;
     return HYQ_OK;
 }
@@ -557,6 +558,77 @@ static void test_misc(hyq_backend *be) {
     }
 }
 
+/* ------------------------------------------------------------------ re-strike #1 (03_polemos on 6abb182) */
+static void test_restrike1(hyq_backend *be) {
+    hyq_qaoa_options o;
+    fixopt f;
+    hyq_alg *a, *a2;
+    hyq_qaoa_options_init(&o); o.depth_p = 1; o.shots_per_eval = 100; o.final_sample_shots = 100;
+    {   /* BLOCKER-01: the RZ / RZZ scale 2 c must be finite */
+        hyq_pauli t1[1] = {{0, 1, 1e308}}, t2[1] = {{0, 1, 8e307}};
+        hyq_observable H1 = {1, t1}, H2 = {1, t2};
+        double th[2] = {0.0, 0.1};
+        fx_init(&f, 2, th);
+        a = hyq_qaoa_new(1, &H1, &o, &f.base);
+        CHECK(a == NULL, "coeff 1e308 (2 c = Inf) rejected at construction");
+        if (a) a->destroy(a->self);
+        a = hyq_qaoa_new(1, &H2, &o, &f.base);
+        CHECK(a != NULL, "coeff 8e307 (2 c finite) accepted");
+        if (a) {
+            fixopt g; double tg[2] = {10.0, 0.1};
+            a->destroy(a->self);
+            fx_init(&g, 2, tg);                      /* (2 c) gamma = 1.6e309 overflows */
+            a = hyq_qaoa_new(1, &H2, &o, &g.base);
+            CHECK(drive(a, be) == HYQ_E_NUMERIC && strstr(a->error(a->self), "gate angle"), "cost angle 2 c gamma overflow rejected: %s", a->error(a->self));
+            a->destroy(a->self);
+        }
+    }
+    {   /* BLOCKER-01: beta = 9e307 -> RX angle 2 beta = Inf (Carbon's reproducer: H = -Z_0, 100 shots) */
+        hyq_pauli t[1] = {{0, 1, -1.0}};
+        hyq_observable H = {1, t};
+        double th[2] = {0.0, 9e307};
+        fx_init(&f, 2, th);
+        a = hyq_qaoa_new(1, &H, &o, &f.base);
+        CHECK(drive(a, be) == HYQ_E_NUMERIC && strstr(a->error(a->self), "gate angle"), "MIXER_X beta = 9e307 rejected: %s", a->error(a->self));
+        a->destroy(a->self);
+        {
+            double tb[2] = {0.0, 0.3};
+            fx_init(&f, 2, tb); f.best_huge_beta = 1;
+            a = hyq_qaoa_new(1, &H, &o, &f.base);
+            CHECK(drive(a, be) == HYQ_E_NUMERIC && strstr(a->error(a->self), "best returned"), "opt->best with 2 beta overflow rejected: %s", a->error(a->self));
+            a->destroy(a->self);
+        }
+        {   /* XY_RING applies beta itself (PAULI_ROT scale 1): 9e307 is a finite, legal angle */
+            hyq_pauli t2[1] = {{0, 3, 1.0}};
+            hyq_observable H2 = {1, t2};
+            hyq_qaoa_options ox = o; ox.mixer_kind = HYQ_QAOA_MIXER_XY_RING; ox.init_bitstring = 1;
+            fx_init(&f, 2, th);
+            a = hyq_qaoa_new(2, &H2, &ox, &f.base);
+            CHECK(drive(a, be) == HYQ_DONE, "XY_RING beta = 9e307 (finite angle) runs: %s", a->error(a->self));
+            a->destroy(a->self);
+        }
+    }
+    {   /* MEDIUM-01: ids are content + seed only: two live handles (different addresses) agree; seeds differ */
+        hyq_pauli t[2] = {{0, 3, 1.0}, {0, 1, 0.5}};
+        hyq_observable H = {2, t};
+        double th[2] = {0.3, 0.2};
+        fixopt g;
+        const hyq_request *r1 = NULL, *r2 = NULL;
+        fx_init(&f, 2, th); fx_init(&g, 2, th);
+        o.shots_per_eval = 0; o.seed = 42;
+        a = hyq_qaoa_new(2, &H, &o, &f.base); a2 = hyq_qaoa_new(2, &H, &o, &g.base);
+        CHECK(a && a2 && a->next(a->self, &r1) == HYQ_NEED_DATA && a2->next(a2->self, &r2) == HYQ_NEED_DATA &&
+              r1->items[0].circuit->id == r2->items[0].circuit->id && r1->items[0].circuit != r2->items[0].circuit,
+              "same content + seed => same circuit id across live handles");
+        if (a2) a2->destroy(a2->self);
+        o.seed = 43; fx_init(&g, 2, th);
+        a2 = hyq_qaoa_new(2, &H, &o, &g.base);
+        CHECK(a2 && a2->next(a2->self, &r2) == HYQ_NEED_DATA && r1->items[0].circuit->id != r2->items[0].circuit->id, "different seed => different id");
+        if (a2) a2->destroy(a2->self);
+        if (a) a->destroy(a->self);
+    }
+}
+
 int main(void) {
     hyq_backend *be = hyq_ref_statevector_new(7);
     if (!be) { printf("FAIL: hyq_ref_statevector_new\n"); return 1; }
@@ -564,6 +636,7 @@ int main(void) {
     test_parity(be);
     test_malformed(be);
     test_misc(be);
+    test_restrike1(be);
     test_m8(be);
     test_exact_cover(be);
     be->destroy(be->self);

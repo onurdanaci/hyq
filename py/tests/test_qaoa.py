@@ -7,11 +7,17 @@ optimizer while a QAOA still borrows it).
 """
 from __future__ import annotations
 
+import json
 import math
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import hyq
 from hyq import COBYLA, HYQ_QAOA_MIXER_X, HYQ_QAOA_MIXER_XY_RING, QAOA, Observable, RefStatevector, qaoa_eval_cost, run
+from hyq.algorithms import run_python_loop
+from hyq.backends import Compiler, Hardware, NoiselessSim, NoisySim
 from hyq.report import HyqError
 
 CHECKS = FAILS = 0
@@ -153,11 +159,100 @@ def gate_replay_and_borrow() -> None:
     check(isinstance(raises(Exception, q.unpack, rep.__class__(1, 0, 0.0, 1, 1, [0.0], rep.cost)), ValueError), "unpack length check")
 
 
+def outcome(fn, *a):
+    """('ok', report) or ('err', HyqError) so failures are inspected, never swallowed."""
+    try:
+        return "ok", fn(*a)
+    except HyqError as e:
+        return "err", e
+
+
+def gate_angle_overflow() -> None:
+    """re-strike #1 BLOCKER-01: a +-Inf gate angle (2 c gamma or 2 beta) must fail with E_NUMERIC on both C
+    simulators, never collapse the sampled histogram to |1...1> with HYQ_OK (Carbon's reproducers on 6abb182)."""
+    check(isinstance(raises(Exception, QAOA, 1, Observable([(0, 1, 1e308)]), COBYLA([0.1, 0.1], max_evals=4), depth_p=1),
+                     Exception), "coeff 1e308 (2 c = Inf) rejected at construction")
+    for name, mk in (("RefStatevector", lambda: RefStatevector(7)), ("NoiselessSim", lambda: NoiselessSim(seed=7))):
+        for loop in (run, run_python_loop):
+            with COBYLA([0.0, 9e307], max_evals=4) as opt, mk() as be:
+                q = QAOA(1, Observable([(0, 1, -1.0)]), opt, depth_p=1, shots_per_eval=100, final_sample_shots=100)
+                k, r = outcome(loop, q, be)
+                check(k == "err" and r.rc == -3 and "gate angle" in r.message,
+                      "%s/%s: beta = 9e307 -> E_NUMERIC, no |1> collapse (%s %r)" % (name, loop.__name__, k, r))
+                q.close()
+            with COBYLA([10.0, 0.1], max_evals=4) as opt, mk() as be:
+                q = QAOA(1, Observable([(0, 1, 8e307)]), opt, depth_p=1, shots_per_eval=100, final_sample_shots=100)
+                k, r = outcome(loop, q, be)
+                check(k == "err" and r.rc == -3, "%s/%s: 2 c gamma overflow -> E_NUMERIC (%s %r)" % (name, loop.__name__, k, r))
+                q.close()
+
+
+_REPLAY = r"""
+import sys
+from pathlib import Path
+from hyq import COBYLA, QAOA, Observable, run
+from hyq.backends import Compiler, Hardware, NoisySim
+from hyq import _abi
+hw = Hardware.from_json(Path(sys.argv[1]))
+with Compiler(hw, pauli_twirl_2q=1) as comp, NoisySim(hw, comp, seed=99, method=_abi.HYQ_SIM_PTM_PAULI,
+                                                       cp_policy=_abi.HYQ_CP_CLIP_AER, twirl_samples=2) as be:
+    outs = []
+    for _ in range(2):
+        with COBYLA([0.4, 0.3], max_evals=12) as opt:
+            q = QAOA(2, Observable([(0, 3, 1.0), (0, 1, 0.5)]), opt, depth_p=1, seed=42)
+            junk = [bytearray(4096 * (i + 1)) for i in range(int(sys.argv[2]))]  # shift heap layout between handles
+            outs.append(run(q, be).values)
+            q.close()
+    print(repr(outs[0]))
+    print(repr(outs[0] == outs[1]))
+"""
+
+
+def gate_twirl_replay() -> None:
+    """re-strike #1 MEDIUM-01: circuit ids carry no heap address, so a Pauli-twirled NoisySim run replays bitwise
+    across processes (ASLR) and across handles within one process."""
+    cfg = Path(__file__).resolve().parents[2] / "hardware_configs" / "ibmq-ourense-2019-09-29"
+    env = dict(os.environ)
+    outs = []
+    for junk in ("0", "7"):
+        p = subprocess.run([sys.executable, "-c", _REPLAY, str(cfg), junk], capture_output=True, text=True, env=env, timeout=600)
+        check(p.returncode == 0, "twirl replay subprocess ran (%s)" % p.stderr.strip()[-300:])
+        outs.append(p.stdout.split("\n"))
+    check(len(outs[0]) > 1 and outs[0][1] == "True" and outs[1][1] == "True", "multi-handle replay inside one process: %r" % outs)
+    check(outs[0][0] == outs[1][0] and outs[0][0].startswith("["), "cross-process bitwise replay: %r vs %r" % (outs[0][0], outs[1][0]))
+
+
+def gate_mixer_x_loop_json() -> None:
+    """NON-BLOCKING-01: MIXER_X exact cover, the Python loop mirror, and NaN-free JSON reports."""
+    H = exact_cover()
+    best = None
+    for s in range(6):
+        x0 = [0.1 + 0.07 * s, 0.2, 0.5 - 0.05 * s, 0.3]
+        with COBYLA(x0, max_evals=300, rhobeg=0.3) as opt, RefStatevector(11) as be:
+            q = QAOA(8, H, opt, depth_p=2, final_sample_shots=2048, seed=5)
+            d = q.unpack(run(q, be))
+            if best is None or d["best_sampled_cost"] < best["best_sampled_cost"]:
+                best = d
+            q.close()
+    check(best["best_bitstring"] == 75 and best["best_sampled_cost"] == 0.0, "MIXER_X exact cover decodes z* = 75 (%r)" % (best,))
+    with COBYLA([0.3, 0.3], max_evals=30) as o1, COBYLA([0.3, 0.3], max_evals=30) as o2, RefStatevector(3) as b1, RefStatevector(3) as b2:
+        q1 = QAOA(8, m8(), o1, depth_p=1, final_sample_shots=128)
+        q2 = QAOA(8, m8(), o2, depth_p=1, final_sample_shots=128)
+        r1, r2 = run(q1, b1), run_python_loop(q2, b2)
+        check(r1.values == r2.values and r1.error == r2.error and r1.flags == r2.flags, "run_python_loop mirrors hyq_run")
+        js = r1.to_json()
+        check(isinstance(json.loads(js), dict) and "NaN" not in js and "Infinity" not in js, "report to_json is strict JSON")
+        q1.close(); q2.close()
+
+
 def main() -> int:
     gate_validation()
     gate_m8()
     gate_exact_cover()
     gate_replay_and_borrow()
+    gate_angle_overflow()
+    gate_twirl_replay()
+    gate_mixer_x_loop_json()
     print("test_qaoa.py: %d checks, %d failures" % (CHECKS, FAILS))
     return 1 if FAILS else 0
 

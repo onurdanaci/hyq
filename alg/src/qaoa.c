@@ -55,6 +55,7 @@ typedef struct {
     hyq_pauli *orig; size_t norig;     /* caller's cost_H, copied: hyq_qaoa_eval_cost for the decode */
     double e_const;
     hyq_pauli *terms; size_t nterm;    /* merged non-identity, non-zero diagonal terms */
+    double max_sc;                     /* max_t |2 c_t|: every cost angle is (2 c_t) gamma_l */
     hyq_observable h_obs;
     hyq_op *ops; hyq_circuit circ;
     /* request */
@@ -79,7 +80,8 @@ static int qa_fail(qaoa_t *s, int code, const char *msg) {
 }
 static int qa_opt_fail(qaoa_t *s, int code, const char *what) {
     char b[220];
-    snprintf(b, sizeof(b), "hyq_qaoa: optimizer %s failed: %.150s", what, s->opt->error(s->opt->self));
+    const char *em = s->opt->error(s->opt->self);
+    snprintf(b, sizeof(b), "hyq_qaoa: optimizer %s failed: %.150s", what, em ? em : "(no message)");
     return qa_fail(s, code, b);
 }
 
@@ -98,6 +100,19 @@ double hyq_qaoa_eval_cost(int32_t nqubits, const hyq_observable *cost_H, uint64_
         if (t->x != 0 || (t->z >> nqubits) != 0 || !isfinite(t->coeff)) return NAN;
     }
     return qa_cost(cost_H->terms, cost_H->nterms, bitstring);
+}
+
+/* every emitted angle must be finite (Trap #48 candidate): cost (2 c_t) gamma_l, mixer 2 beta_l (X) or beta_l (XY).
+   A +-Inf angle makes cos / sin NaN in the backend and silently collapses sampled histograms. */
+static int qa_theta_ok(const qaoa_t *s, const double *th) {
+    int32_t l;
+    for (l = 0; l < s->p; ++l) {
+        const double g = th[l], b = th[s->p + l];
+        if (!isfinite(g) || !isfinite(b)) return 0;
+        if (s->nterm > 0 && !isfinite(s->max_sc * g)) return 0;
+        if (s->o.mixer_kind == HYQ_QAOA_MIXER_X && !isfinite(2.0 * b)) return 0;
+    }
+    return 1;
 }
 
 static int qa_ensure(qaoa_t *s, size_t npts) {
@@ -163,7 +178,7 @@ static int qa_next(void *self, const hyq_request **out) {
         if (s->phase == QA_DONE) return HYQ_DONE;
         if (s->awaiting) { *out = &s->req; return HYQ_NEED_DATA; }
         if (s->phase == QA_OPT) {
-            size_t npts = 0, i, pt;
+            size_t npts = 0, pt;
             const double *pts = NULL;
             int rc = s->opt->ask(s->opt->self, &npts, &pts);
             if (rc < 0) return qa_opt_fail(s, rc, "ask");
@@ -172,7 +187,7 @@ static int qa_next(void *self, const hyq_request **out) {
                 s->opt_done = 1;
                 rc = s->opt->best(s->opt->self, s->th_best, &v);
                 if (rc < 0) return qa_opt_fail(s, rc, "best");
-                for (i = 0; i < (size_t)s->np; ++i) if (!isfinite(s->th_best[i])) return qa_fail(s, HYQ_E_NUMERIC, "hyq_qaoa: optimizer best returned non-finite parameters");
+                if (!qa_theta_ok(s, s->th_best)) return qa_fail(s, HYQ_E_NUMERIC, "hyq_qaoa: optimizer best returned non-finite parameters or gate angles");
                 if (s->nterm == 0) { s->e_best = s->e_const; s->v_best = 0.0; s->has_best = 1; rc = qa_start_final(s, 0); if (rc < 0) return rc; continue; }
                 for (pt = 0; s->batch_ok && pt < s->npts; ++pt) /* best is a point of the last batch: reuse its energy */
                     if (memcmp(s->pts + pt * (size_t)s->np, s->th_best, (size_t)s->np * sizeof(double)) == 0) break;
@@ -183,7 +198,7 @@ static int qa_next(void *self, const hyq_request **out) {
             }
             if (!pts) return qa_fail(s, HYQ_E_ARG, "hyq_qaoa: optimizer returned NULL points");
             if ((rc = qa_ensure(s, npts)) < 0) return qa_fail(s, rc, "hyq_qaoa: out of memory");
-            for (i = 0; i < npts * (size_t)s->np; ++i) if (!isfinite(pts[i])) return qa_fail(s, HYQ_E_NUMERIC, "hyq_qaoa: optimizer asked a non-finite point");
+            for (pt = 0; pt < npts; ++pt) if (!qa_theta_ok(s, pts + pt * (size_t)s->np)) return qa_fail(s, HYQ_E_NUMERIC, "hyq_qaoa: optimizer asked a non-finite point or gate angle");
             memcpy(s->pts, pts, npts * (size_t)s->np * sizeof(double));
             s->npts = npts; s->batch_ok = 0;
             if (s->nterm == 0) { /* constant cost: no quantum work for the optimizer loop */
@@ -424,7 +439,11 @@ hyq_alg *hyq_qaoa_new(int32_t nqubits, const hyq_observable *cost_H, const hyq_q
     for (i = 0; i < nm; ++i) {
         if (!isfinite(mt[i].coeff)) { free(mt); qa_destroy(s); return NULL; }
         if (mt[i].z == 0) s->e_const += mt[i].coeff;
-        else if (mt[i].coeff != 0.0) { s->terms[s->nterm] = mt[i]; s->terms[s->nterm].x = 0; ++s->nterm; }
+        else if (mt[i].coeff != 0.0) {
+            if (!isfinite(2.0 * mt[i].coeff)) { free(mt); qa_destroy(s); return NULL; } /* the RZ / RZZ scale 2 c must be finite */
+            if (fabs(2.0 * mt[i].coeff) > s->max_sc) s->max_sc = fabs(2.0 * mt[i].coeff);
+            s->terms[s->nterm] = mt[i]; s->terms[s->nterm].x = 0; ++s->nterm;
+        }
     }
     free(mt);
     if (!isfinite(s->e_const)) { qa_destroy(s); return NULL; }
@@ -433,9 +452,10 @@ hyq_alg *hyq_qaoa_new(int32_t nqubits, const hyq_observable *cost_H, const hyq_q
     s->ops = (hyq_op *)malloc((nops ? nops : 1) * sizeof(hyq_op));
     if (!s->ops) { qa_destroy(s); return NULL; }
     qa_emit(s, s->ops);
-    {   /* Trap #35: content hash of every circuit-defining op, plus seed and handle address */
-        uint64_t h = qa_h64(0x9A0AULL, (uint64_t)(uintptr_t)s);
-        h = qa_h64(h, opts->seed); h = qa_h64(h, (uint64_t)(uint32_t)nqubits); h = qa_h64(h, (uint64_t)(uint32_t)s->np); h = qa_h64(h, (uint64_t)nops);
+    {   /* Trap #35: content hash of every circuit-defining op plus the seed. No heap address: ids are identical
+           across processes (ASLR) and handles, so seed-keyed backend randomness (NoisySim Pauli twirl) replays;
+           different content always hashes differently, and identical content is the identical circuit */
+        uint64_t h = qa_h64(0x9A0AULL, opts->seed); h = qa_h64(h, (uint64_t)(uint32_t)nqubits); h = qa_h64(h, (uint64_t)(uint32_t)s->np); h = qa_h64(h, (uint64_t)nops);
         for (i = 0; i < nops; ++i) {
             const hyq_op *o = &s->ops[i];
             int a;
