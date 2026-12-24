@@ -1,7 +1,7 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py), [tap.py](../py/hyq/tap.py).
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
@@ -43,10 +43,10 @@ All C-backed objects inherit from `Handle`, which implements borrow counting, de
 | Class / Function | Signature / Role |
 |---|---|
 | `Handle` | Base lifecycle manager (`closed`, `close()`). Closing a borrowed dependency marks it closed immediately while deferring C free until the last borrower exits. |
-| `Backend(Handle)` | Owns one `hyq_backend *` (`ptr`, `error()`, `run_raw(request_ptr)`). |
+| `Backend(Handle)` | Owns one `hyq_backend *` (`ptr`, `error()`, `run_raw(request_ptr)`). `eval_averages(circ, observables, *, theta=None, tail=None, fold=1, shots=0, req_id=1)` -> `(means, variances, flags, cost)`; `eval_counts(circ, *, theta=None, tail=None, fold=1, shots=1024, req_id=1)` -> `({bitstring: count}, flags, cost)`. Both accept `Circuit`, raw pointer, or `CircuitSnapshot`; reject non-finite `theta` (`HYQ_E_ARG`) and non-finite bound angles (`HYQ_E_NUMERIC`, Trap `#48`). Single-item requests run at position `0`, so seeded shot noise replays bit-identically only if the captured item was also at position `0` (exact `shots=0` always agrees). |
 | `RefStatevector(seed=1)` | Pure-C99 reference statevector (`hyq_ref_statevector_new`). |
 | `NoiselessSim(method=HYQ_SIM_NATIVE_SV, nthreads=0, seed=1)` | `hyq_sim_noiseless_new`. |
-| `Compiler(hw, **options)` | Owns one `hyq_compiler *` (`handle`, `error()`); pins `hw`. |
+| `Compiler(hw, **options)` | Owns one `hyq_compiler *` (`handle`, `error()`); pins `hw`. Adds `compile_snapshot(circ, *, tail=None, fold=1, twirl_instance=0, theta=None, include_qasm3=False) -> NativeSnapshot`, `layout(circ, *, tail=None) -> list[int]`, `to_qasm3(circ, *, tail=None, fold=1, twirl_instance=0, theta=None) -> str`, and `draw(circ, *, tail=None, fold=1, twirl_instance=0, theta=None, output="auto", **kw)`. |
 | `NoisySim(hw, compiler=None, seed=1, **sim_options)` | `hyq_sim_noisy_new`, passing C `COMPILER_RUN_ADDR` directly (no Python trampoline). |
 | `ZNE(inner, folds=(1, 3, 5), kind=HYQ_ZNE_RICHARDSON)` | `hyq_zne_new` wrapper borrowing `inner`. |
 | `ReadoutFix(inner, ro_u, ro_d, nqubits)` | `hyq_readout_fix_new` wrapper borrowing `inner`. Length-checks `ro_u` and `ro_d`. |
@@ -66,7 +66,7 @@ All C-backed objects inherit from `Handle`, which implements borrow counting, de
 |---|---|
 | `ARITY` | Dict mapping each gate name (`"H"`..`"PAULI_ROT"`) to `(n_qubits, n_angles)`. |
 | `param(index, scale=1.0, shift=0.0)` | Returns affine angle tuple `(index, scale, shift)` bound to `theta[index]`. |
-| `Circuit(nqubits, nparams=0)` | Mutable gate builder with dynamic lowercase gate methods (e.g. `.h(0)`, `.ry(0, param(0))`, `.cx(0, 1)`, `.pauli_rot(t, x=..., z=...)`). Freezes to a blake2b 63-bit content-hashed `hyq_circuit` on first `.ptr` / `.id` access. |
+| `Circuit(nqubits, nparams=0)` | Mutable gate builder with dynamic lowercase gate methods (e.g. `.h(0)`, `.ry(0, param(0))`, `.cx(0, 1)`, `.pauli_rot(t, x=..., z=...)`). Freezes to a blake2b 63-bit content-hashed `hyq_circuit` on first `.ptr` / `.id` access. Inspection (does not freeze): `snapshot(theta=None, tail=None) -> CircuitSnapshot`, `draw(output="auto", theta=None, tail=None, **kw)`, `_repr_svg_() -> str`. |
 | `pauli_label(label) -> (x, z)` | Parses Qiskit-order Pauli string (`label[-1 - q]` acts on qubit `q`). |
 | `Observable(terms)` | Real-weighted Pauli sum accepting `(label, coeff)` or `(x, z, coeff)` tuples. |
 | `Csr(nrows, ncols, row_ptr, col_ind, values)` | Validated, pinned `hyq_csr`; also provides `Csr.from_dense(rows)`. |
@@ -92,3 +92,25 @@ All C-backed objects inherit from `Handle`, which implements borrow counting, de
 | `Cost` | Dataclass: `circuits`, `shots`, `two_qubit_gates`, `seconds`; `Cost.from_c(c)`. |
 | `Report` | Dataclass: `converged`, `flags`, `error`, `problem_size`, `quantum_size`, `values`, `cost`. Properties: `flag_names`, `qpu_equivalent` (`False` if `EXACT` or `SYNTHETIC_SHOTS` set). JSON methods: `to_dict()`, `to_json(indent=2)` (`allow_nan=False`), `from_json(text)` (rejects `NaN`/`Infinity`). |
 | `HyqError(rc, message="", cost=None)` | `RuntimeError` subclass carrying `.rc`, `.message`, and `.cost` accumulated before failure. |
+
+## 6. `draw.py` & `tap.py` — Circuit Drawing & Interception (`r020a`)
+
+Stdlib-only core (`matplotlib` is imported lazily only by `draw_mpl`). `hyq.draw` is a callable module (`_DrawModule`): `hyq.draw(snap, output)` equals `hyq.draw.draw(snap, output)`.
+
+| Symbol | Signature / Role |
+|---|---|
+| `draw` / `draw.draw` | `draw(snap, output="auto", **kw)` — `output`: `"text"`, `"svg"`, `"mpl"`, or `"auto"` (`SvgDrawing` in IPython/Jupyter, else text). |
+| `draw_text` | `draw_text(snap, *, fold_width=80, show_params=True, show_idle=False) -> str`. |
+| `draw_svg` | `draw_svg(snap, *, show_params=True, show_idle=False, max_cols=None, title=None) -> str`. |
+| `draw_mpl` | `draw_mpl(snap, *, ax=None, figsize=None, show_params=True, show_idle=False, ...)` — lazy optional `matplotlib`. |
+| `AngleExpr`, `AffineAngle`, `OpRecord` | Immutable angle/operation records (`eval(theta=None)`, `is_constant`, `twirled`, `is_dd`, `is_folded`, `pauli`). |
+| `CircuitSnapshot`, `NativeSnapshot` | Deep-copied logical/compiled snapshots (readable after handles close). Constructors: `from_circuit`, `from_hyq_circuit_ptr`, `from_native_ptr`; `to_c()` rebuilds a `CCircuit` keeping its original `id`. Both expose `depth`, `gate_counts`, `two_qubit_count`, `draw`, `draw_text`, `draw_svg`, `draw_mpl`, `_repr_svg_`; `NativeSnapshot` adds `total_idle_us`, `dd_count`, `folded_count`, `twirled_count`. |
+| `CircuitTap` | `CircuitTap(inner, *, compiler=None, sample="unique", max_circuits=8, seed=42, include_qasm3=False)` — pass-through `PythonQpuBackend` (`sample`: `"unique"|"first"|"random"`). Borrows `inner` and optional `compiler` (Trap `#38` borrow-counting). Properties/methods: `.circuits`, `.native`, `.results`, `.observables`, `.compile_errors`, `.summary()`, `.show(output="auto", native=False, **kw)`. |
+| `peek_circuits` | `peek_circuits(alg, *, compiler=None, max_circuits=4, include_qasm3=False) -> list` — calls `alg->next()` once (advances `alg`, so run a fresh algorithm afterwards). Returns `[CircuitSnapshot]` or `[(CircuitSnapshot, NativeSnapshot)]`. |
+
+```python
+from hyq import CircuitTap, run
+with CircuitTap(sim, compiler=comp, sample="unique", max_circuits=4) as tap:
+    rep = run(alg, tap)
+    drawings = tap.show(native=True)  # readable even after sim/comp/tap close
+```

@@ -1,7 +1,7 @@
 ---
 title: "r020b: Phase 10B Pedagogy, Onboarding, Wiki Figures & Tutorial Visuals"
 description: "Root README, wiki conceptual PNGs & circuit diagrams, glossary quickstarts, examples quickstart (Wave 1), and 8-notebook circuit/plot upgrades & ctypes cleanup (Wave 2 after r020a)"
-status: in-strike
+status: done
 phase: "10"
 target_dir: "wiki"
 strike_agent: "helium-writer"
@@ -17,6 +17,6 @@ One job: make `hyq`'s documentation, `examples/`, `wiki/`, `glossary/`, and all 
 | Stage | Owner | Gate Artifact |
 |---|---|---|
 | [01_brief](01_brief/CONTEXT.md) | Orchestrator (Neon) | [01_brief/output/check.md](01_brief/output/check.md) |
-| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | `02_strike/output/check.md` |
-| [03_polemos](03_polemos/CONTEXT.md) | Carbon (High, `2afcebac`) | `03_polemos/output/check.md` |
-| [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | `04_aufhebung/output/check.md` |
+| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | [02_strike/output/check.md](02_strike/output/check.md) |
+| [03_polemos](03_polemos/CONTEXT.md) | Carbon (High, `2afcebac`) | [03_polemos/output/check.md](03_polemos/output/check.md) |
+| [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | [04_aufhebung/output/check.md](04_aufhebung/output/check.md) |
