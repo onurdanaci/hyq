@@ -1,3 +1,21 @@
+# RE-AUDIT #1 — PASS (`opt/src/cmaes_cobyla.c` @ `43082a3`)
+
+**Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-24 · **Target:** Claude Opus Hitman re-strike 1 (`43082a3`)
+**Verdict:** **PASS.** **0 `BLOCKER`, 0 `MEDIUM`, 1 doc-only `NON-BLOCKING` nit** (stale `u53` prose in `strike-report.md:83`; code and §0 row `F9` are exact). All `F1`–`F9` genuinely closed.
+
+| Host / Toolchain | Striker Suite (`test_opt` + `test_cmaes_cobyla`) | Polemos Probe (`test_polemos_cmaes_cobyla.c`) |
+|---|---|---|
+| MacBook Air (clang 15, UBSan + Guard Malloc) | PASS (`test_opt` OK, **`97/0`**) | **`99 hold, 0 broken`** (0 UBSan/GM) |
+| `laptop-01` (GCC 11.4, ASan + UBSan + LSan) | PASS (`test_opt` OK, **`97/0`**, 0 leaks) | **`99 hold, 0 broken`** (0 ASan/UBSan/leaks) |
+| `laptop-02` (AppleClang 21, ASan + UBSan) | PASS (`test_opt` OK, **`97/0`**, 0 leaks) | **`99 hold, 0 broken`** (0 ASan/UBSan/leaks) |
+
+Key measurements at `43082a3`:
+- COBYLA shifted spheres: 17D `9.935e-11` (476 evals Air) / `1.141e-10` (477 L1) / `6.223e-11` (478 L2); 25D `2.144e-10` (635 Air) / `1.295e-10` (657 L1) / `1.293e-10` (626 L2); 50D `1.770e-10` (1166 Air) / `9.196e-11` (1056 L1) / `1.064e-10` (1049 L2).
+- CMA-ES `lambda=400` axis ellipsoid `(1, 1e2, 1e4, 1e6)`: gen-10 `Var(x3)/Var(x0) = 2.885e-06` on all 3 hosts.
+- All `F1`–`F9` closed: `CB_RETRY` (`8`) + `ngeom <= 2n + 2` (`F1`), `cob_step()` + `s->rebuilt` + `X[k] + rho == X[k]` + $D$-separated $S = D\hat{S}$ (`F2`), unconditional `isfinite` validation on `Cn` before `eig_age` commit (`F3`), `eig_age += s->lam` in evaluations (`F4`), `rs[k] >= 1e-150 * gsc` + `!isfinite(gn)` + `!(r > 0.1)` (`F5`), `cma_soft`/`cob_soft` on NULL `npoints`/`points` (`F6`), `isnan` check in `cc_norm` (`F7`), `off > 1e-60` in `cc_jacobi` (`F8`), 52-bit exact `u1` in `cc_gauss` (`F9`).
+
+---
+
 # r011 · `03_polemos` Cold Cross-Vendor Audit (`opt/src/cmaes_cobyla.c` @ `2111bf3`)
 
 **Auditor:** Carbon (High) + Orchestrator (Neon) · **Date:** 2026-12-23 · **Target:** Claude Opus Hitman `02_strike` (`eff96dc..2111bf3`, `cmaes_cobyla.c` unchanged)

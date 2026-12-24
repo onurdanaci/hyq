@@ -3,7 +3,7 @@
 **Verdict: `fail` (`4 BLOCKER`, `5 MEDIUM`, `3 NON-BLOCKING`).**
 **Auditor:** Carbon (cold, read-only) + Neon (3-host empirical verification).
 **Target:** commit `9eae0cc` archived cleanly to `/tmp/hyq_r010_audit` on Air, `laptop-01`, and `laptop-02`.
-**Probe:** [`py/tests/test_polemos_py.py`](../../../../py/tests/test_polemos_py.py) (stdlib only, Python >= 3.9).
+**Probe:** [`py/tests/test_polemos_py.py`](../../../../../py/tests/test_polemos_py.py) (stdlib only, Python >= 3.9).
 
 ## Empirical 3-Host Verification
 
