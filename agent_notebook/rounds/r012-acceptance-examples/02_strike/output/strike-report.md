@@ -1,8 +1,62 @@
 # r012 strike report — acceptance suite + domain examples (Claude Opus Hitman)
 
-**Verdict: every gate A1–A4 passes on all three hosts.** `make test-acceptance` gives **99 checks passed, 0 failed, 52 arms** on Air, laptop-01 and laptop-02. `make test-examples` gives **4/4 PASS** on all three. ASan + UBSan pass on both laptops (LSan on laptop-01), and Guard Malloc + UBSan pass on Air (Trap #23).
+**Verdict after re-strike 1: every gate A1–A4 passes on all three hosts.** `make test-acceptance` gives **124 checks passed, 0 failed, 87 arms** on Air, laptop-01 and laptop-02. `make test-examples` gives **4/4 PASS** on all three. ASan + UBSan pass on both laptops (LSan on laptop-01), and Guard Malloc + UBSan pass on Air (Trap #23).
 
 **Library dirs untouched.** There are zero edits to `include/hyq/*.h`, `core/`, `compile/`, `sim/`, `opt/`, `alg/` and `py/`; the deliverables are only in `acceptance/`, `examples/`, `runs/` and this folder.
+
+## Re-strike 1: response to the cold audit (`f2cea0c`, fail: 1 BLOCKER + 3 MEDIUM + 6 NB)
+
+**B1 (accepted, my error).** My HHL gate used t₀ = 2π/4. `hyq_hhl` decodes the clock register as signed two's complement, so positive eigenvalues need |λ|max·t₀ ≤ π. At t₀ = π/2, λ = 3 aliased to bin −1. The gate passed only because my |b⟩ put 0.3 % of its weight on λ = 3, and its no-inversion control was already 0.9655.
+
+A1.5 is redesigned (see [§3](#a15-hhl-5q-1-system--3-clock--1-ancilla)):
+- **Nyquist-valid t₀:** t₀ = π/‖A‖₁ (Pauli 1-norm, an a-priori bound), with an assertion that λmax·t₀ ≤ π for every system.
+- **Layout:** 1-qubit systems with 3 clock qubits and the ancilla, i.e. 5Q.
+  - With a 2-qubit A, the 2 clock bits give only two positive bins (+1, +2). That cannot represent four eigenvalues.
+- **Gated arm (system and input declared before the re-strike run):** A = 2I + Z + 0.6X, eigenvalues 0.834 and 3.166 (κ = 3.8), b = H|0⟩.
+  - No-inversion control: **0.662** (< 0.90, so real spectral inversion is required).
+  - Fidelity **0.99892** exact and **0.99537** at 4096 shots; survival 0.338 / 0.337.
+- **Full 4 systems × 3 inputs sweep (m = 3, exact), also gated:**
+  - every row must beat its no-inversion control;
+  - the median must be ≥ 0.95. Measured median **0.976**, minimum 0.900, maximum 0.9997.
+- **Reported, not gated:**
+  - the 2-qubit system at t₀ = π/‖A‖₁ on 5Q: 0.965 against a 0.910 control;
+  - the old t₀ = π/2 alias kept as a trap witness: 0.081.
+
+**M1 (accepted).** The H2 example's controls now spend the same evaluations at the **same shots** as the trained arms. Every arm is scored by the exact ⟨H⟩ at its final angle:
+- untrained from the same HF start, at 0 and at 2000 shots/group: 120 / 605 circuits, 0 / 1 210 000 shots, 20.59 mHa;
+- 7 untrained uniformly random angles at both shot counts: median 901.9 mHa, best 297 mHa.
+
+The trained arms (0.0000 mHa exact, 0.082 mHa shot-trained) beat every control.
+
+**M2 (accepted).** The RNG is now a `uint64_t` LCG with `ULL` constants (it was `unsigned long >> 33`). `sk` and `be` are destroyed on every SKQD path, and `M_PI_CONST` replaces the non-C99 `M_PI`.
+
+**M3 (accepted).** The stale run's `CONTEXT.md` now says `status: fail`, and `runs/_index.md` was regenerated (it now lists that run as `(fail)`).
+
+**Non-blocking notes, all folded in:**
+
+| Note | Change |
+|---|---|
+| NB1 | The ReadoutFix probe is now a 4Q star circuit routed to layout **[0, 3, 2, 1]**, with a check that the layout is not the identity. ReadoutFix with that layout recovers the readout-free ⟨Z⟩ exactly (0.0 vs raw 5.3e-2); the reversed mapping gives 3.4e-2. |
+| NB2 | Added a control of 600 uniform random angle vectors, scored by exact energies (best error 1.2076). Every trained VQE arm beats it on every host. |
+| NB3 | Added a regression bound on the RT-QKLS 200k-shot arm: below the random median / 3. |
+| NB4 | Added a reference-determinant row to the A1.3 table (14.572 mHa). |
+| NB5 | Added a native fractional `RZZ` check on heron: PTM equals DM at twirl 0 and twirl 1. |
+| NB6 | Added `allow_nan=False` to the outer `json.dump`, and `opt.h` to the examples' header dependencies. |
+
+**Re-strike 1 run records:**
+- [Air](../../../../../runs/20261224T012729Z-local-restrike1-air-ubsan-gmalloc/summary.md)
+- [laptop-01](../../../../../runs/20261224T012729Z-laptop-01-restrike1-gcc-omp-asan/summary.md)
+- [laptop-02](../../../../../runs/20261224T012729Z-laptop-02-restrike1-clang-asan/summary.md)
+
+Fold scaling in these runs, t5/t1 (10Q / 12Q / 10Q unfused):
+
+| Host | 10Q fused | 12Q fused | 10Q unfused |
+|---|---|---|---|
+| Air | 1.065 | 0.996 | 3.805 |
+| laptop-01 | 1.127 | 1.008 | 2.828 |
+| laptop-02 | 1.042 | 0.989 | 3.968 |
+
+Sections 3–7 below are from the original strike. §3 A1.5 and §7 item 3 are rewritten; all other numbers are unchanged, since the re-strike did not touch those arms.
 
 ## Contents
 
@@ -109,15 +163,19 @@ The control is the reference plus (dim − 1) random states drawn from the same 
 
 The shot arm is reported but not gated; see [§7](#7-disclosures-things-the-auditor-should-look-at-first), item 2.
 
-### A1.5 HHL, 5Q (2 system + 2 clock + 1 ancilla)
+### A1.5 HHL, 5Q (1 system + 3 clock + 1 ancilla)
 
-Settings: t₀ = 2π/4, C = 0.9; b = RY(0.7) ⊗ RY(1.9) then CX.
+**Settings:** t₀ = π/‖A‖₁ (signed-QPE Nyquist: λmax·t₀ ≤ π is asserted for every system); C = 0.9; 8 Trotter steps.
 
-| System | Eigenvalues | Shots | Fidelity | Survival `values[0]` | No-inversion control | Circuits | Shots | QPU-eq | Gate |
-|---|---|---|---|---|---|---|---|---|---|
-| 2I − 0.5Z₀ − 0.5X₁ (κ = 3) | 1, 2, 2, 3 | 0 | **0.99374** (≥ 0.96) | 0.7261 | 0.9655 | 1 | 0 | False | gated |
-| same | same | 4096 | **0.99265** (≥ 0.93) | 0.7268 | 0.9655 | 9 | 36 864 | True | gated |
-| non-commuting terms, 8 Trotter steps | 1.127–2.873 | 0 / 4096 | 0.9511 / 0.9506 | 0.714 | 0.9677 | 1 / 9 | 0 / 36 864 | False / True | reported |
+| System | Eigenvalues | b | Shots | Fidelity | Survival `values[0]` | No-inversion control | Circuits | Shots | QPU-eq | Role |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2I + Z + 0.6X | 0.834, 3.166 | H | 0 | **0.99892** (≥ 0.96) | 0.3378 | 0.6622 | 1 | 0 | False | GATED |
+| same | same | H | 4096 | **0.99537** (≥ 0.93) | 0.3367 | 0.6622 | 3 | 12 288 | True | GATED |
+| 4 systems × {H, RY(1.2), RY(2.0)}, m = 3, exact | 0.59–3.17 | — | 0 | median **0.976**, min 0.900, max 0.9997 | 0.22–0.59 | 0.63–0.82 | 1 each | 0 | False | sweep (all > control; median ≥ 0.95) |
+| same, 3 clock bits → 2 (4Q) | — | — | 0 | 0.53–0.85 | — | — | 1 each | 0 | False | reported: too coarse; can fall below control |
+| same, 3 clock bits → 4 (6Q) | — | — | 0 | 0.936–0.9996 | — | — | 1 each | 0 | False | reported |
+| 2-qubit non-commuting system, 2 clock bits, H H | 1.127–2.873 | H H | 0 | 0.96534 | 0.2691 | 0.9096 | 1 | 0 | False | reported (λmax·t₀ = 0.94π) |
+| same, old t₀ = π/2, X X | 1.127–2.873 | X X | 0 | **0.08064** | 0.5332 | 0.9633 | 1 | 0 | False | trap witness (λmax·t₀ = 1.44π) |
 
 ### A1.6 QKernel
 
@@ -262,7 +320,7 @@ Every VQE gate holds on every host. Within a host, runs are reproducible.
 
    Auditor: please re-run A2.4 on laptop-01 several times under load.
 2. **RT-QKLS: only the exact arm is gated.** The brief's gate names no shot count. Across 8 seeds, the shot arm measured 0.025–0.074 at 100k shots/circuit and 0.030–0.067 at 200k, for K = 6, dt = 0.75 with `assume_toeplitz` 1. Other K and dt values were no better (0.03–0.4). The Krylov solve amplifies sampling noise. The run records this arm at 0.0284 (Air, 200k), labelled QPU-eq True and not gated.
-3. **HHL: the gated system has commuting Pauli terms.** Its Trotter steps are therefore exact and its eigenvalues sit on the 2-bit clock grid. The non-commuting system (Trotter error grows as 2^m) reaches 0.951 and is reported but not gated. With more clock bits at fixed t₀, fidelity drops: m = 4 gives 0.878 and m = 5 gives 0.868 (8 Trotter steps).
+3. **HHL (rewritten in re-strike 1).** The original gate violated `hyq_hhl`'s signed-QPE Nyquist bound; see B1 in the re-strike section. My original claim that "more clock bits hurt fidelity" was an artifact of that aliasing. At the valid t₀, more clock bits help: in the sweep, m = 4 gives 0.936–0.9996 against 0.900–0.9997 at m = 3, which in turn is far above m = 2 (0.53–0.85). The gated system and input were declared before the re-strike run. The fidelity still depends on how well each eigenvalue aligns with the clock grid, which is why the full sweep is reported and gated on its median.
 4. **ReadoutFix corrects AVERAGES only.** It leaves COUNTS histograms untouched; the measured histogram was identical with and without the wrapper. A2.1 therefore gates on ⟨Z⟩. This is consistent with core's "exact asymmetric readout_fix", but it is worth stating in `core/CONTEXT.md`. That file is not mine to edit.
 5. **Shot-based VQE arms are weak.** Their errors are 0.07–0.88, gated only against half the untrained error. **EXPONENTIAL ZNE costs 14.7× variance** at equal shots, against 5.0× for LINEAR.
 6. **Untwirled ZNE overshoots under a coherent XY over-rotation** (a = 1.032), because a coherent error is not an exponential decay. Twirled ZNE gives 0.973.

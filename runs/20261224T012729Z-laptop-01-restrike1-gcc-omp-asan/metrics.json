@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T012729Z-laptop-01-restrike1-gcc-omp-asan",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r012-acceptance-examples",
+  "commit": "f2cea0c",
+  "exit_code": 0,
+  "elapsed_seconds": 52.457,
+  "command": "set -o pipefail; python3 --version && make all 2>&1 | tail -1 | cut -c1-50 && make test-acceptance 2>&1 | grep -E 'acceptance:|FAIL|Traceback|^  \\| (10|12) \\| |GATED|sweep \\(|random search' && make -C examples clean >/dev/null && make test-examples 2>&1 | grep -E '^(PASS|FAIL)|rror|runtime error|^\\| VQLS raw|^resumed' && make -C examples test-asan 2>&1 | grep -E '^(PASS|FAIL|==)|ERROR|rror|runtime error|leak'"
+}

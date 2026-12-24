@@ -13,6 +13,7 @@ INC     := -I../include
 LINK    := -L$(BUILD) -lhyq -Wl,-rpath,$(BUILD) -lm
 UBSAN   := -fsanitize=undefined -fno-sanitize-recover=all
 ASAN    := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+HDRS    := ../include/hyq/core.h ../include/hyq/alg.h ../include/hyq/opt.h
 BINS    := c_hydraulic_vqls c_molecule_vqe_skqd
 PYS     := py_ourense_qkernel.py py_fault_tolerant_vqe.py
 RUNENV  := DYLD_LIBRARY_PATH="$(BUILD)" LD_LIBRARY_PATH="$(BUILD)"
@@ -22,15 +23,15 @@ HYQ_LSAN ?= $(if $(filter Darwin,$(shell uname -s)),0,1)
 
 all: $(BINS:%=$(OUT)/%)
 
-$(OUT)/%: %.c ../include/hyq/core.h ../include/hyq/alg.h
+$(OUT)/%: %.c $(HDRS)
 	@mkdir -p $(OUT)
 	$(CC) $(WARN) -O2 $(INC) $< -o $@ $(LINK)
 
-$(OUT)/ubsan/%: %.c ../include/hyq/core.h ../include/hyq/alg.h
+$(OUT)/ubsan/%: %.c $(HDRS)
 	@mkdir -p $(OUT)/ubsan
 	$(CC) $(WARN) -O2 -g $(UBSAN) $(INC) $< -o $@ $(LINK)
 
-$(OUT)/asan/%: %.c ../include/hyq/core.h ../include/hyq/alg.h
+$(OUT)/asan/%: %.c $(HDRS)
 	@mkdir -p $(OUT)/asan
 	$(CC) $(WARN) -O1 -g $(ASAN) $(INC) $< -o $@ $(LINK)
 

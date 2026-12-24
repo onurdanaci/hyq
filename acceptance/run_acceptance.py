@@ -147,6 +147,15 @@ def a1_vqe() -> None:
                   % (name, shots, err[(name, shots)], u))
     check(min(err[("CMAES", 0)], err[("COBYLA", 0)]) <= 0.1,
           "VQE best exact-arm error %.4f <= 0.1" % min(err[("CMAES", 0)], err[("COBYLA", 0)]))
+    # random search at the evaluation budget: 600 uniform angle vectors scored by the stdlib statevector (an optimistic
+    # control, since it reads exact energies)
+    Rs = cl.rng(99)
+    rs = min(exact_e([Rs.uniform(-math.pi, math.pi) for _ in range(n * L)], ansatz()[1]) for _ in range(E)) - E0
+    TABLES["A1.1"]["random_search_best_error"] = rs
+    print("  random search, %d uniform draws scored exactly: best error %.4f" % (E, rs))
+    for (name, shots), e in sorted(err.items()):
+        if name != "untrained":
+            check(e < rs, "VQE %s shots %d: error %.4f < best of %d exact-scored random draws %.4f" % (name, shots, e, E, rs))
 
 
 # ================================================================== A1.2 VQLS 8x8 non-symmetric
@@ -245,6 +254,8 @@ def a1_skqd() -> None:
         check(e <= 1.0e-3, "SKQD shots %d: error %.3f mHa <= 1.0 mHa" % (shots, 1e3 * e))
         check(med >= 10 * e, "SKQD shots %d: >= 10x better than %d-dim random symmetry-matched control (median %.3f mHa,"
               " ratio %.1f)" % (shots, dim, 1e3 * med, med / max(e, 1e-300)))
+    eref = cl.element(terms, ref, ref).real
+    rows.append(["reference determinant only", "%.6f" % eref, "%.3f" % (1e3 * (eref - E0)), 1, "-", "-", "-", 0, 0, "-", "-"])
     table("A1.3", "shots/step | E | error (mHa) vs E0=%.6f | subspace dim | random median (mHa) | random best (mHa) | ratio |"
           " circuits | shots | flags | qpu_eq" % E0, rows)
 
@@ -279,40 +290,88 @@ def a1_rtqkls() -> None:
     check(res[0] <= 0.03, "RT-QKLS exact arm (EXACT, qpu_equivalent False) residual %.4f <= 0.03" % res[0])
     check(res[0] < med / 10, "RT-QKLS residual %.4f < 1/10 of random %d-dim subspace median %.3f" % (res[0], K, med))
     check(kry <= res[0], "exact classical Krylov %.2e <= quantum residual (Trotter + regularization floor)" % kry)
+    check(res[200000] < med / 3, "RT-QKLS 200k-shot arm (reported, regression bound only) residual %.4f < random median / 3"
+          % res[200000])
 
 
 # ================================================================== A1.5 HHL 5Q
+HHL_SYSTEMS = {  # 1-qubit A = a I + bz Z + bx X (+ by Y): exact eigenvalues a +- |b|; Pauli terms (x, z, coeff)
+    "1q-a": [(0, 0, 1.5), (0, 1, 0.6), (1, 0, 0.5)], "1q-b": [(0, 0, 1.6), (0, 1, 0.9), (1, 0, 0.4)],
+    "1q-c": [(0, 0, 2.0), (0, 1, 1.0), (1, 0, 0.6)], "1q-d": [(0, 0, 1.4), (0, 1, 0.7), (1, 0, 0.35), (1, 1, 0.2)]}
+HHL_B = {"H": [("H", (0,), ())], "RY(1.2)": [("RY", (0,), (1.2,))], "RY(2.0)": [("RY", (0,), (2.0,))]}
+HHL_GATED = ("1q-c", "H")  # declared before the re-strike runs; the full 4 x 3 sweep below is reported and gated too
+
+
+def hhl_prep(name: str, n: int) -> Circuit:
+    c = Circuit(n, 0)
+    for g, qs, ang in HHL_B[name] if n == 1 else name:
+        getattr(c, g.lower())(*(list(qs) + list(ang)))
+    return c
+
+
 def a1_hhl() -> None:
-    print("\nA1.5 HHL 5Q (2 system + 2 clock + 1 ancilla) vs exact A^-1 b / ||A^-1 b||")
-    n = 2
-    rows = []
-    for name, terms, m, ts, gated in (("well-conditioned (kappa 3)", [(0, 0, 2.0), (0, 1, -0.5), (2, 0, -0.5)], 2, 1, True),
-                                      ("non-commuting terms", [(0, 0, 2.0), (0, 1, -0.5), (2, 0, -0.35), (1, 2, 0.2)], 2, 8,
-                                       False)):
-        A = cl.pauli_matrix(terms, n)
-        ev = cl.jacobi_eigh([[v.real for v in row] for row in A])[0]
-        bv = cl.simulate([("RY", (0,), (0.7,)), ("RY", (1,), (1.9,)), ("CX", (0, 1), ())], n)
-        xe = cl.solve(A, bv)
-        ctrl = cl.fidelity(bv, xe)  # no-inversion control: the input state itself
-        for shots in (0, 4096):
-            r = run(HHL(Observable(terms), Circuit(n, 0).ry(0, 0.7).ry(1, 1.9).cx(0, 1), clock_qubits=m,
-                        evolution_time=2 * math.pi / 4, inv_scale_c=0.9, trotter_steps=ts, shots=shots, seed=3),
-                    RefStatevector(3))
-            x = [complex(r.values[1 + 2 * i], r.values[2 + 2 * i]) for i in range(1 << n)]
-            f = cl.fidelity(x, xe)
-            arm("A1.5", "hhl-%s-shots%d" % ("wc" if gated else "nc", shots), r, fidelity=f, survival=r.values[0],
-                eigenvalues=ev, no_inversion_fidelity=ctrl)
-            rows.append([name, "%.3f..%.3f" % (ev[0], ev[-1]), shots, "%.5f" % f, "%.4f" % r.values[0], "%.4f" % ctrl,
-                         r.cost.circuits, r.cost.shots, "|".join(r.flag_names) or "-", r.qpu_equivalent,
-                         "gated" if gated else "reported"])
-            if gated:
-                need = 0.96 if shots == 0 else 0.93
-                check(f >= need and r.qpu_equivalent == (shots > 0),
-                      "HHL shots %d: fidelity %.5f >= %.2f, survival %.4f, qpu_equivalent %s" % (shots, f, need,
-                                                                                               r.values[0], shots > 0))
-                check(f > ctrl, "HHL shots %d: fidelity %.4f beats the no-inversion control |b> (%.4f)" % (shots, f, ctrl))
-    table("A1.5", "system | eigenvalues | shots | fidelity | survival values[0] | no-inversion control | circuits | shots |"
-          " flags | qpu_eq | gate", rows)
+    print("\nA1.5 HHL 5Q (1 system + 3 clock + 1 ancilla) vs exact A^-1 b / ||A^-1 b||; t0 = pi / ||A||_1 (signed-QPE Nyquist)")
+    rows, sweep = [], []
+    for sn, terms in HHL_SYSTEMS.items():
+        A = cl.pauli_matrix(terms, 1)
+        a0 = sum(c for x, z, c in terms if x == 0 and z == 0)
+        rad = math.sqrt(sum(c * c for x, z, c in terms if x or z))
+        ev = (a0 - rad, a0 + rad)
+        l1 = sum(abs(c) for _, _, c in terms)  # a priori spectral bound: |lambda|_max <= ||A||_1
+        t0 = math.pi / l1                      # hyq_hhl decodes the clock signed: |lambda|_max * t0 <= pi
+        check(ev[1] * t0 <= math.pi + 1e-12, "HHL %s: lambda_max t0 = %.3f <= pi" % (sn, ev[1] * t0))
+        for bn, ops in HHL_B.items():
+            bv = cl.simulate(ops, 1)
+            xe = cl.solve(A, bv)
+            ctrl = cl.fidelity(bv, xe)  # no-inversion control: |b> itself
+            gated = (sn, bn) == HHL_GATED
+            for m, shots in ((3, 0), (3, 4096), (2, 0), (4, 0)):
+                if shots and not gated:
+                    continue
+                r = run(HHL(Observable(terms), hhl_prep(bn, 1), clock_qubits=m, evolution_time=t0, inv_scale_c=0.9,
+                            trotter_steps=8, shots=shots, seed=3), RefStatevector(3))
+                x = [complex(r.values[1 + 2 * i], r.values[2 + 2 * i]) for i in range(2)]
+                f = cl.fidelity(x, xe)
+                tag = "hhl-%s-%s-m%d-shots%d" % (sn, bn, m, shots)
+                arm("A1.5", tag, r, fidelity=f, survival=r.values[0], eigenvalues=list(ev), t0=t0,
+                    no_inversion_fidelity=ctrl, clock_qubits=m, circuit_qubits=1 + m + 1)
+                if m == 3 and shots == 0:
+                    sweep.append((sn, bn, f, ctrl))
+                    check(f > ctrl, "HHL %s b=%s m=3: fidelity %.4f beats no-inversion control %.4f" % (sn, bn, f, ctrl))
+                rows.append([sn, "%.3f, %.3f" % ev, bn, 1 + m + 1, shots, "%.5f" % f, "%.4f" % r.values[0], "%.4f" % ctrl,
+                             r.cost.circuits, r.cost.shots, "|".join(r.flag_names) or "-", r.qpu_equivalent,
+                             "GATED" if gated and m == 3 else "sweep" if m == 3 else "reported"])
+                if gated and m == 3:
+                    need = 0.96 if shots == 0 else 0.93
+                    check(f >= need and r.qpu_equivalent == (shots > 0) and ctrl < 0.90,
+                          "HHL gated %s b=%s 5Q shots %d: fidelity %.5f >= %.2f (no-inversion control %.4f < 0.90), "
+                          "survival %.4f, qpu_equivalent %s" % (sn, bn, shots, f, need, ctrl, r.values[0], shots > 0))
+    # 2-qubit system on 5Q (2 clock bits) at the Nyquist-valid t0, and the aliasing the old t0 = pi/2 produced (Trap #40)
+    terms2 = [(0, 0, 2.0), (0, 1, -0.5), (2, 0, -0.35), (1, 2, 0.2)]
+    A2 = cl.pauli_matrix(terms2, 2)
+    ev2 = cl.jacobi_eigh([[v.real for v in row] for row in A2])[0]
+    for bname, ops, prep, t0, note in (
+            ("H H", [("H", (0,), ()), ("H", (1,), ())], [("H", (0,), ()), ("H", (1,), ())],
+             math.pi / sum(abs(c) for _, _, c in terms2), "reported (t0 = pi/||A||_1)"),
+            ("X X", [("X", (0,), ()), ("X", (1,), ())], [("X", (0,), ()), ("X", (1,), ())], math.pi / 2,
+             "reported: t0 = pi/2 violates |lambda|_max t0 <= pi")):
+        bv = cl.simulate(ops, 2)
+        xe = cl.solve(A2, bv)
+        r = run(HHL(Observable(terms2), hhl_prep(prep, 2), clock_qubits=2, evolution_time=t0, inv_scale_c=0.9,
+                    trotter_steps=8, shots=0, seed=3), RefStatevector(3))
+        x = [complex(r.values[1 + 2 * i], r.values[2 + 2 * i]) for i in range(4)]
+        f = cl.fidelity(x, xe)
+        arm("A1.5", "hhl-2q-%s-t0%.3f" % (bname.replace(" ", ""), t0), r, fidelity=f, t0=t0, eigenvalues=ev2)
+        rows.append(["2q non-commuting", "%.3f..%.3f" % (ev2[0], ev2[-1]), bname, 5, 0, "%.5f" % f, "%.4f" % r.values[0],
+                     "%.4f" % cl.fidelity(bv, xe), r.cost.circuits, r.cost.shots, "|".join(r.flag_names), r.qpu_equivalent,
+                     note + " (lambda_max t0 = %.2f pi)" % (ev2[-1] * t0 / math.pi)])
+    table("A1.5", "system | eigenvalues | b | circuit qubits | shots | fidelity | survival values[0] | no-inversion control |"
+          " circuits | shots | flags | qpu_eq | role", rows)
+    fs = sorted(f for _, _, f, _ in sweep)
+    med = statistics.median(fs)
+    TABLES["A1.5"]["sweep"] = {"n": len(fs), "min": fs[0], "median": med, "max": fs[-1]}
+    check(med >= 0.95, "HHL 5Q sweep (4 systems x 3 inputs, m=3, exact): median fidelity %.4f >= 0.95 (min %.4f, max %.4f)"
+          % (med, fs[0], fs[-1]))
 
 
 # ================================================================== A1.6 QKernel
@@ -424,16 +483,29 @@ def a2_crosscheck() -> None:
             check(d <= 1e-9, "%s twirl %d: PTM_PAULI == DENSITY_MAT on the 5Q SWAP classifier (max diff %.2e)"
                   % (name, tw, d))
     table("A2.1-ptm-dm", "config | pauli_twirl_2q | max |PTM - DM| (5Q SWAP classifier) | noisy contrast a", rows)
+    # native fractional RZZ on heron-14q (CZ + RZZ device): PTM vs DM on a parametrized RZZ circuit
+    hh = hw(HERON)
+    for tw in (0, 1):
+        ch = Compiler(hh, pauli_twirl_2q=tw)
+        cz = Circuit(4, 3).h(0).h(1).h(2).h(3).rzz(0, 1, param(0)).rzz(1, 2, param(1)).rzz(2, 3, param(2)).ry(1, 0.4)
+        oz = [Observable([(1 << q, 0, 1.0) for q in range(4)] + [(0, 0b0110, 0.5)])]
+        thz = [0.37, -0.81, 1.23]
+        vp, _ = raw_eval(NoisySim(hh, ch, method=_abi.HYQ_SIM_PTM_PAULI, cp_policy=_abi.HYQ_CP_STRICT), cz, thz, oz)
+        vd, _ = raw_eval(NoisySim(hh, ch, method=_abi.HYQ_SIM_DENSITY_MAT, cp_policy=_abi.HYQ_CP_STRICT), cz, thz, oz)
+        vi, _ = raw_eval(RefStatevector(1), cz, thz, oz)
+        check(abs(vp[0] - vd[0]) <= 1e-9, "heron-14q native RZZ twirl %d: PTM %.12f == DM %.12f (noiseless %.6f)"
+              % (tw, vp[0], vd[0], vi[0]))
 
     # ReadoutFix with the compiled layout: logical l reads physical layout[l]
     h = hw(OURENSE)
     comp = Compiler(h, pauli_twirl_2q=0)
-    nq = 3
-    body = Circuit(nq, 0).x(0).x(2).cx(0, 1).cx(1, 2)
+    nq = 4  # star circuit: routing on Ourense's T topology moves logical qubits (non-identity layout)
+    body = Circuit(nq, 0).x(0).x(2).x(3).cx(3, 0).cx(3, 1).cx(3, 2)
     nat = POINTER(_abi.HyqNative)()
     rc = lib.hyq_compiler_run(comp.handle, body.ptr, None, 1, 0, byref(nat))
     check(rc == 0, "hyq_compiler_run on the readout probe circuit (rc %d)" % rc)
     lay = [nat.contents.layout[i] for i in range(nq)]
+    check(lay != list(range(nq)), "readout probe routes to a non-identity layout %s" % lay)
     ru = [h.struct.ro_u[lay[i]] for i in range(nq)]
     rd = [h.struct.ro_d[lay[i]] for i in range(nq)]
     d0 = hw_dict(OURENSE)
@@ -454,7 +526,7 @@ def a2_crosscheck() -> None:
             ["ReadoutFix(reversed layout)", " ".join("%.5f" % v for v in bad), "%.2e" % max(abs(a - b) for a, b in zip(bad, ref))],
             ["raw 200k shots", " ".join("%.5f" % v for v in sh_raw), "%.2e" % max(abs(a - b) for a, b in zip(sh_raw, ref))],
             ["ReadoutFix 200k shots", " ".join("%.5f" % v for v in sh_fix), "%.2e" % max(abs(a - b) for a, b in zip(sh_fix, ref))]]
-    table("A2.1-readout", "ourense 3Q probe | <Z_0> <Z_1> <Z_2> | max dev from readout-free", rows)
+    table("A2.1-readout", "ourense 4Q star probe | <Z_0> .. <Z_3> | max dev from readout-free", rows)
     df = max(abs(a - b) for a, b in zip(fix, ref))
     check(df <= 1e-9, "ReadoutFix with compiled layout recovers the readout-free <Z_q> (max dev %.2e; raw %.2e)"
           % (df, max(abs(a - b) for a, b in zip(raw, ref))))
@@ -705,7 +777,8 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:
         json.dump({"host": host, "python": platform.python_version(), "seconds": time.time() - t0, "pass": len(PASS),
-                   "fail": FAIL, "tables": TABLES, "arms": ARMS}, fh, indent=1)
+                   "fail": FAIL, "tables": TABLES, "arms": ARMS}, fh, indent=1,
+                  allow_nan=False)
     print("\nacceptance: %d passed, %d failed in %.1f s (%d arms) -> %s" % (len(PASS), len(FAIL), time.time() - t0,
                                                                           len(ARMS), os.path.relpath(out, ROOT)))
     for f in FAIL:

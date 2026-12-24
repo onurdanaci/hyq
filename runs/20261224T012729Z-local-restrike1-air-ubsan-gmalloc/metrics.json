@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T012729Z-local-restrike1-air-ubsan-gmalloc",
+  "target": "local",
+  "host": "localhost",
+  "round": "r012-acceptance-examples",
+  "commit": "f2cea0c",
+  "exit_code": 0,
+  "elapsed_seconds": 58.508,
+  "command": "set -o pipefail; python3 --version && make all 2>&1 | tail -1 | cut -c1-50 && make test-acceptance 2>&1 | grep -E 'acceptance:|FAIL|Traceback|^  \\| (10|12) \\| |GATED|sweep \\(|random search' && make -C examples clean >/dev/null && make test-examples 2>&1 | grep -E '^(PASS|FAIL)|rror|runtime error|^\\| VQLS raw|^resumed' && for b in c_hydraulic_vqls c_molecule_vqe_skqd; do DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 DYLD_LIBRARY_PATH=$PWD/build ./examples/build/ubsan/$b 2>&1 | grep -E '^(PASS|FAIL)|rror' | sed 's/^/gmalloc+ubsan: /'; done"
+}

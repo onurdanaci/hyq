@@ -2,14 +2,14 @@
 
    Qubits are interleaved spin orbitals (0 up, 0 down, 1 up, 1 down); Hartree-Fock occupies orbitals 0 and 1 (|0011>).
    1. VQE: HF preparation + one particle-conserving double-excitation Pauli rotation exp(-i t/2 X0 X1 X2 Y3), optimized by
-      hyq_cmaes_new (exact <H> arm and 2000-shot QPU-equivalent arm), against an untrained random-angle control at the
-      same number of evaluations.
+      hyq_cmaes_new from the Hartree-Fock angle t = 0 (exact <H> arm and 2000-shot QPU-equivalent arm), against untrained
+      controls at the same evaluations and the same shots: the HF angle itself, and 7 uniformly random angles.
    2. SKQD: Krylov sampling from |0011> under the symmetries N = 2 (mask 0xF) and S_z = 0 (one up electron, mask 0x5),
       against the reference determinant plus equally many random symmetry-matched bitstrings.
    The reference energy is exact diagonalization of the same 16 x 16 Hamiltonian in this file (Jacobi), never an input
    to either algorithm. Exit code 0 only if VQE (exact arm, and the shot-trained angle re-evaluated exactly) is within
-   1.6 mHa (chemical accuracy) of exact, SKQD is within
-   1.0 mHa, and both beat their controls. Public headers only (core.h, alg.h, opt.h via alg.h). C99. */
+   1.6 mHa (chemical accuracy) of exact and below every untrained control, SKQD is within 1.0 mHa and no worse than its
+   control. Public headers only (core.h, alg.h, opt.h via alg.h). C99. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +21,7 @@
 #define NQ 4
 #define DIM 16
 #define Y(q) (1u << (q))
+#define M_PI_CONST 3.14159265358979323846  /* M_PI is not C99 */
 
 static const hyq_pauli H2[] = { /* {x, z, coeff}: X on q => x bit, Z => z bit, Y => both */
     {0, 0, -0.09886396933545816},
@@ -125,6 +126,24 @@ done:
 
 static const char *qpu(uint32_t f) { return f & (HYQ_FLAG_EXACT | HYQ_FLAG_SYNTHETIC_SHOTS) ? "no" : "yes"; }
 
+static double exact_e(double H[DIM][DIM], double t) {
+    /* exp(-i t/2 X0X1X2Y3)|0011> = cos(t/2)|0011> + sin(t/2)|1100> */
+    double c = cos(0.5 * t), s = sin(0.5 * t);
+    return c * c * H[0x3][0x3] + s * s * H[0xC][0xC] + 2.0 * c * s * H[0xC][0x3];
+}
+
+static uint64_t lcg(uint64_t *state) {
+    *state = *state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return *state >> 33;
+}
+
+static void sort(double *v, int n) {
+    int i, j;
+    for (i = 1; i < n; ++i) { double x = v[i]; j = i - 1; while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; --j; } v[j + 1] = x; }
+}
+
+#define NDRAW 7
+
 int main(void) {
     static double H[DIM][DIM], Hc[DIM * DIM];
     hyq_observable obs;
@@ -132,16 +151,15 @@ int main(void) {
     hyq_circuit ans, ref;
     hyq_symmetry_rule sym[2];
     hyq_skqd_options so;
-    hyq_alg *sk;
-    hyq_backend *be;
+    hyq_alg *sk = NULL;
+    hyq_backend *be = NULL;
     hyq_cost cost;
     hyq_report rep;
-    vqe_out ex, sh, ctl;
+    vqe_out ex, sh, hf0, hf2, rnd;
     unsigned sector[DIM], basis[DIM], ref_state = 0x3;
-    int i, j, ns = 0, dim, trial, pass;
-    double E0, Ehf, e_sh_exact, e_sk = 0.0, ctl_sum = 0.0, ctl_med[21];
-    unsigned long seed = 12345;
-    uint64_t sk_circ = 0, sk_shots = 0;
+    int i, j, d, ns = 0, dim = 0, trial, pass, sk_ok;
+    double E0, Ehf, e_ex_exact, e_sh_exact, e_sk = 0.0, ctl_med[21], r0[NDRAW], r2[NDRAW], r2rep[NDRAW], ctl_best;
+    uint64_t seed = 12345, sk_circ = 0, sk_shots = 0, rc0 = 0, rc2 = 0, rs2 = 0;
     uint32_t sk_flags = 0;
 
     hamiltonian(H);
@@ -155,14 +173,28 @@ int main(void) {
     ops[2].a[0].param = 0; ops[2].a[0].scale = 1.0;
     ans.id = 0x4832564551ull; ans.nqubits = NQ; ans.nparams = 1; ans.nops = 3; ans.ops = ops;
 
+    /* trained arms start at the HF angle; every control spends the same evaluations at the same shots per group */
     ex = vqe(&ans, &obs, 0.0, 0.3, 1e-10, 0);
     sh = vqe(&ans, &obs, 0.0, 0.3, 0.0, 2000);
-    ctl = vqe(&ans, &obs, 2.2, 1e-12, 0.0, 0);   /* untrained: fixed random angle, same evaluation budget */
-    if (!ex.ok || !sh.ok || !ctl.ok) return 1;
-    { /* exp(-i t/2 X0X1X2Y3)|0011> = cos(t/2)|0011> + sin(t/2)|1100>: exact <H> of the shot-trained angle */
-        double c = cos(0.5 * sh.theta), s = sin(0.5 * sh.theta);
-        e_sh_exact = c * c * H[0x3][0x3] + s * s * H[0xC][0xC] + 2.0 * c * s * H[0xC][0x3];
+    hf0 = vqe(&ans, &obs, 0.0, 1e-12, 0.0, 0);     /* untrained at the same start (HF), exact */
+    hf2 = vqe(&ans, &obs, 0.0, 1e-12, 0.0, 2000);  /* untrained at the same start (HF), 2000 shots/group */
+    if (!ex.ok || !sh.ok || !hf0.ok || !hf2.ok) return 1;
+    for (d = 0; d < NDRAW; ++d) {                  /* untrained uniformly random angles in [-pi, pi) */
+        double t = -M_PI_CONST + 2.0 * M_PI_CONST * (double)(lcg(&seed) % 1000000u) / 1e6;
+        rnd = vqe(&ans, &obs, t, 1e-12, 0.0, 0);
+        if (!rnd.ok) return 1;
+        r0[d] = exact_e(H, rnd.theta); rc0 = rnd.circuits;
+        rnd = vqe(&ans, &obs, t, 1e-12, 0.0, 2000);
+        if (!rnd.ok) return 1;
+        r2[d] = exact_e(H, rnd.theta); r2rep[d] = rnd.e; rc2 = rnd.circuits; rs2 = rnd.shots;
     }
+    sort(r0, NDRAW); sort(r2, NDRAW); sort(r2rep, NDRAW);
+    e_ex_exact = exact_e(H, ex.theta);
+    e_sh_exact = exact_e(H, sh.theta);
+    ctl_best = exact_e(H, hf0.theta);
+    if (exact_e(H, hf2.theta) < ctl_best) ctl_best = exact_e(H, hf2.theta);
+    if (r0[0] < ctl_best) ctl_best = r0[0];
+    if (r2[0] < ctl_best) ctl_best = r2[0];
 
     ref_ops[0] = gate1(HYQ_X, 0); ref_ops[1] = gate1(HYQ_X, 1);
     ref.id = 0x48325245464ull; ref.nqubits = NQ; ref.nparams = 0; ref.nops = 2; ref.ops = ref_ops;
@@ -173,13 +205,16 @@ int main(void) {
     sk = hyq_skqd_new(&obs, &ref, &so);
     be = hyq_ref_statevector_new(5);
     memset(&cost, 0, sizeof(cost));
-    if (!sk || !be || hyq_run(sk, be, NULL, &cost) != HYQ_OK || sk->report(sk->self, &rep) != HYQ_OK || rep.nvalues != 2) {
+    sk_ok = sk && be && hyq_run(sk, be, NULL, &cost) == HYQ_OK && sk->report(sk->self, &rep) == HYQ_OK && rep.nvalues == 2;
+    if (sk_ok) {
+        e_sk = rep.values[0]; dim = (int)rep.values[1];
+        sk_circ = cost.circuits; sk_shots = cost.shots; sk_flags = rep.flags;
+    } else {
         fprintf(stderr, "SKQD failed: %s\n", sk ? sk->error(sk->self) : "NULL");
-        return 1;
     }
-    e_sk = rep.values[0]; dim = (int)rep.values[1];
-    sk_circ = cost.circuits; sk_shots = cost.shots; sk_flags = rep.flags;
-    sk->destroy(sk->self); be->destroy(be->self);
+    if (sk) sk->destroy(sk->self);
+    if (be) be->destroy(be->self);
+    if (!sk_ok) return 1;
 
     for (i = 0; i < DIM; ++i)
         if (popc((unsigned)i) == 2 && popc((unsigned)i & 0x5u) == 1 && (unsigned)i != ref_state) sector[ns++] = (unsigned)i;
@@ -188,34 +223,37 @@ int main(void) {
         basis[0] = ref_state;
         for (i = ns - 1; i > 0; --i) {
             unsigned t;
-            seed = seed * 6364136223846793005ul + 1442695040888963407ul;
-            j = (int)((seed >> 33) % (unsigned long)(i + 1));
+            j = (int)(lcg(&seed) % (uint64_t)(i + 1));
             t = sector[i]; sector[i] = sector[j]; sector[j] = t;
         }
         for (i = 0; i < dim - 1 && i < ns; ++i) basis[m++] = sector[i];
         ctl_med[trial] = subspace(H, basis, m) - E0;
-        ctl_sum += ctl_med[trial];
     }
-    for (i = 1; i < 21; ++i) { double v = ctl_med[i]; j = i - 1; while (j >= 0 && ctl_med[j] > v) { ctl_med[j + 1] = ctl_med[j]; --j; } ctl_med[j + 1] = v; }
+    sort(ctl_med, 21);
 
     printf("H2 / STO-3G / R = 0.7414 A / JW 4 qubits: exact E0 = %.8f Ha (Jacobi), Hartree-Fock %.8f Ha\n", E0, Ehf);
-    printf("| method | energy (Ha) | error (mHa) | circuits | shots | flags | qpu_equivalent |\n");
-    printf("| VQE CMA-ES exact <H> | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", ex.e, 1e3 * (ex.e - E0),
-           (unsigned long)ex.circuits, (unsigned long)ex.shots, ex.flags, qpu(ex.flags));
-    printf("| VQE CMA-ES 2000 shots/group | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", sh.e, 1e3 * (sh.e - E0),
-           (unsigned long)sh.circuits, (unsigned long)sh.shots, sh.flags, qpu(sh.flags));
-    printf("| ... exact <H> at the shot-trained angle (statevector) | %.8f | %.4f | - | - | - | - |\n", e_sh_exact,
-           1e3 * (e_sh_exact - E0));
-    printf("| VQE untrained control | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", ctl.e, 1e3 * (ctl.e - E0),
-           (unsigned long)ctl.circuits, (unsigned long)ctl.shots, ctl.flags, qpu(ctl.flags));
-    printf("| SKQD K=4, 1000 shots/step (dim %d) | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", dim, e_sk, 1e3 * (e_sk - E0),
-           (unsigned long)sk_circ, (unsigned long)sk_shots, sk_flags, qpu(sk_flags));
-    printf("| random symmetry-matched %d-state control (median of 21) | %.8f | %.4f | 0 | 0 | - | - |\n", dim,
+    printf("| method | energy reported (Ha) | exact <H> at final angle | error (mHa) | circuits | shots | flags | qpu_eq |\n");
+    printf("| VQE CMA-ES from HF, exact <H> | %.8f | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", ex.e, e_ex_exact,
+           1e3 * (e_ex_exact - E0), (unsigned long)ex.circuits, (unsigned long)ex.shots, ex.flags, qpu(ex.flags));
+    printf("| VQE CMA-ES from HF, 2000 shots/group | %.8f | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", sh.e, e_sh_exact,
+           1e3 * (e_sh_exact - E0), (unsigned long)sh.circuits, (unsigned long)sh.shots, sh.flags, qpu(sh.flags));
+    printf("| untrained at HF, exact | %.8f | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", hf0.e, exact_e(H, hf0.theta),
+           1e3 * (exact_e(H, hf0.theta) - E0), (unsigned long)hf0.circuits, (unsigned long)hf0.shots, hf0.flags,
+           qpu(hf0.flags));
+    printf("| untrained at HF, 2000 shots/group | %.8f | %.8f | %.4f | %lu | %lu | 0x%x | %s |\n", hf2.e,
+           exact_e(H, hf2.theta), 1e3 * (exact_e(H, hf2.theta) - E0), (unsigned long)hf2.circuits,
+           (unsigned long)hf2.shots, hf2.flags, qpu(hf2.flags));
+    printf("| untrained random angle x%d, exact (median / best) | - | %.8f / %.8f | %.4f | %lu each | 0 | - | no |\n", NDRAW,
+           r0[NDRAW / 2], r0[0], 1e3 * (r0[NDRAW / 2] - E0), (unsigned long)rc0);
+    printf("| untrained random angle x%d, 2000 shots/group (median) | %.8f | %.8f / %.8f | %.4f | %lu each | %lu each | - | yes |\n",
+           NDRAW, r2rep[NDRAW / 2], r2[NDRAW / 2], r2[0], 1e3 * (r2[NDRAW / 2] - E0), (unsigned long)rc2, (unsigned long)rs2);
+    printf("| SKQD K=4, 1000 shots/step (dim %d) | %.8f | - | %.4f | %lu | %lu | 0x%x | %s |\n", dim, e_sk,
+           1e3 * (e_sk - E0), (unsigned long)sk_circ, (unsigned long)sk_shots, sk_flags, qpu(sk_flags));
+    printf("| random symmetry-matched %d-state control (median of 21) | %.8f | - | %.4f | 0 | 0 | - | - |\n", dim,
            E0 + ctl_med[10], 1e3 * ctl_med[10]);
-    printf("| Hartree-Fock determinant | %.8f | %.4f | 0 | 0 | - | - |\n", Ehf, 1e3 * (Ehf - E0));
-    pass = ex.e - E0 <= 1.6e-3 && ex.e - E0 >= -1e-9 && e_sk - E0 <= 1.0e-3 && ex.e < ctl.e && sh.e < ctl.e && e_sh_exact - E0 <= 1.6e-3 &&
-           e_sk - E0 <= ctl_med[10] && fabs(E0 + 1.13728) < 1e-3;
+    printf("| Hartree-Fock determinant | %.8f | - | %.4f | 0 | 0 | - | - |\n", Ehf, 1e3 * (Ehf - E0));
+    pass = e_ex_exact - E0 <= 1.6e-3 && ex.e - E0 >= -1e-9 && e_sh_exact - E0 <= 1.6e-3 && e_ex_exact < ctl_best &&
+           e_sh_exact < ctl_best && e_sk - E0 <= 1.0e-3 && e_sk - E0 <= ctl_med[10] && fabs(E0 + 1.13728) < 1e-3;
     printf("%s\n", pass ? "PASS c_molecule_vqe_skqd" : "FAIL c_molecule_vqe_skqd");
-    (void)ctl_sum;
     return pass ? 0 : 1;
 }
