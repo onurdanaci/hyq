@@ -5,6 +5,7 @@ add_library(hyq_alg
     src/rtqkls.c
     src/hhl.c
     src/qkernel.c
+    src/qaoa.c
 )
 target_include_directories(hyq_alg PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(hyq_alg PUBLIC hyq_opt hyq_core m)
@@ -39,4 +40,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_qkernel.c")
     add_executable(test_qkernel tests/test_qkernel.c)
     target_link_libraries(test_qkernel PRIVATE hyq_alg hyq_opt hyq_core m)
     add_test(NAME alg_qkernel_kill_gate COMMAND test_qkernel)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_qaoa.c")
+    add_executable(test_qaoa tests/test_qaoa.c)
+    target_link_libraries(test_qaoa PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_qaoa_kill_gate COMMAND test_qaoa)
 endif()

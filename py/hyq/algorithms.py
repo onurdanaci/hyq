@@ -367,6 +367,88 @@ class QKernel(Algorithm):
                          (feature_map, xs, ys, sw, o))
 
 
+# ================================================================== QAOA (r016: additive include/hyq/qaoa.h)
+HYQ_QAOA_MIXER_X = 1
+HYQ_QAOA_MIXER_XY_RING = 2
+HYQ_QAOA_MAX_DEPTH = 65536
+
+
+class HyqQaoaOptions(ctypes.Structure):
+    """hyq_qaoa_options (qaoa.h). Not one of the 30 frozen HYQ_ABI = 3 structs: its layout is checked at import
+    against the struct_size the C init writes."""
+    _fields_ = [("struct_size", c_size_t), ("depth_p", c_int32), ("mixer_kind", c_int32),
+                ("init_bitstring", ctypes.c_uint64), ("shots_per_eval", ctypes.c_uint64),
+                ("final_sample_shots", ctypes.c_uint64), ("seed", ctypes.c_uint64)]
+
+
+lib.hyq_qaoa_options_init.restype, lib.hyq_qaoa_options_init.argtypes = None, [POINTER(HyqQaoaOptions)]
+lib.hyq_qaoa_new.restype = POINTER(_abi.HyqAlg)
+lib.hyq_qaoa_new.argtypes = [c_int32, POINTER(_abi.HyqObservable), POINTER(HyqQaoaOptions), POINTER(_abi.HyqOpt)]
+lib.hyq_qaoa_eval_cost.restype = c_double
+lib.hyq_qaoa_eval_cost.argtypes = [c_int32, POINTER(_abi.HyqObservable), ctypes.c_uint64]
+
+
+def _qaoa_layout_check() -> None:
+    o = HyqQaoaOptions()
+    lib.hyq_qaoa_options_init(byref(o))
+    if o.struct_size != ctypes.sizeof(HyqQaoaOptions):
+        raise ImportError("hyq_qaoa_options: C sizeof %d != ctypes %d" % (o.struct_size, ctypes.sizeof(HyqQaoaOptions)))
+
+
+_qaoa_layout_check()
+
+
+def qaoa_eval_cost(nqubits: int, cost_H: Observable, bitstring: int) -> float:
+    """Classical C(z) = sum_t c_t (-1)^popcount(z & z_t) of a diagonal cost Hamiltonian (hyq_qaoa_eval_cost)."""
+    nq = _abi.check_int("nqubits", nqubits, 1, 62)
+    if not isinstance(cost_H, Observable):
+        raise TypeError("cost_H must be an Observable, got %r" % type(cost_H).__name__)
+    z = _abi.check_int("bitstring", bitstring, 0, (1 << nq) - 1)
+    v = lib.hyq_qaoa_eval_cost(nq, cost_H.ptr, z)
+    if math.isnan(v):
+        raise ValueError("cost_H is not a valid diagonal %d-qubit cost (x != 0, a z bit >= nqubits, or a non-finite "
+                         "coefficient)" % nq)
+    return v
+
+
+class QAOA(Algorithm):
+    """QAOA on a diagonal cost Hamiltonian (Z / ZZ / Z...Z terms only). The optimizer is borrowed and must ask
+    2 * depth_p parameters: (gamma_0..gamma_{p-1}, beta_0..beta_{p-1}). Report values: [best expected cost,
+    best sampled bitstring (-1.0 without final sampling), its cost (0.0 without), gamma..., beta...];
+    `QAOA.unpack(report)` turns them into a dict."""
+
+    def __init__(self, nqubits: int, cost_H: Observable, opt: HyqOpt, *, depth_p: int = 2,
+                 mixer_kind: int = HYQ_QAOA_MIXER_X, init_bitstring: int = 0, shots_per_eval: int = 0,
+                 final_sample_shots: int = 0, seed: int = 1):
+        if not isinstance(cost_H, Observable):
+            raise TypeError("cost_H must be an Observable, got %r" % type(cost_H).__name__)
+        if not isinstance(opt, HyqOpt):
+            raise TypeError("opt must be a HyqOpt (SPSA, CMAES, COBYLA), got %r" % type(opt).__name__)
+        nq = _abi.check_int("nqubits", nqubits, 1, 62)
+        p = _abi.check_int("depth_p", depth_p, 1, HYQ_QAOA_MAX_DEPTH)
+        if opt.n != 2 * p:  # C cannot see the optimizer's dimension: a mismatch would over-read its point buffer
+            raise ValueError("the optimizer has %d parameters; QAOA with depth_p = %d needs 2 * depth_p = %d" % (opt.n, p, 2 * p))
+        o = HyqQaoaOptions()
+        lib.hyq_qaoa_options_init(byref(o))
+        o.depth_p = _abi.check_int("depth_p", depth_p, 1, HYQ_QAOA_MAX_DEPTH)
+        o.mixer_kind = _abi.check_int("mixer_kind", mixer_kind, HYQ_QAOA_MIXER_X, HYQ_QAOA_MIXER_XY_RING)
+        o.init_bitstring = _abi.check_int("init_bitstring", init_bitstring, 0, U64)
+        o.shots_per_eval = _abi.check_int("shots_per_eval", shots_per_eval, 0, U64)
+        o.final_sample_shots = _abi.check_int("final_sample_shots", final_sample_shots, 0, U64)
+        o.seed = _abi.check_int("seed", seed, 0, U64)
+        self.nqubits, self.depth_p = nq, int(o.depth_p)
+        super().__init__(lib.hyq_qaoa_new(nq, cost_H.ptr, byref(o), opt.ptr), "hyq_qaoa_new", (cost_H, o), (opt,))
+        self.opt = opt  # borrowed by C: closing it while this QAOA lives is deferred (Handle, Trap #38)
+
+    def unpack(self, report: Report) -> dict:
+        v, p = report.values, self.depth_p
+        if len(v) != 3 + 2 * p:
+            raise ValueError("report has %d values, expected %d for depth_p = %d" % (len(v), 3 + 2 * p, p))
+        sampled = v[1] >= 0.0
+        return {"best_expected_cost": v[0], "best_bitstring": int(v[1]) if sampled else None,
+                "best_sampled_cost": v[2] if sampled else None, "gamma": list(v[3:3 + p]), "beta": list(v[3 + p:])}
+
+
 # ================================================================== drive loops
 _BUDGET_KEYS = {"max_circuits", "max_shots", "max_seconds"}
 

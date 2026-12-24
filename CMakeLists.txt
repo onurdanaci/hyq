@@ -47,7 +47,7 @@ add_library(hyq_shared SHARED
     opt/src/hyq_opt.c opt/src/cmaes_cobyla.c
     compile/src/hyq_compile.c
     sim/src/hyq_sim.cpp
-    alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c
+    alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c alg/src/qaoa.c
     cal/src/cal_math.c cal/src/cal_parse.c cal/src/cal_cache.c
 )
 set_target_properties(hyq_shared PROPERTIES OUTPUT_NAME "hyq" LINKER_LANGUAGE CXX)

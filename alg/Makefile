@@ -4,11 +4,11 @@ CFLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O2 -I../include
 ASAN_FLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -I../include
 
 BUILD := ../build
-ALG_SRC := src/vqls.c src/vqe.c src/skqd.c src/rtqkls.c src/hhl.c src/qkernel.c
+ALG_SRC := src/vqls.c src/vqe.c src/skqd.c src/rtqkls.c src/hhl.c src/qkernel.c src/qaoa.c
 ALG_OBJ := $(patsubst src/%.c,$(BUILD)/alg_%.o,$(ALG_SRC))
 DEP_SRC := ../opt/src/hyq_opt.c ../opt/src/cmaes_cobyla.c ../core/src/hyq_run.c ../core/src/ref_sim.c ../core/src/wrappers.c
 
-.PHONY: all lib test test-asan test-vqls test-vqls-asan test-vqe-skqd test-vqe-skqd-asan test-rtqkls test-rtqkls-asan test-hhl test-hhl-asan test-qkernel test-qkernel-asan clean
+.PHONY: all lib test test-asan test-vqls test-vqls-asan test-vqe-skqd test-vqe-skqd-asan test-rtqkls test-rtqkls-asan test-hhl test-hhl-asan test-qkernel test-qkernel-asan test-qaoa test-qaoa-asan clean
 
 all: lib
 
@@ -69,12 +69,23 @@ test-qkernel-asan:
 	$(CC) $(ASAN_FLAGS) tests/test_qkernel.c $(ALG_SRC) $(DEP_SRC) -lm -o $(BUILD)/test_qkernel_asan
 	$(BUILD)/test_qkernel_asan
 
+test-qaoa:
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) tests/test_qaoa.c $(ALG_SRC) $(DEP_SRC) -lm -o $(BUILD)/test_qaoa
+	$(BUILD)/test_qaoa
+
+test-qaoa-asan:
+	@mkdir -p $(BUILD)
+	$(CC) $(ASAN_FLAGS) tests/test_qaoa.c $(ALG_SRC) $(DEP_SRC) -lm -o $(BUILD)/test_qaoa_asan
+	$(BUILD)/test_qaoa_asan
+
 test: lib
 	@if [ -f tests/test_vqls.c ]; then $(MAKE) test-vqls; fi
 	@if [ -f tests/test_vqe_skqd.c ]; then $(MAKE) test-vqe-skqd; fi
-	@if [ -f tests/test_rtqkls.c ]; then $(MAKE) test_rtqkls; fi
-	@if [ -f tests/test_hhl.c ]; then $(MAKE) test_hhl; fi
-	@if [ -f tests/test_qkernel.c ]; then $(MAKE) test_qkernel; fi
+	@if [ -f tests/test_rtqkls.c ]; then $(MAKE) test-rtqkls; fi
+	@if [ -f tests/test_hhl.c ]; then $(MAKE) test-hhl; fi
+	@if [ -f tests/test_qkernel.c ]; then $(MAKE) test-qkernel; fi
+	@if [ -f tests/test_qaoa.c ]; then $(MAKE) test-qaoa; fi
 
 test-asan:
 	@if [ -f tests/test_vqls.c ]; then $(MAKE) test-vqls-asan; fi
@@ -82,6 +93,7 @@ test-asan:
 	@if [ -f tests/test_rtqkls.c ]; then $(MAKE) test-rtqkls-asan; fi
 	@if [ -f tests/test_hhl.c ]; then $(MAKE) test-hhl-asan; fi
 	@if [ -f tests/test_qkernel.c ]; then $(MAKE) test-qkernel-asan; fi
+	@if [ -f tests/test_qaoa.c ]; then $(MAKE) test-qaoa-asan; fi
 
 clean:
-	rm -f $(ALG_OBJ) $(BUILD)/libhyq_alg.a $(BUILD)/test_vqls $(BUILD)/test_vqls_asan $(BUILD)/test_vqe_skqd $(BUILD)/test_vqe_skqd_asan $(BUILD)/test_rtqkls $(BUILD)/test_rtqkls_asan $(BUILD)/test_hhl $(BUILD)/test_hhl_asan $(BUILD)/test_qkernel $(BUILD)/test_qkernel_asan
+	rm -f $(ALG_OBJ) $(BUILD)/libhyq_alg.a $(BUILD)/test_vqls $(BUILD)/test_vqls_asan $(BUILD)/test_vqe_skqd $(BUILD)/test_vqe_skqd_asan $(BUILD)/test_rtqkls $(BUILD)/test_rtqkls_asan $(BUILD)/test_hhl $(BUILD)/test_hhl_asan $(BUILD)/test_qkernel $(BUILD)/test_qkernel_asan $(BUILD)/test_qaoa $(BUILD)/test_qaoa_asan

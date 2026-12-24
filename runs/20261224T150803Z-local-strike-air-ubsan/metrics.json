@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T150803Z-local-strike-air-ubsan",
+  "target": "local",
+  "host": "localhost",
+  "round": "r016-alg-qaoa",
+  "commit": "c01fda4",
+  "exit_code": 0,
+  "elapsed_seconds": 212.557,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r016_gates.sh dylib ubsan"
+}
