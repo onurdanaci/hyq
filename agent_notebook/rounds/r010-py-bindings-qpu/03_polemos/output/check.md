@@ -1,0 +1,1 @@
+fail: 4 BLOCKER (UAF on close() while borrowed + closed QPU exec, 6 unvalidated Python-to-C array lengths, Circuit integer-angle misparse & param=0 unused op.a[], 5 run_python_loop parity/budget-bypass bugs + silent unlimited _budget) + 5 MEDIUM + 3 NON-BLOCKING; test_polemos_py.py 54/37 Air, 53/38 laptop-01, 53/38 laptop-02. See audit.md for re-strike gate.
