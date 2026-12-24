@@ -14,4 +14,4 @@
 - [r011: Phase 4B CMA-ES & COBYLA Classical Optimizers](r011-opt-cmaes-cobyla/CONTEXT.md) - Implement pure-C99 hyq_cmaes_new and hyq_cobyla_new in opt/src/cmaes_cobyla.c closing deferred r004b stubs (done)
 - [r012: Phase 5 Full-Stack Acceptance & Domain Examples](r012-acceptance-examples/CONTEXT.md) - Consumer-only acceptance suite (6 algs + 3 hardware snapshots + 10Q-12Q fold scaling) and C/Python domain examples (done)
 - [r013: Phase 6 Fast Computational-Basis 2n-Qubit Superoperator Engine](r013-sim-superop-2n/CONTEXT.md) - Implement HYQ_SIM_SUPEROP_2N column-major vec(rho) cache-blocked SIMD Hermitian-mirrored engine in sim/ (done)
-- [r014: Phase 6B Identity-First Kraus Trajectory Simulator (n > 14Q)](r014-sim-trajectories/CONTEXT.md) - Implement HYQ_SIM_TRAJECTORIES = 7 in sim/src/trajectories.hpp for 18Q-24Q noisy simulation with bitwise OpenMP determinism (briefed)
+- [r014: Phase 6B Identity-First Kraus Trajectory Simulator (n > 14Q)](r014-sim-trajectories/CONTEXT.md) - Implement HYQ_SIM_TRAJECTORIES = 7 in sim/src/trajectories.hpp for 18Q-24Q noisy simulation with bitwise OpenMP determinism (in-polemos)
