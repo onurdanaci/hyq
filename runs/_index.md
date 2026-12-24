@@ -174,3 +174,6 @@
 - [20261224T192740Z-local-strike-air](20261224T192740Z-local-strike-air/CONTEXT.md) - local (r020a-py-circuit-draw-tap): strike-air [14.918s] (pass)
 - [20261224T192903Z-laptop-01-strike-gcc-r2](20261224T192903Z-laptop-01-strike-gcc-r2/CONTEXT.md) - laptop-01 (r020a-py-circuit-draw-tap): strike-gcc-r2 [23.425s] (pass)
 - [20261224T192903Z-laptop-02-strike-appleclang-r2](20261224T192903Z-laptop-02-strike-appleclang-r2/CONTEXT.md) - laptop-02 (r020a-py-circuit-draw-tap): strike-appleclang-r2 [25.925s] (pass)
+- [20261224T195228Z-laptop-01-restrike1-gcc](20261224T195228Z-laptop-01-restrike1-gcc/CONTEXT.md) - laptop-01 (r020a-py-circuit-draw-tap): restrike1-gcc [46.425s] (pass)
+- [20261224T195228Z-laptop-02-restrike1-appleclang](20261224T195228Z-laptop-02-restrike1-appleclang/CONTEXT.md) - laptop-02 (r020a-py-circuit-draw-tap): restrike1-appleclang [47.649s] (pass)
+- [20261224T195228Z-local-restrike1-air](20261224T195228Z-local-restrike1-air/CONTEXT.md) - local (r020a-py-circuit-draw-tap): restrike1-air [14.684s] (pass)

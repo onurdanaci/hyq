@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T195228Z-local-restrike1-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r020a-py-circuit-draw-tap",
+  "commit": "423cfcd",
+  "exit_code": 0,
+  "elapsed_seconds": 14.684,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r020a_gates.sh"
+}

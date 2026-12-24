@@ -72,3 +72,62 @@ Run records `runs/20261224T192740Z-local-strike-air` and `runs/20261224T192903Z-
 ## 4. Process notes
 - An early tap test assumed VQE produces three unique circuits; it produces two (the energy circuit with and without its basis tail). The compile test now uses `sample="first"`.
 - The `hyq.draw` shadowing (D-8) first surfaced as a test import error. The test now imports module items through `from hyq.draw import ...`.
+
+## 5. Re-strike #1 (answers [03_polemos audit](../../03_polemos/output/audit.md) FAIL on `e74f761`)
+
+- **Code commit:** `423cfcd`.
+- **Files changed:** only `py/hyq/{tap.py, backends.py, draw.py, __init__.py}` and `py/tests/test_draw.py`.
+- **Frozen surfaces:** zero C/C++ edits; zero diff to the frozen headers and `_abi.py`.
+
+### Fixes
+- **BLOCKER-01: `CircuitTap` and its compiler (Trap #38; D-4 withdrawn).**
+  - `__init__` calls `compiler._check_usable()`, so a closed compiler is refused at construction. The tap now borrow-counts both dependencies, `(inner, compiler)`. Closing the compiler while the tap is open defers the compiler's C destroy and makes the tap unusable.
+  - Each captured item is compiled at the end of the request that captured it, for every slot that still holds that request's item.
+    - `unique` and `first` add no extra compiles.
+    - Items evicted from the random reservoir within the same request are never compiled.
+  - `.native` is a plain aligned list, readable after the compiler and the tap are both closed.
+  - A failed compile never fails the algorithm's run. Its entry is `None` and the message is in `.compile_errors[slot]`. Example: a 6-qubit circuit on the 5-qubit ourense device.
+- **BLOCKER-02: non-finite theta and overflowing angles (Trap #48).**
+  - `_theta_values` raises `HyqError(HYQ_E_ARG)` for any non-finite theta.
+  - New `_check_angles` evaluates every active angle of the body and the tail, `scale * theta[param] + shift` or the constant `shift`, exactly as C does. A non-finite result raises `HyqError(HYQ_E_NUMERIC, "... overflows binary64")` before any request or compile.
+  - It runs in `eval_averages`, `eval_counts`, `compile_snapshot` (when theta is bound) and `to_qasm3`.
+- **MEDIUM-01: status codes kept through Python backends.**
+  - `PythonQpuBackend._run` and `._quote` catch `HyqError` first and return its own negative int32 status. Anything else, including a `HyqError` with status ≥ 0, still maps to `HYQ_E_BACKEND`.
+  - So `E_CALIBRATION` and `E_UNSUPPORTED` from a wrapped backend survive through `CircuitTap`, with both `run` and `run_python_loop`. The class docstring says so.
+- **MEDIUM-02: native gate decoding.**
+  - Native qubits are decided by gate type: `(q0, q1)` only for CX, CZ, ECR, SWAP and RZZ.
+  - CSR ranges are rejected when `lo < 0`, `hi < lo`, or terms exist while `idx` / `coef` are NULL.
+- **MEDIUM-03: `hyq.draw` is the callable submodule (D-8 withdrawn).**
+  - `draw.py` installs a `types.ModuleType` subclass with `__call__`. `hyq/__init__.py` imports the submodule rather than the function.
+  - `hyq.draw(snap, output)`, `import hyq.draw as hd; hd.CircuitSnapshot`, and `from hyq import draw` all work. `AffineAngle` is re-exported.
+- **NON-BLOCKING-01..03 (all done).**
+  - `peek_circuits` validates `include_qasm3`, `compiler` (type and open) and `alg` before `next()` advances the algorithm.
+  - `compile_snapshot` validates `include_qasm3` and theta before compiling.
+  - A parametrized tail is rejected by `CircuitSnapshot.from_circuit` and by every `Compiler` / `eval_*` path.
+
+### Regressions (`test_draw.py` 150 → 186)
+The new block has one guarded section per finding, so an unexpected exception counts as a FAIL instead of aborting the run.
+
+| Finding | Checks |
+|---|---|
+| B1 | Closed compiler refused. Carbon's `with ... as comp, ..., CircuitTap(be, compiler=comp) as tap:` reproducer: after the block, `tap.native` has 3 snapshots aligned with `tap.circuits`, and `show(native=True)` works. Borrow plus deferred destroy. `random` / `unique` stay aligned. A failed compile does not change the report. |
+| B2 | NaN / Inf theta → `E_ARG` on `eval_counts` and `eval_averages`. Carbon's `rx(2θ)` with θ = 9e307 → `E_NUMERIC` on RefStatevector **and** NoiselessSim, while 4e307 still evaluates. Constant `rx(inf)` → `E_NUMERIC`. Parametrized tail rejected. `compile_snapshot` with NaN → `E_ARG`. `to_qasm3` with an overflowing angle → `E_NUMERIC`. |
+| M1 | Executor `HyqError(-7)` and `(-2)` come back as -7 / -2 through `CircuitTap` with `run` and `run_python_loop`; `HyqError(5)` comes back as -4. A quote `HyqError(-7)` passes through. |
+| M2 | `H` / `RZ` with `q1 ≥ 0` decode as 1Q gates (`two_qubit_count` 0). NULL `idx` / `coef`, a decreasing range, and a negative start are all rejected. |
+| M3 | `import hyq.draw as hd`; `hd is hyq.draw`; `hd.CircuitSnapshot`; `hyq.draw(snap, "text") == hd.draw(snap, "text")`; `hyq.AffineAngle`. |
+| NB1/NB2/NB3 | Bad `include_qasm3` / compiler arguments leave the algorithm un-advanced: the next valid peek sees the same `req_id` as a fresh algorithm. A non-algorithm is a `TypeError`. `compile_snapshot(include_qasm3=1)` is a `TypeError`. A parametrized tail is a `ValueError`. |
+
+**Old code fails the new tests.** `e74f761`, run with the new `test_draw.py` in a scratch worktree, fails 20 checks, at least one in every section: B1, B2, M1, M2, M3, NB1. Among them:
+- `B1: closed Compiler refused` and `section b1 raised ValueError: Compiler is closed`;
+- B2 returning no error;
+- M1 coming back as `HYQ_E_BACKEND (-4)`;
+- M3 `'function' object has no attribute 'CircuitSnapshot'`.
+
+### Gates (records `runs/20261224T195228Z-*-restrike1-*`, all `pass`, commit `423cfcd`)
+| Host | Python | test_draw | test-py | test-cal | test-qaoa | links |
+|---|---|---|---|---|---|---|
+| Air (Apple clang 15, matplotlib 3.9.2) | 3.12.0 | 186/0 | 149/0 | 517/0 + 67/0 | 591/0 + 59/0 | 0 broken |
+| laptop-01 (GCC 11.4) | 3.10.12 | 184/0 | 149/0 | 517/0 + 67/0 | 591/0 + 59/0 | 1: D-10, outside scope |
+| laptop-02 (Apple clang 21) | 3.9.6 | 184/0 | 149/0 | 517/0 + 67/0 | 591/0 + 59/0 | 1: D-10, outside scope |
+
+The laptops run 184 checks because they have no matplotlib, which drops the two mpl checks. On all three hosts the existing Python suites also hold (test_polemos_py: 91 hold), and `check_boundaries.py` passes.
