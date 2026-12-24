@@ -12,10 +12,12 @@ from .algorithms import (ARITY, CMAES, COBYLA, HHL, RTQKLS, SKQD, SPSA, VQE, VQL
 from .backends import (ZNE, Backend, Compiler, ItemResult, NoiselessSim, NoisySim, PythonQpuBackend, ReadoutFix, Record,
                        RefStatevector, Replay, Request, TransientBackendError, copy_reply, forward_to,
                        promote_log)
+from .cal import CalBundle, CalHardware
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
-__all__ = ["ARITY", "HYQ_ABI", "lib", "Algorithm", "Backend", "CMAES", "COBYLA", "Circuit", "Compiler", "Cost", "Csr", "HHL",
+__all__ = ["ARITY", "HYQ_ABI", "lib", "Algorithm", "Backend", "CMAES", "COBYLA", "CalBundle", "CalHardware", "Circuit", "Compiler",
+           "Cost", "Csr", "HHL",
            "Hardware", "HyqError", "HyqOpt", "ItemResult", "NoiselessSim", "NoisySim", "Observable",
            "PythonQpuBackend", "QKernel", "RTQKLS", "ReadoutFix", "Record", "RefStatevector",
            "Replay", "Report", "Request", "SKQD", "SPSA", "TransientBackendError", "VQE", "VQLS", "ZNE", "copy_reply",

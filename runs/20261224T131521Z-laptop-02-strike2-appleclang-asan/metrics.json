@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T131521Z-laptop-02-strike2-appleclang-asan",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r015-cal-parser-noisy-gates",
+  "commit": "4f22c0f",
+  "exit_code": 0,
+  "elapsed_seconds": 143.23,
+  "command": "export PATH=/usr/bin:$PATH CC=/usr/bin/clang; cd ~/hyq_work/qiskit_scaluq_c && sh ~/hyq_work/r015_gates.sh dylib"
+}

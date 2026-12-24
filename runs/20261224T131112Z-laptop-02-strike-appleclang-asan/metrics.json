@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T131112Z-laptop-02-strike-appleclang-asan",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r015-cal-parser-noisy-gates",
+  "commit": "4f22c0f",
+  "exit_code": 0,
+  "elapsed_seconds": 116.046,
+  "command": "export PATH=/usr/bin:$PATH; cd ~/hyq_work/qiskit_scaluq_c && CC=/usr/bin/clang && export CC && clang --version | head -1 && make -s all && make -s -C cal test && make -s -C cal test-asan && make -s -C cal test-ubsan && PYTHONPATH=py HYQ_LIB=$PWD/build/libhyq.dylib python3 py/tests/test_cal.py && make -s test && make -s -C sim test && make -s test-py && python3 _tools/check_boundaries.py"
+}

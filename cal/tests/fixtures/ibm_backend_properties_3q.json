@@ -1,0 +1,460 @@
+{
+ "backend_name": "fixture_ecr_3q",
+ "backend_version": "1.0.0",
+ "last_update_date": "2026-12-24T00:00:00Z",
+ "qubits": [
+  [
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "T1",
+    "unit": "us",
+    "value": 120.0
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "T2",
+    "unit": "ns",
+    "value": 90000.0
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "frequency",
+    "unit": "GHz",
+    "value": 4.9
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "readout_error",
+    "unit": "",
+    "value": 0.0165
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "prob_meas0_prep1",
+    "unit": "",
+    "value": 0.021
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "prob_meas1_prep0",
+    "unit": "",
+    "value": 0.012
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "readout_length",
+    "unit": "ns",
+    "value": 1400
+   }
+  ],
+  [
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "T1",
+    "unit": "ms",
+    "value": 0.15
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "T2",
+    "unit": "ns",
+    "value": 110000.0
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "frequency",
+    "unit": "MHz",
+    "value": 5050.0
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "readout_error",
+    "unit": "",
+    "value": 0.0115
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "prob_meas0_prep1",
+    "unit": "",
+    "value": 0.015
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "prob_meas1_prep0",
+    "unit": "",
+    "value": 0.008
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "readout_length",
+    "unit": "ns",
+    "value": 1400
+   }
+  ],
+  [
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "T1",
+    "unit": "s",
+    "value": 9.5e-05
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "T2",
+    "unit": "ns",
+    "value": 70000.0
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "frequency",
+    "unit": "GHz",
+    "value": 4.95
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "readout_error",
+    "unit": "",
+    "value": 0.014499999999999999
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "prob_meas0_prep1",
+    "unit": "",
+    "value": 0.019
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "prob_meas1_prep0",
+    "unit": "",
+    "value": 0.01
+   },
+   {
+    "date": "2026-12-24T00:00:00Z",
+    "name": "readout_length",
+    "unit": "ns",
+    "value": 1400
+   }
+  ]
+ ],
+ "gates": [
+  {
+   "qubits": [
+    0
+   ],
+   "gate": "id",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.00025
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "id0"
+  },
+  {
+   "qubits": [
+    0
+   ],
+   "gate": "rz",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 0
+    }
+   ],
+   "name": "rz0"
+  },
+  {
+   "qubits": [
+    0
+   ],
+   "gate": "x",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.00026
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "x0"
+  },
+  {
+   "qubits": [
+    0
+   ],
+   "gate": "sx",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.00025
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "sx0"
+  },
+  {
+   "qubits": [
+    1
+   ],
+   "gate": "id",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.0003
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "id1"
+  },
+  {
+   "qubits": [
+    1
+   ],
+   "gate": "rz",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 0
+    }
+   ],
+   "name": "rz1"
+  },
+  {
+   "qubits": [
+    1
+   ],
+   "gate": "x",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.00031
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "x1"
+  },
+  {
+   "qubits": [
+    1
+   ],
+   "gate": "sx",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.0003
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "sx1"
+  },
+  {
+   "qubits": [
+    2
+   ],
+   "gate": "id",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.00022
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "id2"
+  },
+  {
+   "qubits": [
+    2
+   ],
+   "gate": "rz",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 0
+    }
+   ],
+   "name": "rz2"
+  },
+  {
+   "qubits": [
+    2
+   ],
+   "gate": "x",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.00023
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "x2"
+  },
+  {
+   "qubits": [
+    2
+   ],
+   "gate": "sx",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.00022
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 32
+    }
+   ],
+   "name": "sx2"
+  },
+  {
+   "qubits": [
+    0,
+    1
+   ],
+   "gate": "ecr",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.01
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 660
+    }
+   ],
+   "name": "ecr0_1"
+  },
+  {
+   "qubits": [
+    1,
+    2
+   ],
+   "gate": "ecr",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.011
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 660
+    }
+   ],
+   "name": "ecr1_2"
+  },
+  {
+   "qubits": [
+    2,
+    1
+   ],
+   "gate": "ecr",
+   "parameters": [
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_error",
+     "unit": "",
+     "value": 0.012
+    },
+    {
+     "date": "2026-12-24T00:00:00Z",
+     "name": "gate_length",
+     "unit": "ns",
+     "value": 660
+    }
+   ],
+   "name": "ecr2_1"
+  }
+ ],
+ "general": []
+}

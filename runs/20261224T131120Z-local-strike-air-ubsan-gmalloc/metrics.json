@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T131120Z-local-strike-air-ubsan-gmalloc",
+  "target": "local",
+  "host": "localhost",
+  "round": "r015-cal-parser-noisy-gates",
+  "commit": "4f22c0f",
+  "exit_code": 0,
+  "elapsed_seconds": 134.437,
+  "command": "clang --version | head -1 && make -s all && make -s -C cal test && make -s -C cal test-ubsan && DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 MallocGuardEdges=1 ./build/cal/ubsan/test_cal $PWD $PWD/build/cal/tmp && make -s test-cal && make -s test && make -s -C sim test && make -s test-py && python3 _tools/check_boundaries.py"
+}

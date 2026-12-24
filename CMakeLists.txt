@@ -36,7 +36,7 @@ set_target_properties(hyq_core_shared PROPERTIES OUTPUT_NAME "hyq_core")
 target_include_directories(hyq_core_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(hyq_core_shared PUBLIC m)
 
-foreach(_hyq_sub compile sim opt alg)
+foreach(_hyq_sub compile sim opt alg cal)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_hyq_sub}/CMakeLists.txt")
         add_subdirectory(${_hyq_sub})
     endif()
@@ -48,6 +48,7 @@ add_library(hyq_shared SHARED
     compile/src/hyq_compile.c
     sim/src/hyq_sim.cpp
     alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c
+    cal/src/cal_math.c cal/src/cal_parse.c cal/src/cal_cache.c
 )
 set_target_properties(hyq_shared PROPERTIES OUTPUT_NAME "hyq" LINKER_LANGUAGE CXX)
 target_include_directories(hyq_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
