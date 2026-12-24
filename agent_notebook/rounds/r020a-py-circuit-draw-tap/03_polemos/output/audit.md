@@ -100,3 +100,33 @@
 
 ## 4. Re-Strike #1 Pass Gate
 Fix `BLOCKER-01`, `BLOCKER-02`, `MEDIUM-01`, `MEDIUM-02`, and `MEDIUM-03` (plus `NON-BLOCKING-01..03` optionally) strictly inside `py/hyq/{draw.py, tap.py, backends.py, __init__.py}` and add regression tests in `py/tests/test_draw.py`. Zero C/C++ or frozen `HYQ_ABI = 3` edits. Re-verify across Air, `laptop-01`, and `laptop-02`.
+
+
+---
+
+## RE-AUDIT #1 (`3227c08` / code `423cfcd`) — **`PASS`**
+
+- **Audited Commit:** `3227c08` (`8a30e78..3227c08`, code `423cfcd`, Re-Strike #1 by Claude Opus Hitman)
+- **Auditor:** Carbon (High) `03_polemos` (`732c349b`) + Fleet Verification by `Helium Fleet Runner` (`748c075e`)
+- **Verdict:** **`PASS`** — all 8 findings (`BLOCKER-01/02`, `MEDIUM-01..03`, `NON-BLOCKING-01..03`) resolved, `0` new defects, **`31/31` adversarial probes pass**.
+- **Frozen Surface & Hygiene:** `git diff 1afe51a..3227c08 -- include/ core/ compile/ sim/ opt/ alg/ cal/ py/hyq/_abi.py` is **`0` lines**. `check_boundaries.py` (`pass`), `links.py` (`875 files, 1723 links, 0 broken` on Air).
+
+### Three-Host Fleet Verification Matrix (`3227c08`, clean `git archive` at `/tmp/hyq_r020a_restrike1`)
+
+| Suite | Air (macOS) | `laptop-01` (Ubuntu, GCC 11.4+OMP) | `laptop-02` (macOS, AppleClang 21) |
+|---|---|---|---|
+| `make test` | **PASS** | **PASS** | **PASS** |
+| `make test-py` (`test_py_bindings.py`) | **`149/0`** | **`149/0`** | **`149/0`** |
+| `make test-draw` (stdlib `python3`) | **`184/0`** (`mpl` skipped) | **`184/0`** (`mpl` skipped) | **`184/0`** (`mpl` skipped) |
+| `test_draw.py` w/ `jaxqml` (`matplotlib 3.9.2`) | **`186/0`** | n/a | n/a |
+| `make test-cal` (`test_cal` C + `test_cal.py`) | **`517/0` + `67/0`** | **`517/0` + `67/0`** | **`517/0` + `67/0`** |
+| `make test-qaoa` (`test_qaoa` C + `test_qaoa.py`) | **`591/0` + `59/0`** | **`591/0` + `59/0`** | **`591/0` + `59/0`** |
+| `check_boundaries.py` | **`pass`** | **`pass`** | **`pass`** |
+
+### Disposition Summary
+- **`BLOCKER-01` (`RESOLVED`):** `CircuitTap` borrow-counts `(inner, compiler)` (Trap `#38`), rejects closed `Compiler` at `__init__`, and compiles surviving captured slots eagerly so `.native` survives `with` exit and `close()` (records non-fatal compile errors in `.compile_errors`).
+- **`BLOCKER-02` (`RESOLVED`):** `_theta_values` rejects non-finite entries (`HYQ_E_ARG`); `_check_angles` rejects overflowing `scale * theta + shift` / constant `shift` (`HYQ_E_NUMERIC`, Trap `#48`) before any backend/compiler C call across `eval_averages`, `eval_counts`, `compile_snapshot`, and `to_qasm3`.
+- **`MEDIUM-01` (`RESOLVED`):** `PythonQpuBackend._quote`/`._run` preserve negative int32 `HyqError.rc` via `_status_of(exc)` (clamping `>= 0` or out-of-int32 to `HYQ_E_BACKEND`).
+- **`MEDIUM-02` (`RESOLVED`):** `NativeSnapshot.from_native_ptr` dispatches on `g in TWO_QUBIT_GATES` and validates `lo`/`hi`/`idx`/`coef` CSR bounds & NULL guards.
+- **`MEDIUM-03` (`RESOLVED`):** `_DrawModule(types.ModuleType)` makes `hyq.draw` directly callable while preserving `import hyq.draw as hd; hd.CircuitSnapshot`, `hyq.draw.draw`, and `AffineAngle` re-export.
+- **`NON-BLOCKING-01..03` (`RESOLVED`):** `peek_circuits` and `compile_snapshot` pre-validate all args before mutating C state; `tail.nparams != 0` rejected everywhere.
