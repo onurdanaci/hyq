@@ -151,3 +151,6 @@
 - [20261224T100423Z-laptop-01-strike-gcc-omp-asan-final](20261224T100423Z-laptop-01-strike-gcc-omp-asan-final/CONTEXT.md) - laptop-01 (r014-sim-trajectories): strike-gcc-omp-asan-final [274.464s] (pass)
 - [20261224T100423Z-laptop-02-strike-appleclang-asan-final](20261224T100423Z-laptop-02-strike-appleclang-asan-final/CONTEXT.md) - laptop-02 (r014-sim-trajectories): strike-appleclang-asan-final [64.452s] (pass)
 - [20261224T100915Z-local-strike-air-ubsan-gmalloc-final](20261224T100915Z-local-strike-air-ubsan-gmalloc-final/CONTEXT.md) - local (r014-sim-trajectories): strike-air-ubsan-gmalloc-final [277.811s] (pass)
+- [20261224T105006Z-laptop-01-restrike1-gcc-omp-asan](20261224T105006Z-laptop-01-restrike1-gcc-omp-asan/CONTEXT.md) - laptop-01 (r014-sim-trajectories): restrike1-gcc-omp-asan [176.532s] (pass)
+- [20261224T105006Z-laptop-02-restrike1-appleclang-asan](20261224T105006Z-laptop-02-restrike1-appleclang-asan/CONTEXT.md) - laptop-02 (r014-sim-trajectories): restrike1-appleclang-asan [68.979s] (pass)
+- [20261224T105006Z-local-restrike1-air-ubsan-gmalloc](20261224T105006Z-local-restrike1-air-ubsan-gmalloc/CONTEXT.md) - local (r014-sim-trajectories): restrike1-air-ubsan-gmalloc [287.953s] (pass)

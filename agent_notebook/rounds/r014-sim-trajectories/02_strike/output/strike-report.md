@@ -140,3 +140,51 @@ Setup: 18Q line device with heron-like rates (eps1 3e-4, eps2 3e-3, T1 ≈ 180�
 - **Results banner:** `test_sim.c` still prints the legacy `R003 KILL GATE` banner for the whole sim suite; it covers r014 as well.
 - **Gate behaviour:** §2's multiple-comparison note applies if Neon wants a family-wise version of the 4σ gate, for example a Bonferroni-scaled bound or a fixed reference stream.
 - **HHL `seed` option:** it does not reach the simulator's RNG (`NoisySim(seed=…)` does), so repeated HHL runs with different `seed=` on one simulator return identical values. That is an alg/py matter, noted for whoever owns it.
+
+---
+
+## 7. Re-strike #1 — answer to [03_polemos FAIL on `6c0ecce`](../../03_polemos/output/audit.md)
+
+Both blockers are real, and I accept them as stated.
+
+- **`BLOCKER-01`: non-unitary 1Q jumps left in the lazy pending product.**
+  - What was wrong: a wire's reduced matrix is traced on `v`, which is only exact while every *other* wire's pending product is unitary.
+  - Fix: `tj_chan` and the 1Q `DIRECT_PTM` branch of `tj_kraus` now call `S.flush(q)` right after folding a jump. The invariant "every pending product is unitary" is stated in the `TState` comment and the header comment.
+  - Unchanged: identity skips still return in O(1) without touching `v`. Pauli errors are unitary and stay lazy.
+  - My §1 claim that a jump absorbs the pending product was true of the old code only in a broken sense. It is now true literally: the jump is applied to `v` at once.
+- **`BLOCKER-02`: `herm_eig` was not scale safe (Trap #33).**
+  - Fix, as Carbon prescribed:
+    - pre-normalize by `mx0 = max |Re|, |Im|`;
+    - a zero or non-finite matrix returns `ev = 0`, `V = I`;
+    - skip and zero pivots with `|a_pq| <= 1e-30` of the scale;
+    - renormalize the phase to `|ph| = 1`;
+    - scale the eigenvalues back by `mx0`.
+- **`NON-BLOCKING-02`, both done:** the literal `24` is now `MAX_TRAJ_Q` in `pend`, `pid`, `rot` and the `rot` reset loop, and the whitening uses `1 / sqrt(max(1e-15, se_m))`.
+- **New regression test `test_traj_bell_jumps`,** following candidate Trap #45.
+  - Setup: a Bell pair, then 1Q gates on both wires with per-wire jump probability `1 - w >= 0.3`. It covers 2 noise configurations (DEPOL_FIRST + CORRELATED, THERMAL_FIRST + LOCAL) with QWC, `analytic_shots` and COUNTS χ² against DM.
+  - Check that it bites: with the `S.flush(q)` line removed, the test fails. QWC is off by up to 0.076 against tolerances of about 0.028, and COUNTS χ² p = 1.7e-18. With the fix it passes (χ² p 0.670).
+  - Carbon's `polemos_r014_probes.c` on Air after the fix: `POLEMOS R014 PROBE: PASS (0/4 failed)`:
+
+    | Probe | Exact | TRAJECTORIES |
+    |---|---|---|
+    | P1 Bell T1, QWC `<ZZ>` | 0.500 | 0.5067 |
+    | P1 Bell T1, Bernoulli `<ZZ>` | 0.500 | 0.5056 |
+    | P1 Bell T1, `P(00)` | 0.625 | 0.6255 |
+    | P2 analytic `<Z0>` | 0.99999 | 1.00000 |
+    | P3 1Q `DIRECT_PTM` `<ZZ>` | 0.250 | 0.2534 |
+    | P4 subnormal Jacobi `<X0>` | 0.18993 | 0.1995 (sd 0.0069) |
+- **Lesson for my own process:** I trusted parity tests whose noise level made simultaneous partner jumps rare, about 0.25%. A trajectory engine needs at least one test where jumps are the common case.
+
+### Re-strike #1 verification (the re-audit gates of audit §4)
+
+| Host | `polemos_r014_probes` | `test_sim` | Bell O(1)-jump χ² p | parity worst | 18Q bench: optimized / sanitizer | polemos_sim | test-py | py smoke |
+|---|---|---|---|---|---|---|---|---|
+| [Air](../../../../../runs/20261224T105006Z-local-restrike1-air-ubsan-gmalloc/CONTEXT.md) (UBSan + gmalloc) | PASS 0/4 | 48,552/0 | 0.670 | 0.871 | 0.111 s / 0.319 s | 13/0 | 149/0 | pass |
+| [laptop-01](../../../../../runs/20261224T105006Z-laptop-01-restrike1-gcc-omp-asan/CONTEXT.md) (GCC + OpenMP, ASan+UBSan+LSan) | PASS 0/4 | 48,552/0 (plus ASan) | 0.670 | 0.879 | 0.220 s / 0.948 s | 13/0 | 149/0 | pass |
+| [laptop-02](../../../../../runs/20261224T105006Z-laptop-02-restrike1-appleclang-asan/CONTEXT.md) (AppleClang 21, ASan+UBSan) | PASS 0/4 | 48,552/0 (plus ASan) | 0.670 | 0.871 | 0.057 s / 0.192 s | 13/0 | — | — |
+
+- **Sanitizers:** zero ASan, UBSan or LSan errors on all three hosts.
+- **Bitwise determinism:** still holds across `nthreads` 1/2/4.
+- **Speed after the fix:** unchanged within noise. The extra `flush` happens only on a non-identity jump.
+- **Checks:** `links.py` 0 broken, `check_boundaries.py` pass.
+

@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T105006Z-laptop-01-restrike1-gcc-omp-asan",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r014-sim-trajectories",
+  "commit": "29ba01e",
+  "exit_code": 0,
+  "elapsed_seconds": 176.532,
+  "command": "set -o pipefail; gcc --version | head -1; rm -rf build/san_asan build/san_ubsan build/san_bench build/polemos_r014; rm -f build/test_sim build/test_sim_asan build/hyq_sim.o build/libhyq_sim.a build/bench_traj build/bench_traj_asan; CC=gcc CXX=g++ POLEMOS_SAN=address,undefined sh run_r014_probe.sh 2>&1 | tail -5 && CC=gcc CXX=g++ make -C sim test 2>&1 | grep -E 'TRAJ|KILL|FAIL|OpenMP|checks' && CC=gcc CXX=g++ make -C sim test-asan 2>&1 | grep -E 'TRAJ|KILL|FAIL|ERROR|leak|checks' && CC=gcc CXX=g++ make -C sim bench-traj 2>&1 | grep -E '^T[12]|BENCH' && CC=gcc CXX=g++ make -C sim bench-traj-asan 2>&1 | grep -E '^T[12]|BENCH|ERROR' && CC=gcc CXX=g++ POLEMOS_SAN=address,undefined sh sim/tests/run_polemos_sim.sh 2>&1 | tail -1 && make test-py 2>&1 | tail -1 && LD_LIBRARY_PATH=build python3 -I build_py_traj_smoke.py"
+}

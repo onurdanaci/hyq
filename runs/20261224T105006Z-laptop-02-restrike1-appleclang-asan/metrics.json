@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T105006Z-laptop-02-restrike1-appleclang-asan",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r014-sim-trajectories",
+  "commit": "29ba01e",
+  "exit_code": 0,
+  "elapsed_seconds": 68.979,
+  "command": "set -o pipefail; export PATH=/usr/bin:$PATH; clang --version | head -1; rm -rf build/san_asan build/san_ubsan build/san_bench build/polemos_r014; rm -f build/test_sim build/test_sim_asan build/hyq_sim.o build/libhyq_sim.a build/bench_traj build/bench_traj_asan; CC=/usr/bin/clang CXX=/usr/bin/clang++ POLEMOS_SAN=address,undefined sh run_r014_probe.sh 2>&1 | tail -5 && CC=/usr/bin/clang CXX=/usr/bin/clang++ make -C sim test 2>&1 | grep -E 'TRAJ|KILL|FAIL|checks' && CC=/usr/bin/clang CXX=/usr/bin/clang++ make -C sim test-asan 2>&1 | grep -E 'TRAJ|KILL|FAIL|ERROR|checks' && CC=/usr/bin/clang CXX=/usr/bin/clang++ make -C sim bench-traj-asan 2>&1 | grep -E '^T[12]|BENCH|ERROR' && CC=/usr/bin/clang CXX=/usr/bin/clang++ make -C sim bench-traj 2>&1 | grep -E '^T[12]|BENCH' && CC=/usr/bin/clang CXX=/usr/bin/clang++ POLEMOS_SAN=address,undefined sh sim/tests/run_polemos_sim.sh 2>&1 | tail -1"
+}

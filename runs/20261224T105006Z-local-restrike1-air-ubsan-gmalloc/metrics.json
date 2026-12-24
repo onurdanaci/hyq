@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T105006Z-local-restrike1-air-ubsan-gmalloc",
+  "target": "local",
+  "host": "localhost",
+  "round": "r014-sim-trajectories",
+  "commit": "29ba01e",
+  "exit_code": 0,
+  "elapsed_seconds": 287.953,
+  "command": "set -o pipefail; clang --version | head -1; DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 sh /private/tmp/claude-501/s/305095304063/scratchpad/run_r014_probe.sh 2>&1 | tail -5 && make -C sim test 2>&1 | grep -E 'TRAJ|KILL|FAIL|checks' && make -C sim test-ubsan >/dev/null 2>&1 && DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 ./build/test_sim_ubsan 2>&1 | grep -E 'TRAJ|KILL|FAIL|runtime error|checks' && make -C sim bench-traj-ubsan 2>&1 | grep -E '^T[12]|BENCH|runtime error' && make -C sim bench-traj 2>&1 | grep -E '^T[12]|BENCH' && sh sim/tests/run_polemos_sim.sh 2>&1 | tail -1 && make test-py 2>&1 | tail -1 && DYLD_LIBRARY_PATH=build python3 -I /private/tmp/claude-501/s/305095304063/scratchpad/py_traj_smoke.py"
+}

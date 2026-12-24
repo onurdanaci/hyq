@@ -1160,6 +1160,45 @@ static void test_traj_line(void) {
     lm_free(&m);
 }
 
+/* (4b) O(1) jump rates on an entangled pair (r014 polemos BLOCKER-01 / candidate Trap #45): Bell pair, then 1Q gates
+   on both wires with 1 - w >= 0.3 per wire, so most trajectories jump on both partners before any 2Q gate */
+static void test_traj_bell_jumps(void) {
+    lin_t d; lmock_t m; hyq_op ops[8]; hyq_circuit c; hyq_pauli tm[3]; hyq_observable ob[3];
+    double ex[3], mt[3], vt[3], z[4], p[4]; uint64_t keys[8], cnt[8]; size_t nk = 0; uint32_t fl; int k, cfg; double pmin = 1.0;
+    lin_build(&d, 2); lm_init(&m);
+    for (k = 0; k < 2; ++k) { d.T1[k] = 0.1; d.T2[k] = 0.2; d.T2s[k] = 0.2; d.t1[k] = 0.0693; d.eps1[k] = 0.3; }
+    d.t2[0] = 0.01; d.eps2[0] = 0.02;
+    memset(ops, 0, sizeof(ops));
+    ops[0].gate = HYQ_H; ops[0].q[0] = 0; ops[1].gate = HYQ_CX; ops[1].q[0] = 0; ops[1].q[1] = 1;
+    ops[2].gate = HYQ_X; ops[2].q[0] = 0; ops[3].gate = HYQ_X; ops[3].q[0] = 1; ops[4].gate = HYQ_SX; ops[4].q[0] = 1;
+    for (k = 0; k < 5; ++k) { ops[k].a[0].param = -1; ops[k].a[1].param = -1; ops[k].a[2].param = -1; }
+    c.id = 1750; c.nqubits = 2; c.nparams = 0; c.ops = ops; c.nops = 5;
+    tm[0].x = 0; tm[0].z = 3; tm[1].x = 0; tm[1].z = 1; tm[2].x = 0; tm[2].z = 2;
+    for (k = 0; k < 3; ++k) { tm[k].coeff = 1.0; ob[k].nterms = 1; ob[k].terms = &tm[k]; }
+    for (cfg = 0; cfg < 2; ++cfg) {
+        hyq_sim_options o; hyq_backend *bd, *bt, *ba;
+        hyq_sim_options_init(&o); o.cp_policy = HYQ_CP_CLIP_AER;
+        o.noise_order = cfg ? HYQ_NOISE_THERMAL_FIRST : HYQ_NOISE_DEPOL_FIRST; o.two_q_noise_model = cfg ? HYQ_2Q_LOCAL_DEPOL : HYQ_2Q_CORRELATED_DEPOL;
+        o.method = HYQ_SIM_DENSITY_MAT; bd = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 1);
+        o.method = HYQ_SIM_TRAJECTORIES; bt = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 2);
+        o.analytic_shots = 1; ba = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 3);
+        CHECK(bd && bt && ba, "bell new");
+        if (!bd || !bt || !ba) break;
+        CHECK(run_avgv(bd, &c, NULL, 1, 0, 3, ob, ex, NULL, NULL) == 0, "bell dm: %s", bd->error(bd->self));
+        CHECK(run_avgv(bt, &c, NULL, 1, 20000, 3, ob, mt, vt, &fl) == 0 && fl == 0, "bell traj qwc");
+        tj_cmp(mt, vt, ex, 3, "Bell-jumps-QWC", cfg, 1);
+        CHECK(run_avgv(ba, &c, NULL, 1, 20000, 3, ob, mt, vt, &fl) == 0, "bell traj analytic");
+        tj_cmp(mt, vt, ex, 3, "Bell-jumps-analytic", cfg, 1);
+        z[0] = 1.0; z[1] = ex[1]; z[2] = ex[2]; z[3] = ex[0];
+        for (k = 0; k < 4; ++k) p[k] = 0.25 * (z[0] + ((k & 1) ? -z[1] : z[1]) + ((k & 2) ? -z[2] : z[2]) + (((k & 1) ^ ((k >> 1) & 1)) ? -z[3] : z[3]));
+        CHECK(tj_counts(bt, &c, NULL, 1, 20000, 9, keys, cnt, &nk, &fl) == 0, "bell counts");
+        { double pv = chi2_p(p, keys, cnt, nk, 4, 20000); if (pv < pmin) pmin = pv; CHECK(pv > 1e-3, "Bell-jumps COUNTS chi2 p = %.3e", pv); }
+        bd->destroy(bd->self); bt->destroy(bt->self); ba->destroy(ba->self);
+    }
+    printf("TRAJECTORIES Bell pair with O(1) per-wire jump rates (QWC / analytic / COUNTS, 2 noise configs): parity ok, min chi2 p = %.3f\n", pmin);
+    lm_free(&m);
+}
+
 /* (5) contracts: shots == 0 / EXACT_STATE -> -2 (run and quote), STRICT sub-floor -> -7, noiseless -> NULL, flags */
 static void test_traj_contracts(void) {
     dev5_t d; mock_t m; hyq_op ops[64]; hyq_circuit c; double th[NPAR] = {0.1, 0.2, 0.3}, mt[NOBS], vt[NOBS];
@@ -1212,6 +1251,7 @@ int main(void) {
     test_traj_counts();
     test_traj_determinism();
     test_traj_line();
+    test_traj_bell_jumps();
     test_traj_parity();
 #ifdef _OPENMP
     printf("OpenMP: on\n");

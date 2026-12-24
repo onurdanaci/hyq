@@ -19,8 +19,8 @@
 // event-free trajectories share the walker's final state. Results per trajectory depend only on its keys and the
 // fixed op sequence - never on the thread count or the partition - and are reduced sequentially in trajectory order
 // (integer histograms / two-pass or Welford statistics), so every output is bitwise identical for any nthreads.
-// 1Q unitaries (and Pauli errors) are kept as a lazy per-wire 2x2 product and folded into the next 2Q pass, Kraus
-// jump or the final measurement. All buffers are allocated before the OpenMP region (std::bad_alloc ->
+// 1Q unitaries (and Pauli errors) are kept as a lazy per-wire 2x2 product and folded into the next 2Q pass or the
+// final measurement; a non-unitary Kraus jump is folded and flushed at once, so every pending product is unitary. All buffers are allocated before the OpenMP region (std::bad_alloc ->
 // HYQ_E_MEMORY in the calling thread); nothing inside the region allocates or throws.
 
 const uint64_t TJ_NOISE = 0x7a1e5eedULL, TJ_MEAS = 0x7a1e3ea5ULL, TJ_RO = 0x7a1e7e0aULL, TJ_BERN = 0x7a1ebe11ULL;
@@ -70,10 +70,16 @@ TPauli pauli_depol2(double p2) {
     P.on = q0 < 1.0;
     return P;
 }
-// Hermitian eigendecomposition (cyclic complex Jacobi, relative stopping rule - scale safe, Trap #33):
-// A = V diag(ev) V^dagger, eigenvectors in the columns of V
+// Hermitian eigendecomposition (cyclic complex Jacobi): A = V diag(ev) V^dagger, eigenvectors in the columns of V.
+// Scale safe per Trap #33 (r014 polemos BLOCKER-02): A is pre-normalized by mx0 = max |Re|, |Im| so no pivot is
+// subnormal, negligible pivots (|a_pq| <= 1e-30 of the scale) are skipped, the phase is renormalized to |ph| = 1,
+// and the eigenvalues are scaled back by mx0 on exit.
 void herm_eig(CM A, int m, std::vector<double> &ev, CM &V) {
     V = cm_id(m);
+    double mx0 = 0.0;
+    for (const cd &x : A) mx0 = std::max(mx0, std::max(std::fabs(x.real()), std::fabs(x.imag())));
+    if (!(mx0 > 0.0) || !std::isfinite(mx0)) { ev.assign(m, 0.0); return; }
+    for (cd &x : A) x /= mx0;
     double fro = 0.0;
     for (const cd &x : A) fro += std::norm(x);
     for (int sweep = 0; sweep < 100; ++sweep) {
@@ -83,8 +89,10 @@ void herm_eig(CM A, int m, std::vector<double> &ev, CM &V) {
         for (int p = 0; p < m; ++p) for (int q = p + 1; q < m; ++q) {
             const cd apq = A[(size_t)p * m + q];
             const double r = std::abs(apq);
-            if (r == 0.0) continue;
-            const cd ph = std::conj(apq) / r, phc = std::conj(ph);
+            if (!(r > 1e-30)) { A[(size_t)p * m + q] = 0.0; A[(size_t)q * m + p] = 0.0; continue; }
+            cd ph = std::conj(apq) / r;
+            ph /= std::abs(ph);
+            const cd phc = std::conj(ph);
             const double th = (A[(size_t)q * m + q].real() - A[(size_t)p * m + p].real()) / (2.0 * r);
             const double t = (th >= 0 ? 1.0 : -1.0) / (std::fabs(th) + std::sqrt(th * th + 1.0));
             const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
@@ -101,7 +109,7 @@ void herm_eig(CM A, int m, std::vector<double> &ev, CM &V) {
         }
     }
     ev.resize(m);
-    for (int i = 0; i < m; ++i) ev[i] = A[(size_t)i * m + i].real();
+    for (int i = 0; i < m; ++i) ev[i] = mx0 * A[(size_t)i * m + i].real();
 }
 struct TKraus { int d = 0; std::vector<CM> K; };
 // PTM (k qubits) -> Choi J -> clipped eigen-Kraus, sorted by weight, right-whitened K_m S^(-1/2) so sum K^dag K = I
@@ -136,7 +144,7 @@ TKraus kraus_of_ptm(const RM &R, int k) {
     CM Si((size_t)d * d, cd(0, 0));  // S^(-1/2) = W diag(se^-1/2) W^dagger
     for (int i = 0; i < d; ++i) for (int j = 0; j < d; ++j) {
         cd acc = 0;
-        for (int m = 0; m < d; ++m) acc += W[(size_t)i * d + m] * (1.0 / std::sqrt(se[m])) * std::conj(W[(size_t)j * d + m]);
+        for (int m = 0; m < d; ++m) acc += W[(size_t)i * d + m] * (1.0 / std::sqrt(std::max(1e-15, se[m]))) * std::conj(W[(size_t)j * d + m]);
         Si[(size_t)i * d + j] = acc;
     }
     for (CM &K : T.K) K = cm_mul(K, Si, d);
@@ -284,12 +292,13 @@ void m2mul(const cd *A, const cd *B, cd *C) {  // C = A B (2x2); C may alias nei
 }
 void m2lmul(cd *P, const cd *G) { cd t[4]; m2mul(G, P, t); for (int i = 0; i < 4; ++i) P[i] = t[i]; }  // P <- G P
 
-// per-trajectory lazy state: statevector + pending 2x2 per wire (pid: pending is the identity)
+// per-trajectory lazy state: statevector + pending 2x2 per wire (pid: pending is the identity). Invariant: every
+// pending product is unitary (jumps are flushed), so a wire's reduced matrix traced on v is exact.
 struct TState {
     double *v = nullptr;
     int n = 0;
-    cd pend[24][4];
-    bool pid[24];
+    cd pend[MAX_TRAJ_Q][4];
+    bool pid[MAX_TRAJ_Q];
     void reset1(int q) { pend[q][0] = 1.0; pend[q][1] = 0.0; pend[q][2] = 0.0; pend[q][3] = 1.0; pid[q] = true; }
     void reset_all() { for (int q = 0; q < n; ++q) reset1(q); }
     void fold(int q, const cd *G) { m2lmul(pend[q], G); pid[q] = false; }
@@ -347,7 +356,10 @@ void tj_chan(TState &S, int q, const TChan &c, double u) {
     if (k == 0) { M[0] = c.k10 * sc; M[3] = c.k11 * sc; }
     else if (k == 1) M[2] = std::sqrt(c.u) * sc;
     else M[1] = std::sqrt(c.d) * sc;
+    // a jump is non-unitary: apply it to v now, so every pending product stays unitary and the reduced
+    // matrices of other wires (traced on v) stay exact (r014 polemos BLOCKER-01)
     S.fold(q, M);
+    S.flush(q);
 }
 void tj_pauli(TState &S, int l0, int l1, const TPauli &P, double u) {
     if (!P.on || u < P.cum[0]) return;
@@ -386,7 +398,8 @@ void tj_kraus(TState &S, const TOp &t, double u) {
     const double sc = 1.0 / std::sqrt(p[k]);
     cd M[16];
     for (int i = 0; i < d * d; ++i) M[i] = T.K[k][i] * sc;
-    if (d == 2) S.fold(t.l0, M); else tj_apply2(S.v, S.n, t.l0, t.l1, M);
+    if (d == 2) { S.fold(t.l0, M); S.flush(t.l0); }  // non-unitary: flush (BLOCKER-01)
+    else tj_apply2(S.v, S.n, t.l0, t.l1, M);
 }
 
 struct TKey { uint64_t seed, req, item, t; };
@@ -482,7 +495,7 @@ struct TJob {
     std::vector<std::vector<TOp>> plans;
     int n = 0, ns = 1, mode = 0;  // mode 0: outcome histogram (COUNTS / QWC), 1: Bernoulli per term, 2: analytic
     Ctx cx;
-    int rot[24];                  // QWC basis change per local wire: 0 none, 1 X (H), 2 Y (H Sdg)
+    int rot[MAX_TRAJ_Q];                 // QWC basis change per local wire: 0 none, 1 X (H), 2 Y (H Sdg)
     size_t nobs = 0;
     std::vector<uint64_t> tx, tz;
     std::vector<double> tc;
@@ -617,7 +630,7 @@ int traj_item(Impl *s, uint64_t req_id, size_t ii, const hyq_item &it, hyq_resul
         traj_build(s, ops, exact, kc, J.plans[(size_t)smp]);
     }
     if (J.n > MAX_TRAJ_Q) return fail(s, HYQ_E_UNSUPPORTED, "too many active qubits for HYQ_SIM_TRAJECTORIES");
-    for (int q = 0; q < 24; ++q) J.rot[q] = 0;
+    for (int q = 0; q < MAX_TRAJ_Q; ++q) J.rot[q] = 0;
     if (it.kind == HYQ_AVERAGES) {
         J.nobs = it.nobs;
         J.cid.assign(J.nobs, 0.0);
