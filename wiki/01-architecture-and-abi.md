@@ -48,11 +48,27 @@ Rather than letting an algorithm call a simulator directly, `hyq` uses **inversi
 
 The tiny driver loop `hyq_run(alg, backend, budget, total)` connects them:
 
-```text
-while alg->next(&req) == HYQ_NEED_DATA:
-    check budget via backend->quote(req) (before running!)
-    backend->run(req, &rep)
-    alg->feed(rep)
+```mermaid
+sequenceDiagram
+    participant Alg as "hyq_alg (asker)"
+    participant Drv as "hyq_run driver"
+    participant Bkd as "hyq_backend (executor)"
+    loop while next() == HYQ_NEED_DATA
+        Alg->>Drv: "next() → hyq_request"
+        Drv->>Bkd: "quote(req) — check hyq_budget"
+        Bkd-->>Drv: "estimated circuits / shots / time"
+        Drv->>Bkd: "run(req) → hyq_reply"
+        Bkd-->>Drv: "hyq_reply (results + flags)"
+        Drv->>Alg: "feed(rep)"
+    end
+    Alg-->>Drv: "report() → hyq_report"
+```
+
+```python
+import hyq
+with hyq.VQE(circ, H, opt, shots_per_group=4096, seed=1) as alg, hyq.NoiselessSim(seed=1) as sim:
+    report = hyq.run(alg, sim, budget={"max_circuits": 500, "max_shots": 2_000_000})
+    print(report.values[0], report.qpu_equivalent)
 ```
 
 Why is this so powerful for students and researchers?
@@ -71,7 +87,7 @@ The same ask/tell idea powers classical optimization in [opt.h](../include/hyq/o
 flowchart LR
     CORE["core (core.h)"]
     OPT["opt (opt.h)"]
-    ALG["alg (alg.h)"]
+    ALG["alg (alg.h, qaoa.h)"]
     DEV["device.h (internal contract)"]
     COMP["compile (compile.h)"]
     SIM["sim (sim.h)"]
@@ -109,6 +125,13 @@ Crucially, `compile` and `sim` never `#include` each other—they communicate so
 
 - **Creator owns memory:** A `hyq_request *` from `next()` stays valid until the next `feed()` or `destroy()`; a `hyq_reply *` from `run()` stays valid until the next `run()` or `destroy()`; a `hyq_native *` from `hyq_compile_fn` stays valid until the next compile call or `destroy()`.
 - **Little-endian logical qubits:** Logical qubit `q` is bit `q` (`1ULL << q`) in every bitmask, statevector index, Pauli `(x, z)` mask, and `HYQ_COUNTS` bitstring key. Even after physical routing permutes qubits on a chip, returned `keys` must be mapped back to **logical** order sorted ascending.
+
+```text
+  Logical qubit:    q2         q1         q0
+  Bit weight:    1ULL<<2    1ULL<<1    1ULL<<0
+  Mask value:       4          2          1
+  Bitstring key:  [ b2 |      b1 |      b0 ]  (e.g. |101> = 4 + 1 = 5)
+```
 - **No silent masking:** Passing any qubit index or Pauli `(x | z)` bit `>= nqubits` must return `HYQ_E_ARG` ([Trap #19](../_shared/traps.md)).
 - **Rotation signs:** $R_X(\theta) = e^{-i\theta X/2}$, $R_Y(\theta) = e^{-i\theta Y/2}$, $R_Z(\theta) = e^{-i\theta Z/2}$ ([abi-rules.md](../_shared/abi-rules.md)). Note that Qulacs uses the opposite sign $+\theta/2$, which `sim` adapts internally ([Trap #4](../_shared/traps.md)).
 

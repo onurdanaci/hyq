@@ -1,8 +1,15 @@
 # Calibration Parser & Pre-Fused Noisy-Gate Cache (`cal.h` & `py/hyq/cal.py`)
 
 Additive to `HYQ_ABI = 3` (`r015`, closed).
-Sources: [cal.h](../include/hyq/cal.h), [cal.py](../py/hyq/cal.py).
+Sources: [cal.h](../include/hyq/cal.h), [cal.py](../py/hyq/cal.py). Companion chapter: [wiki/03 — Noise Physics & Complete Positivity](../wiki/03-noise-physics-and-cp.md).
 [cal.h](../include/hyq/cal.h) includes **only** [device.h](../include/hyq/device.h) and [sim.h](../include/hyq/sim.h) (pure C99 and C++17 clean).
+
+```python
+from hyq import CalBundle, Compiler, NoisySim, _abi
+with CalBundle.from_file("hardware_configs/ibmq-ourense-2019-09-29", cp_policy=_abi.HYQ_CP_CLIP_AER) as b:
+    sim = NoisySim(b.hardware, Compiler(b.hardware), noise_order=_abi.HYQ_NOISE_DIRECT_PTM)
+    b.save_cache("/tmp/ourense_cache")
+```
 
 ## 1. Conventions & Pre-Fused Gate Definitions
 

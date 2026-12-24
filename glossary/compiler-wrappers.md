@@ -1,6 +1,6 @@
 # Compiler & Core Wrappers (`compile.h` & `core.h`)
 
-Sources: [compile.h](../include/hyq/compile.h), [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h).
+Sources: [compile.h](../include/hyq/compile.h), [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h). Companion chapters: [wiki/02 — Compilation & Routing](../wiki/02-compilation-and-routing.md) · [wiki/05 — Error Mitigation (ZNE, DD, Twirl, RO)](../wiki/05-error-mitigation-zne-dd-twirl-ro.md).
 
 ## 1. Mandatory 6-Step Pass Order
 
@@ -85,3 +85,9 @@ Main execution loop driving `alg->next` -> (optional `backend->quote` + budget c
 | `hyq_zne_new(inner, folds, nfolds, extrap_kind)` | Zero-noise extrapolation | Borrows `inner`; sorts `folds` ascending; `extrap_kind` is `HYQ_ZNE_LINEAR` (`1`), `HYQ_ZNE_RICHARDSON` (`2`), `HYQ_ZNE_EXPONENTIAL` (`3`), or `HYQ_ZNE_EXP_ASYMPTOTIC` (`4`, requires `nfolds == 3` with equal spacing). Refuses non-`HYQ_AVERAGES` items with `HYQ_E_UNSUPPORTED` whenever any `fold > 1`. Sets `HYQ_FLAG_MITIGATED`; may set `HYQ_FLAG_ZNE_FALLBACK` when exponential models fall back to linear weights. |
 | `hyq_readout_fix_new(inner, ro_u, ro_d, nqubits)` | Readout error mitigation | Borrows `inner`; arrays `ro_u` (`P(1\|0)`) and `ro_d` (`P(0\|1)`) have length `nqubits`. Mitigates `HYQ_AVERAGES` only; `HYQ_COUNTS` and `HYQ_EXACT_STATE` pass through unmitigated (Trap #42). When used with a compiled non-identity layout, pass physical rates ordered by logical qubit (`ro_u[layout[l]]`, `ro_d[layout[l]]`) as verified in [run_acceptance.py](../acceptance/run_acceptance.py). Sets `HYQ_FLAG_MITIGATED`. |
 | `hyq_ref_statevector_new(seed)` | Pure-C99 reference simulator | Built into `core`; pure-C99 single-thread reference statevector backend supporting `1..16` qubits (`HYQ_REF_MAX_QUBITS = 16`) and up to `2^30` shots per item (`HYQ_REF_MAX_SHOTS = 2^30`; supports `EXACT_STATE`, `AVERAGES`, `COUNTS`). |
+
+```python
+from hyq import Record, Replay, promote_log, run
+with Replay(log, fallback=live) as rep, Record(rep, log + ".part") as rec: run(alg, rec)
+promote_log(log + ".part", log)  # atomic os.replace only if .part is strictly larger
+```

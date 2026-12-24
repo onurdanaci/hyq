@@ -1,8 +1,15 @@
 # Optimizers (`opt.h`)
 
-Source: [opt.h](../include/hyq/opt.h).
+Source: [opt.h](../include/hyq/opt.h). Companion chapter: [wiki/06 — Optimizers & Hybrid Algorithms](../wiki/06-optimizers-and-algorithms.md).
 
 Classical optimizers exposed through a uniform ask/tell vtable (`hyq_opt`), plus a damped Gauss-Newton step helper.
+
+| Optimizer | Best For |
+|---|---|
+| `SPSA` | Shot-noisy variational objectives (2 evals/step, independent of `nparams`) |
+| `CMA-ES` | Exact or high-shot non-convex landscapes (`nparams` small–moderate) |
+| `COBYLA` | Low-noise / exact smooth landscapes without gradients |
+| `hyq_gauss_newton_step` | Residual least-squares (`VQLS`) via damped normal equations |
 
 ## 1. `hyq_opt` Vtable & Ask/Tell State Machine
 

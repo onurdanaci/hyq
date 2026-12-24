@@ -55,6 +55,8 @@ Define $s_q = a_q + 2 b_q$. Then:
 
 ## 3. Complete Positivity & the `ibmq_ourense` Floor (Trap #6)
 
+![Bloch T1/T2 decay and CP floor](assets/bloch_t1_t2_cp_floor.png)
+
 A quantum channel is **Completely Positive (CP)** only if it adds a *non-negative* amount of depolarizing noise: $p \ge 0$ (equivalently $\lambda = 1 - p \le 1$).
 
 Even with zero depolarizing noise ($p = 0$), thermal relaxation over gate time $T_g$ already causes an irreducible **relaxation floor** infidelity:
@@ -70,6 +72,17 @@ On real IBM hardware—specifically **`ibmq_ourense` Q1 and Q4**—calibration d
 | `HYQ_CP_STRICT` *(default)* | Return `HYQ_E_CALIBRATION` naming the offending qubit/pair | Safest; catches bad calibration snapshots immediately |
 | `HYQ_CP_CLIP_AER` | Cap $T_2 \le 2T_1$ and set $p = 0$ ($\lambda = 1$) | Matches Qiskit Aer behavior, but misses the reported $\epsilon$ |
 | `HYQ_CP_RESCALE_TIME` | Shorten effective relaxation time so $T_1/T_2$ alone hits $\epsilon$ | Preserves both CP and exact $\epsilon$ at the cost of shorter effective $T_1/T_2$ |
+
+### Verified 1Q Hand Calculation (`T1=50 µs, T2=70 µs, Tg=0.035 µs, eps1=3e-4, pe=0`)
+
+1. $a = e^{-0.035/50} = 0.9993002449$, $\;b = e^{-0.035/70} = 0.9995001250$.
+2. $s_q = a + 2b = 2.9983004949$.
+3. Relaxation floor: $\epsilon_{\mathrm{floor},1Q} = (3 - s_q)/6 = 2.832508 \times 10^{-4} < \epsilon_1$ (**CP ok!**).
+4. Depolarizing factor: $\lambda = 1 - p = 3(1 - 2\epsilon_1)/s_q = 0.9999664827 \implies p = 3.351729 \times 10^{-5}$.
+5. Shared coherence damping: $c = \lambda b = 0.9994666244$, longitudinal damping: $\lambda a = 0.9992667511$.
+6. Flip rates:
+   - **`HYQ_NOISE_DEPOL_FIRST`:** $u = 1.674692 \times 10^{-5}$, $\;d = 7.165020 \times 10^{-4}$ ($1 - u - d = 0.9992667511$).
+   - **`HYQ_NOISE_THERMAL_FIRST`:** $u = 1.675864 \times 10^{-5}$, $\;d = 7.164902 \times 10^{-4}$ ($1 - u - d = 0.9992667511$).
 
 ## 4. Two Subtle Numerical Traps in Noise Math
 
@@ -88,8 +101,30 @@ Building noise tables from scratch on every run is slow and error-prone when dif
   3. Qiskit v2 `Target` / Runtime JSON (SI units: seconds and Hz)
   4. IBM Quantum dashboard CSV
 - **Pre-fused noisy-gate superoperators & PTMs:** Computes `N_j` (1Q), untwirled/twirled `N_e` (2Q, `diag(diag(N_e))`), and odd-fold superoperators (`folds = {1, 3, 5}` default, up to `HYQ_CAL_MAX_FOLDS = 4`) for native 1Q (`HYQ_SX`, `HYQ_X`) and 2Q (`HYQ_CX`, `HYQ_CZ`, `HYQ_ECR`, `HYQ_SWAP`) gates.
-- **Direct plug-in via `hyq_cal_hardware(b)`:** Returns a bundle-owned `hyq_hardware` whose effective `T2`/`T2star` (capped at $2 T_1$ under `HYQ_CP_CLIP_AER`), `gst_ptm1 = N_j`, and `gst_ptm2 = N_e` plug straight into `hyq_compile_new` and `hyq_sim_noisy_new(..., HYQ_NOISE_DIRECT_PTM, ...)`. In Python, `b.hardware` is a borrow-counted `CalHardware` view ([Trap #38](../_shared/traps.md)).
+- **Direct plug-in via `hyq_cal_hardware(b)`:** Returns a bundle-owned `hyq_hardware` whose effective `T2`/`T2star` (capped at $2 T_1$ under `HYQ_CP_CLIP_AER`), `gst_ptm1 = N_j`, and `gst_ptm2 = N_e` plug straight into `hyq_compiler_new` and `hyq_sim_noisy_new(..., HYQ_NOISE_DIRECT_PTM, ...)`. In Python, `b.hardware` is a borrow-counted `CalHardware` view ([Trap #38](../_shared/traps.md)).
 - **Two-file FNV-1a-64 cache (`hyq_cal_save_cache` / `hyq_cal_load_cache`):** Persists `<dir_path>/manifest.json` and `<dir_path>/gates.hyqcal` so repeated runs load pre-fused tables immediately without re-parsing.
+
+```mermaid
+flowchart LR
+    F1["hardware.json"] --> P["hyq_cal_parse_file"]
+    F2["backend_properties JSON"] --> P
+    F3["Qiskit v2 Target JSON"] --> P
+    F4["IBM dashboard CSV"] --> P
+    P --> C["Two-file cache (manifest.json + gates.hyqcal)"]
+    C --> H["hyq_cal_hardware(b)"]
+    H --> S["hyq_sim_noisy_new (HYQ_NOISE_DIRECT_PTM)"]
+```
+
+```python
+from hyq import _abi
+with hyq.CalBundle.from_file("hardware_configs/ibmq-ourense-2019-09-29/hardware.json",
+                             cp_policy=_abi.HYQ_CP_CLIP_AER) as cal:
+    cal.save_cache("/tmp/ourense_cache")
+    with hyq.Compiler(cal.hardware) as comp, \
+         hyq.NoisySim(cal.hardware, comp, noise_order=_abi.HYQ_NOISE_DIRECT_PTM,
+                      method=_abi.HYQ_SIM_PTM_PAULI) as sim:
+        rep = hyq.run(alg, sim)
+```
 - **Parser & wrapper traps to watch:**
   - **[Trap #46](../_shared/traps.md):** Never range-check a `double`-backed JSON integer with `x <= (double)INT64_MAX` (rounds up to `2^63`, causing C99 `float-cast-overflow` UB); guard `|x| <= 2^53` first, and never combine `ferror(f)` and `fclose(f)` with bitwise `|` (unsequenced read-after-free).
   - **[Trap #47](../_shared/traps.md):** Never pre-coerce `ctypes` arguments with `int(x)` before `check_int()` (silently accepts `bool`/`float`/`str`), and skip fallback `rzz` error requirements in IBM Heron `Target` / `backend_properties` snapshots (`"error": null`) when `cz`/`ecr`/`cx` already calibrated the directed pair.
@@ -98,4 +133,5 @@ Building noise tables from scratch on every run is slow and error-prone when dif
 
 - Previous: [02 — Compilation & Routing](02-compilation-and-routing.md)
 - Next: [04 — Simulators: SV, PTM, Superop & Trajectories](04-simulators-sv-ptm-superop-traj.md)
+- Examples & notebooks: [py_ourense_qkernel.py](../examples/py_ourense_qkernel.py), [01 — VQE H₂O 8Q](jupyter_tutorials/01_vqe_h2o_8q_np_fabric.ipynb)
 - Primary specs: [noise-math.md](../_shared/noise-math.md), [sim.h](../include/hyq/sim.h), [traps.md](../_shared/traps.md)

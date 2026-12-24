@@ -23,8 +23,10 @@ flowchart LR
     C1 --> C6["06 Optimizers & Algorithms"]
     C5 --> C6
     C6 --> C7["07 Honesty & Reproducibility"]
-    C7 --> JT["Jupyter Tutorials (r018)"]
+    C7 --> JT["Jupyter Tutorials (4.1–4.8)"]
 ```
+
+Chapters `01`–`07` map directly to the hands-on notebooks `4.1`–`4.8` in [jupyter_tutorials/](jupyter_tutorials/CONTEXT.md). For quick definitions and runnable domain scripts, see the [ICM Glossary](../glossary/CONTEXT.md) and [Examples](../examples/CONTEXT.md).
 
 | Chapter | What you will learn | Primary sources |
 |---|---|---|

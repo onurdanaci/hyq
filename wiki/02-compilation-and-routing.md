@@ -67,8 +67,41 @@ Notice that `hyq_native` stores idle times in `idle_before[nops * 2]`, attached 
 
 Under `HYQ_ABI = 3`, there is no separate end-of-circuit idle array in `hyq_native`. Instead, `compile` emits a zero-cost **virtual `RZ(0)`** gate at the end of that qubit's timeline to carry the trailing `idle_before` duration ([Trap #28](../_shared/traps.md)). The same trick handles single-wire 2Q DD splits. This relies on `hyq_hardware.virtual_rz == 1` (where `RZ` takes `0` duration and `0` error); supporting non-virtual-`RZ` hardware would require a future ABI bump.
 
+## 5. Five Compact Before/After Circuit Diffs
+
+```text
+(a) CX(0, 2) SWAP routing on a 3Q line (0—1—2):
+    Before: q0 ──●──   q2 ──⊕──
+    After:  q0 ──×──   q1 ──×──●──   q2 ──⊕──   (layout[] tracks final permutation)
+
+(b) RZZ(θ) → CZ lowering before Pauli twirling (Trap #14):
+    Before: ──[  RZZ(θ)  ]──
+    After:  ──[H]──●──[RZ(θ)]──●──[H]──  (lowered to Clifford 2Q + 1Q)
+
+(c) Odd ZNE fold (f = 3) after optimization (Trap #12):
+    Before: ──[ G ]──
+    After:  ──[ G ]──[ G† ]──[ G ]──     (tagged HYQ_OP_FLAG_FOLDED)
+
+(d) XY4 dynamical decoupling on a spectator idle window (Trap #15/#16):
+    Before: q0 ──●───────●──   q2 ──[      idle τ      ]──
+    After:  q0 ──●───────●──   q2 ──[τ/4][X][τ/4][Y][τ/4][X][τ/4][Y]──  (QPU only)
+
+(e) Trailing virtual RZ(0) idle carrier (Trap #28):
+    Before: q0 ──[ G0 ]──[   idle τ_end   ]
+    After:  q0 ──[ G0 ]──[idle τ_end | RZ(0)]  (virtual_rz == 1 carrier)
+```
+
+```python
+from hyq import _abi
+with hyq.Compiler(hw, noise_aware=1, dd_kind=_abi.HYQ_DD_XY4, seed=7) as comp, \
+     hyq.NoisySim(hw, compiler=comp, method=_abi.HYQ_SIM_PTM_PAULI, seed=7) as sim:
+    # Pass order enforced internally: Route -> Fold -> Twirl -> Merge1Q -> Schedule -> DD
+    rep = hyq.run(alg, sim)
+```
+
 ## Further Reading
 
 - Previous: [01 — Architecture & ABI](01-architecture-and-abi.md)
 - Next: [03 — Noise Physics & Complete Positivity](03-noise-physics-and-cp.md)
+- Hands-on notebooks: [02 — QAOA 8Q MaxCut/SAT](jupyter_tutorials/02_qaoa_8q_maxcut_sat.ipynb), [04 — VQLS 8Q Linear System](jupyter_tutorials/04_vqls_8q_linear_system.ipynb)
 - Primary specs: [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [traps.md](../_shared/traps.md)

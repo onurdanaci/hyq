@@ -2,6 +2,18 @@
 
 Source: [alg.h](../include/hyq/alg.h). `alg.h` includes only `core.h` and `opt.h`; it never includes `device.h`, `compile.h`, or `sim.h`.
 
+## Decision Matrix
+
+| Algorithm | Input | Request Kind | Output (`hyq_report.values`) | Tutorial |
+|---|---|---|---|---|
+| `VQE` | `ansatz`, `H`, `opt` | `HYQ_AVERAGES` | `[E_best, theta_0..theta_{p-1}]` | [4.1](../wiki/jupyter_tutorials/01_vqe_h2o_8q_np_fabric.ipynb) |
+| `QAOA` | `nqubits`, diagonal `cost_H`, `opt` | `HYQ_AVERAGES` (+ opt. `HYQ_COUNTS`) | `[<H_C>, z_best, C(z_best), gamma..., beta...]` | [4.2](../wiki/jupyter_tutorials/02_qaoa_8q_maxcut_sat.ipynb) |
+| `HHL` | `A_pauli`, `b_prep` | `HYQ_AVERAGES` / `HYQ_COUNTS` | `[p_anc, Re(x_0), Im(x_0)..]` | [4.3](../wiki/jupyter_tutorials/03_hhl_8q_linear_system.ipynb) |
+| `VQLS` | `hyq_csr A`, `b` | `HYQ_AVERAGES` | `[x_0..x_{N-1}]` | [4.4](../wiki/jupyter_tutorials/04_vqls_8q_linear_system.ipynb) |
+| `RT-QKLS` | `A_pauli`, `b_prep` | `HYQ_AVERAGES` | `[Re(c_0), Im(c_0)..]` | [4.5](../wiki/jupyter_tutorials/05_rtqkls_8q_linear_system.ipynb) |
+| `SKQD` | `H`, `ref_prep`, `symmetries` | `HYQ_COUNTS` | `[E_sub, dim]` | [4.6](../wiki/jupyter_tutorials/06_qkd_skqd_vqe_h2o_8q.ipynb) |
+| `QKernel` | `feature_map`, `X`, opt. `y` | `HYQ_COUNTS` / `HYQ_AVERAGES` | Gram `N*N` or test predictions | [4.7](../wiki/jupyter_tutorials/07_qml_pqk_kriging_voronoi_bo.ipynb), [4.8](../wiki/jupyter_tutorials/08_qml_pqk_mnist_pca_svm.ipynb) |
+
 ## 1. Shared Input Structs
 
 ### `hyq_csr` (LP64: `40` bytes)

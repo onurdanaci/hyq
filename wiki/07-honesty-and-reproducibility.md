@@ -22,6 +22,15 @@ qpu_equivalent = !(flags & (HYQ_FLAG_EXACT | HYQ_FLAG_SYNTHETIC_SHOTS));
 
 This distinguishes a *QPU-equivalent sampling protocol* (`qpu_equivalent == 1`, including real-shot noiseless simulations) from a *hardware-noisy simulation* (`!(flags & HYQ_FLAG_NOISELESS)`).
 
+```mermaid
+flowchart TD
+    F["hyq_report.flags (bitwise OR)"] --> Q{"EXACT or SYNTHETIC_SHOTS set?"}
+    Q -- "Yes" --> NO["qpu_equivalent = 0 (must label shortcut)"]
+    Q -- "No" --> N{"NOISELESS set?"}
+    N -- "Yes" --> IDEAL["qpu_equivalent = 1 (ideal noiseless shots)"]
+    N -- "No" --> HW["qpu_equivalent = 1 (hardware-noisy shots)"]
+```
+
 ## 2. Equal-Budget Classical Controls
 
 Before claiming a quantum algorithm "converged" or "beat noise," you must compare it against an equal-budget classical control ([honesty-rules.md](../_shared/honesty-rules.md)):
@@ -57,6 +66,14 @@ Consequences:
 2. Driving the library from C (`hyq_run`) vs. Python (`ctypes`) yields **bitwise identical** results.
 3. Different optimizer steps always receive independent, reproducible shot noise.
 
+```text
+  Keyed SplitMix64 RNG tree (vs. Trap #8 fixed seed):
+  run_seed
+   ├─ (req_id=0, item=0) ─┬─ draw 0 → independent shots
+   │                      └─ draw 1 → independent shots
+   └─ (req_id=1, item=0) ─── draw 0 → fresh noise (prevents COBYLA/CMA-ES overfit)
+```
+
 > **ASLR reproducibility trap ([Trap #49](../_shared/traps.md)):** Because `NoisySim` keys Pauli-twirl realizations on `circuit->id`, mixing a raw heap pointer `(uintptr_t)self` into `hyq_circuit.id` leaks OS ASLR addresses into twirl trajectories across subprocess runs. Content-hash `seed`, dimensions, and every scrubbed `hyq_op` field (with `-0.0` canonicalized to `+0.0`) without raw pointer values.
 
 ## 4. Crash-Safe Record / Replay Logs
@@ -68,10 +85,24 @@ Running expensive noisy simulations or real QPU jobs is vulnerable to walltime l
 
 Because `hyq_record_new` opens `log_path` with `"w"` (truncating any existing log file), never point it directly at the log you are resuming from. Instead, record to `log + ".part"` via `Record(Replay(log, fallback=live), log + ".part")` and atomically promote via `promote_log(log + ".part", log)` after closing.
 
+```mermaid
+flowchart LR
+    OLD["existing log"] --> REP["Replay(log, fallback=live)"]
+    REP --> REC["Record(..., log + '.part')"]
+    REC --> PRO["promote_log(log + '.part', log)"]
+```
+
+```python
+part = f"{log_path}.part"
+with hyq.Replay(log_path, fallback=live_sim) as rep, hyq.Record(rep, part) as rec:
+    report = hyq.run(alg, rec)
+hyq.promote_log(part, log_path)
+```
+
 Remember [Trap #20](../_shared/traps.md): when `hyq_result.status < 0`, payload pointers may be `NULL`, so `record` and `replay` always check `status >= 0` before touching result arrays.
 
 ## Further Reading
 
 - Previous: [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md)
-- Next: [Jupyter Tutorials (`4.1`–`4.6`)](jupyter_tutorials/CONTEXT.md)
+- Next: [Jupyter Tutorials (`4.1`–`4.8`)](jupyter_tutorials/CONTEXT.md)
 - Primary specs: [honesty-rules.md](../_shared/honesty-rules.md), [abi-rules.md](../_shared/abi-rules.md), [core.h](../include/hyq/core.h), [traps.md](../_shared/traps.md)

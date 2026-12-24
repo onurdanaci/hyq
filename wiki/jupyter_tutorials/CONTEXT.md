@@ -1,6 +1,6 @@
-# Jupyter Tutorials — `r018` Hands-On Series (`4.1`–`4.6`)
+# Jupyter Tutorials — `r018` + `r019` Hands-On Series (`4.1`–`4.8`)
 
-This folder holds the **`r018` 6-notebook tutorial series**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
+This folder holds the **`r018` + `r019` 8-notebook tutorial series (`4.1`–`4.8`)**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
 
 > **Status:** **All 8 of 8 tutorials (`4.1`–`4.8`) + `_tutorial_utils.py` are executed, verified, and Carbon `PASS`.** Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
 
@@ -15,7 +15,7 @@ This folder holds the **`r018` 6-notebook tutorial series**, designed for underg
 - [Scientific Honesty & Benchmark Control Rules](../../_shared/honesty-rules.md)
 - [Known Traps Ledger](../../_shared/traps.md)
 
-## Tutorial Series (`r018`)
+## Tutorial Series (`r018` + `r019`)
 
 | ID | File / Status | Qubits | Primary Concepts Covered |
 |---|---|---|---|

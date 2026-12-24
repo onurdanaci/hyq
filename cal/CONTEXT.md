@@ -16,6 +16,25 @@ Do NOT load: `opt/`, `compile/`, `alg/`, `py/`, or `_shared/roadmap-v2.md`.
 2. Pre-synthesize standalone noise channels and folded noisy native-gate superoperators per physical qubit `j` and directed coupler `(j, k)` in both Pauli-Liouville PTM and computational-basis column-major `vec(rho)` representations.
 3. Persist and verify two-file on-disk caches (`manifest.json` + FNV-1a-64 checksummed little-endian `gates.hyqcal`) for instant load-and-run simulation.
 
+```mermaid
+flowchart LR
+    F["4 input formats (hardware.json, backend_properties, Target REST, .csv)"] --> P["hyq_cal_parse_file"]
+    P --> B["hyq_cal_bundle"]
+    B --> C["{manifest.json, gates.hyqcal}"]
+    B --> S["DIRECT_PTM"]
+```
+
+```python
+from hyq import CalBundle, Compiler, NoisySim, _abi
+with CalBundle.from_file("hardware_configs/ibmq-ourense-2019-09-29", cp_policy=_abi.HYQ_CP_CLIP_AER) as b:
+    sim = NoisySim(b.hardware, Compiler(b.hardware), noise_order=_abi.HYQ_NOISE_DIRECT_PTM)
+    b.save_cache("/tmp/ourense_cache")
+```
+
+## Docs & Glossary
+- [Glossary — Calibration Cache](../glossary/cal.md)
+- [Wiki 03 — Noise Physics & Complete Positivity](../wiki/03-noise-physics-and-cp.md)
+
 ## Outputs
 - `libhyq_cal` -> `../build/` (and linked into unified `libhyq`)
 

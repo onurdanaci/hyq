@@ -1,20 +1,28 @@
 # Simulators (`sim.h`)
 
-Source: [sim.h](../include/hyq/sim.h).
+Source: [sim.h](../include/hyq/sim.h). Companion chapters: [wiki/03 — Noise Physics & CP](../wiki/03-noise-physics-and-cp.md) · [wiki/04 — Simulators (SV, PTM, Superop, Traj)](../wiki/04-simulators-sv-ptm-superop-traj.md).
 
 AOT gate/channel-fused classical simulators (native, Scaluq, Qulacs, PTM, 2n-superoperator, density matrix, trajectories).
 
 ## 1. Simulator Methods (`HYQ_SIM_*`)
 
-| Name | Value | Description & Compiled Limits (`libhyq_sim`) |
-|---|---:|---|
-| `HYQ_SIM_NATIVE_SV` | `1` | Pre-fused plain C / OpenMP statevector. Noiseless only (`hyq_sim_noisy_new` returns `NULL`); `MAX_SV_Q = 26`; only `libhyq_sim` method supporting `HYQ_EXACT_STATE` (alongside `core.h`'s `hyq_ref_statevector_new`, `HYQ_REF_MAX_QUBITS = 16`, `HYQ_REF_MAX_SHOTS = 2^30`). |
-| `HYQ_SIM_SCALUQ_SV` | `2` | Reserved/deferred adapter enum slot (unmodified Scaluq 0.2.0 C statevector); both constructors currently return `NULL`. |
-| `HYQ_SIM_QULACS_SV` | `3` | Reserved/deferred adapter enum slot (unmodified Qulacs 0.6.14 C++ statevector); both constructors currently return `NULL`. |
-| `HYQ_SIM_PTM_PAULI` | `4` | `4^n` real Pauli-Liouville (`k`-qubit cache blocked + 8-wide outer SIMD). Noiseless & noisy; `MAX_PTM_Q = 13`. |
-| `HYQ_SIM_SUPEROP_2N` | `5` | `2n`-qubit complex `vec(rho)` (`k`-rail cache blocked + Hermitian mirror). Noiseless & noisy; `MAX_SUPEROP_Q = 13` ($4^{13}$ complex $= 1\text{ GiB}$). |
-| `HYQ_SIM_DENSITY_MAT` | `6` | `2^n x 2^n` complex density matrix referee. Noiseless & noisy; `MAX_DM_Q = 11`. |
-| `HYQ_SIM_TRAJECTORIES` | `7` | Noisy only (`hyq_sim_noiseless_new` returns `NULL`); requires `shots > 0` (`shots == 0` returns `HYQ_E_UNSUPPORTED`); `MAX_TRAJ_Q = 24` (`1..24Q`, serving as the `> 13Q` noisy engine). |
+| Name | Value | State Size (bytes) | Description & Compiled Limits (`libhyq_sim`) |
+|---|---:|---|---|
+| `HYQ_SIM_NATIVE_SV` | `1` | `16 * 2^n` (complex128) | Pre-fused plain C / OpenMP statevector. Noiseless only (`hyq_sim_noisy_new` returns `NULL`); `MAX_SV_Q = 26`; only `libhyq_sim` method supporting `HYQ_EXACT_STATE` (alongside `core.h`'s `hyq_ref_statevector_new`, `HYQ_REF_MAX_QUBITS = 16`, `HYQ_REF_MAX_SHOTS = 2^30`). |
+| `HYQ_SIM_SCALUQ_SV` | `2` | `16 * 2^n` (reserved) | Reserved/deferred adapter enum slot (unmodified Scaluq 0.2.0 C statevector); both constructors currently return `NULL`. |
+| `HYQ_SIM_QULACS_SV` | `3` | `16 * 2^n` (reserved) | Reserved/deferred adapter enum slot (unmodified Qulacs 0.6.14 C++ statevector); both constructors currently return `NULL`. |
+| `HYQ_SIM_PTM_PAULI` | `4` | `8 * 4^n` (real double) | `4^n` real Pauli-Liouville (`k`-qubit cache blocked + 8-wide outer SIMD). Noiseless & noisy; `MAX_PTM_Q = 13`. |
+| `HYQ_SIM_SUPEROP_2N` | `5` | `16 * 4^n` (complex128) | `2n`-qubit complex `vec(rho)` (`k`-rail cache blocked + Hermitian mirror). Noiseless & noisy; `MAX_SUPEROP_Q = 13` ($4^{13}$ complex $= 1\text{ GiB}$). |
+| `HYQ_SIM_DENSITY_MAT` | `6` | `16 * 4^n` (complex128) | `2^n x 2^n` complex density matrix referee. Noiseless & noisy; `MAX_DM_Q = 11`. |
+| `HYQ_SIM_TRAJECTORIES` | `7` | `16 * 2^n` / thread | Noisy only (`hyq_sim_noiseless_new` returns `NULL`); requires `shots > 0` (`shots == 0` returns `HYQ_E_UNSUPPORTED`); `MAX_TRAJ_Q = 24` (`1..24Q`, serving as the `> 13Q` noisy engine). |
+
+```python
+from hyq import Compiler, Hardware, NoisySim, _abi, run
+hw = Hardware.from_json("hardware_configs/ibmq-ourense-2019-09-29")
+with Compiler(hw) as comp, \
+     NoisySim(hw, comp, method=_abi.HYQ_SIM_PTM_PAULI, cp_policy=_abi.HYQ_CP_CLIP_AER) as sim:
+    rep = run(alg, sim)
+```
 
 ## 2. Noise & Calibration Policy Enums
 

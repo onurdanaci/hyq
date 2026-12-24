@@ -10,6 +10,8 @@ One job: hold thin example callers demonstrating molecules, hydraulic/engineerin
 1. Keep examples small, self-contained, and strictly consumer-side (public headers only).
 
 ## Outputs
+- [Examples Guide](README.md) — catalog mapping each example to run commands, wiki chapters, and tutorials `4.1`–`4.8`
+- [py_quickstart.py](py_quickstart.py) — minimal 2-qubit VQE starter on `NoiselessSim` and `NoisySim`
 - Runnable C and Python example programs inside `examples/`
 
 ## Check

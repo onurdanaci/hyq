@@ -1,0 +1,13 @@
+# Examples Guide
+
+Runnable consumer-side C99 and stdlib-only Python callers using only the public `hyq` APIs. Build the shared library from the repo root with `make all` before running.
+
+| File | Language | What It Demonstrates | How to Run (from repo root) | Companion Wiki & Tutorials |
+|---|---|---|---|---|
+| [py_quickstart.py](py_quickstart.py) | Python | Minimal 2-qubit parametric `VQE` (`RY`–`CX`–`RY`) on `NoiselessSim` and `NoisySim` (`synthetic-heron-14q` + `Compiler`), printing energy, flags, and `Cost` | `HYQ_LIB=build/libhyq.dylib PYTHONPATH=py python3 examples/py_quickstart.py` | [01 — Architecture & ABI](../wiki/01-architecture-and-abi.md) · [4.1 VQE](../wiki/jupyter_tutorials/01_vqe_h2o_8q_np_fabric.ipynb) |
+| [c_hydraulic_vqls.c](c_hydraulic_vqls.c) | C99 | 8-junction (3Q) non-symmetric EPANET-style linear solve ($A h = d$) with `VQLS` (raw vs. `refine_passes=8`, 2,000 shots) plus untrained equal-budget control | `make -C examples test` (builds & runs under `-O2` + UBSan) | [06 — Optimizers & Algorithms](../wiki/06-optimizers-and-algorithms.md) · [4.4 VQLS](../wiki/jupyter_tutorials/04_vqls_8q_linear_system.ipynb) |
+| [c_molecule_vqe_skqd.c](c_molecule_vqe_skqd.c) | C99 | 4-qubit STO-3G $\mathrm{H}_2$ ground state with `VQE` (`CMA-ES`) and symmetry-filtered `SKQD` against Hartree-Fock & random controls | `make -C examples test` (builds & runs under `-O2` + UBSan) | [06 — Optimizers & Algorithms](../wiki/06-optimizers-and-algorithms.md) · [4.1 VQE](../wiki/jupyter_tutorials/01_vqe_h2o_8q_np_fabric.ipynb) · [4.6 QKD/SKQD/VQE](../wiki/jupyter_tutorials/06_qkd_skqd_vqe_h2o_8q.ipynb) |
+| [py_fault_tolerant_vqe.py](py_fault_tolerant_vqe.py) | Python | 4-qubit `VQE` over a flaky remote QPU stand-in using `PythonQpuBackend`, retries, shot budgets, and `Record`/`Replay` + `promote_log` resume | `PYTHONPATH=py python3 examples/py_fault_tolerant_vqe.py` | [07 — Honesty & Reproducibility](../wiki/07-honesty-and-reproducibility.md) · [4.1 VQE](../wiki/jupyter_tutorials/01_vqe_h2o_8q_np_fabric.ipynb) |
+| [py_ourense_qkernel.py](py_ourense_qkernel.py) | Python | 5-qubit Blank et al. swap-test classifier (`HYQ_KERNEL_SWAP_CLASSIFIER`) on `ibmq-ourense-2019-09-29` (`CP_CLIP_AER`, twirled ZNE, 8,192-shot arm, 1-NN control) | `PYTHONPATH=py python3 examples/py_ourense_qkernel.py` | [03 — Noise Physics & CP](../wiki/03-noise-physics-and-cp.md) · [05 — Error Mitigation](../wiki/05-error-mitigation-zne-dd-twirl-ro.md) · [4.7 PQK Kriging](../wiki/jupyter_tutorials/07_qml_pqk_kriging_voronoi_bo.ipynb) · [4.8 PQK MNIST](../wiki/jupyter_tutorials/08_qml_pqk_mnist_pca_svm.ipynb) |
+
+On Linux, replace `libhyq.dylib` with `libhyq.so` (or omit `HYQ_LIB` when running against `build/libhyq.{dylib,so}`).

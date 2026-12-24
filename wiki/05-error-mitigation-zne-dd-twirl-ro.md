@@ -14,6 +14,13 @@ That kills coherent drift and $|0\rangle$-decay bias. **Crucial subtlety:** Paul
 - **Directional bias warning:** On directional circuits (such as GHZ ladders), `CX` conjugation mixes rate pairs ($IZ \leftrightarrow ZZ$), leaving ~21% ZNE bias unless Pauli rates are learned/amplified.
 - **Exact vs. finite twirling:** `hyq_sim_options.twirl_samples = 0` uses the exact diagonalized 15-rate PTM directly; `twirl_samples > 0` averages concrete random `twirl_instance >= 1` circuits ([sim.h](../include/hyq/sim.h), [device.h](../include/hyq/device.h)).
 
+```text
+  Pauli twirling (P2 G P1 = ±G):        XY4 DD on a spectator idle window (QPU):
+  q0 ──[ P1a ]──●──[ P2a ]──            q0 ──●───────────────────────────────●──
+  q1 ──[ P1b ]──⊕──[ P2b ]──            q1 ──[τ/4]─[X]─[τ/4]─[Y]─[τ/4]─[X]─[τ/4]─[Y]
+         (merge P into 1Q gates)               (in sim: use T2, skip extra noisy pulses)
+```
+
 ## 2. Zero-Noise Extrapolation (ZNE) & Equal-Shot Variance Penalties
 
 Zero-Noise Extrapolation (`hyq_zne_new` in [core.h](../include/hyq/core.h)) runs your circuit at increased odd noise scales `folds = {1, 3, 5, ...}` (created in Pass 2 *after* optimization so transpilers cannot cancel $G G^\dagger G$; see [Trap #12](../_shared/traps.md)), then fits a curve back to the unphysical `fold = 0` limit.
@@ -30,6 +37,8 @@ Zero-Noise Extrapolation (`hyq_zne_new` in [core.h](../include/hyq/core.h)) runs
 **Why twirling + exponential fit matter:** Untwirled coherent errors can oscillate with fold factor and make ZNE *worsen* error (`0.069 -> 0.073` in [Trap #14](../_shared/traps.md)). Also, `hyq_zne_new` sorts `folds` ascending and rejects invalid `EXP_ASYMPTOTIC` configurations; if `EXPONENTIAL` or `EXP_ASYMPTOTIC` falls back to linear weights at runtime, it **must** set `HYQ_FLAG_ZNE_FALLBACK` ([Trap #21](../_shared/traps.md)).
 
 ### The Equal-Shot Variance Penalty (Traps #39 & #41)
+
+![ZNE extrapolation and Trap 41 variance](assets/zne_trap41_bias_variance.png)
 
 Extrapolating *past* the measured data amplifies shot noise. Under an **equal total shot budget** split evenly across folds, compare the variance inflation factor against running all shots unmitigated at `fold = 1`:
 
@@ -62,6 +71,24 @@ Single-qubit measurement errors flip `0 -> 1` with probability `ro_u` and `1 -> 
 - **`HYQ_COUNTS`:** **Passes through unmitigated!** Why? Because inverting a confusion matrix produces signed quasi-probabilities (some entries can be negative), which cannot form a valid non-negative integer histogram summing to `shots` ([Trap #42](../_shared/traps.md)). Consequently, bitstring-driven algorithms (`SKQD`, shot-mode `HHL`) do not get readout-fixed counts from `hyq_readout_fix_new`.
 
 > **Layout reminder:** After routing produces a non-identity `hyq_native.layout`, `hyq_readout_fix_new` expects error rates indexed in **logical** qubit order (`ro_u[layout[l]]`, `ro_d[layout[l]]`).
+
+### Verified 1Q Readout-Inversion Hand Calc (Why `HYQ_COUNTS` Passes Through)
+
+Suppose `ro_u = 0.05`, `ro_d = 0.02`, so $\det(M) = 1 - 0.05 - 0.02 = 0.93$, and we observe 100 shots all in $|1\rangle$: raw probabilities $(0.00, 1.00)$. Inverting $M = \begin{pmatrix} 0.95 & 0.02 \\ 0.05 & 0.98 \end{pmatrix}$ yields:
+
+$$\begin{pmatrix} q_0 \\ q_1 \end{pmatrix} = \frac{1}{0.93}\begin{pmatrix} 0.98 & -0.02 \\ -0.05 & 0.95 \end{pmatrix}\begin{pmatrix} 0 \\ 1 \end{pmatrix} = \begin{pmatrix} -0.021505 \\ +1.021505 \end{pmatrix}$$
+
+That corresponds to **$-2.15$ pseudo-counts** on $|0\rangle$ and $+102.15$ on $|1\rangle$ (still summing to $1.00$, giving $\langle Z \rangle_{\text{mit}} = -1.043011$ vs. raw $-1.000000$). Because negative entries cannot form a valid non-negative integer histogram, `ReadoutFix` corrects `HYQ_AVERAGES` only and passes `HYQ_COUNTS` through unmitigated ([Trap #42](../_shared/traps.md)).
+
+```python
+from hyq import _abi
+with hyq.Compiler(hw, pauli_twirl_2q=1) as comp, \
+     hyq.NoisySim(hw, comp, method=_abi.HYQ_SIM_PTM_PAULI, seed=1) as base, \
+     hyq.ReadoutFix(base, ro_u_logical, ro_d_logical, circ.nqubits) as ro, \
+     hyq.ZNE(ro, folds=(1, 3), kind=_abi.HYQ_ZNE_LINEAR) as mitigated:
+    rep = hyq.run(alg, mitigated)
+    print(rep.values[0], "MITIGATED" in rep.flag_names)
+```
 
 ## 5. When NOT to Use ZNE: Krylov Solvers (Trap #9)
 

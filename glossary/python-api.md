@@ -5,6 +5,19 @@ Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py),
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
+## Hello `hyq` (Quickstart)
+
+```python
+from hyq import Circuit, NoiselessSim, Observable, SPSA, VQE, param, run
+ansatz = Circuit(1, 1); ansatz.ry(0, param(0))
+H = Observable([("Z", 1.0)])
+with NoiselessSim(seed=1) as sim, SPSA([0.8], max_evals=80, seed=1) as opt, VQE(ansatz, H, opt) as alg:
+    rep = run(alg, sim)
+    print(f"E = {rep.values[0]:.4f}, theta = {rep.values[1]:.4f}, flags = {rep.flag_names}")
+```
+
+Runnable examples: [py_quickstart.py](../examples/py_quickstart.py) · [py_fault_tolerant_vqe.py](../examples/py_fault_tolerant_vqe.py) · [py_ourense_qkernel.py](../examples/py_ourense_qkernel.py).
+
 ## 1. `_abi.py` — Library Loader & ABI Safety
 
 - Loads `libhyq` from `$HYQ_LIB` or `<repo>/build/libhyq.{dylib,so}` (including `build/*/`).

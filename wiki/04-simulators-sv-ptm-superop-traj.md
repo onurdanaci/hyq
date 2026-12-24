@@ -4,6 +4,8 @@ No single classical simulation method wins at everything. `hyq` exposes five act
 
 ## 1. Memory Scaling & Qubit Caps at a Glance
 
+![Simulator memory scaling](assets/sim_memory_scaling.png)
+
 For $n$ qubits, every additional qubit doubles the Hilbert-space dimension $d = 2^n$:
 
 | `hyq_sim_options.method` | State representation | Scalars stored | Element type | Qubit cap / mode | Best use case |
@@ -55,6 +57,36 @@ For $n > 14\text{Q}$, storing $4^n$ elements blows past typical workstation RAM.
 
 Using `hyq`'s **identity-first Kraus set** ($K_0 \propto I$ first; see [03 — Noise Physics](03-noise-physics-and-cp.md)), any trajectory that draws the no-jump operator $K_0$ skips work in $O(1)$.
 
+### 1Q Layout Comparison: `ρ` vs. Real PTM `r` vs. `vec(ρ)`
+
+For the pure state $|+\rangle = \frac{1}{\sqrt{2}}(|0\rangle + |1\rangle)$:
+
+```text
+  Density matrix ρ (2×2 ℂ)        Real PTM r (4 ℝ)         Column-major vec(ρ) (4 ℂ)
+  ┌─────────┬─────────┐           ┌───┐                    ┌─────┐
+  │ 0.50    │ 0.50    │           │ I │ = 1.0  Tr(Iρ)      │ ρ00 │ = 0.50  ← diagonal slot 0
+  ├─────────┼─────────┤           │ X │ = 1.0  Tr(Xρ)      │ ρ10 │ = 0.50
+  │ 0.50    │ 0.50    │           │ Y │ = 0.0  Tr(Yρ)      │ ρ01 │ = 0.50
+  └─────────┴─────────┘           │ Z │ = 0.0  Tr(Zρ)      │ ρ11 │ = 0.50  ← diagonal slot 3
+                                  └───┘                    └─────┘
+```
+
+In `SUPEROP_2N`, `P(0) = vec(ρ)[0].real = 0.50` and `P(1) = vec(ρ)[3].real = 0.50`. Under Trap `#11`, if a depolarized $n=1$ state has $\rho = I/2$ (`vec(ρ) = (0.5, 0, 0, 0.5)`), `||v||^2 = Tr(ρ^2) = 0.5`—so `get_expectation_value(v)` computes `Tr(O ρ^2)` instead of `Tr(O ρ)`!
+
+```python
+from hyq import _abi
+# Swap simulator engine with zero changes to alg/:
+for name, m in (("ptm_pauli", _abi.HYQ_SIM_PTM_PAULI),
+                ("superop_2n", _abi.HYQ_SIM_SUPEROP_2N),
+                ("trajectories", _abi.HYQ_SIM_TRAJECTORIES)):
+    shots = 2048 if m == _abi.HYQ_SIM_TRAJECTORIES else 0
+    with hyq.Compiler(hw) as comp, hyq.NoisySim(hw, comp, method=m, seed=1) as sim, \
+         hyq.SPSA(x0, max_evals=60, seed=1) as opt, \
+         hyq.VQE(circ, H, opt, shots_per_group=shots, seed=1) as alg:
+        rep = hyq.run(alg, sim)
+        print(name, rep.values[0], rep.flag_names)
+```
+
 ## 3. Two Classic Simulator Bugs to Never Repeat
 
 ### Trap #11: The `QuantumState(2*n)` Readout Bug
@@ -71,10 +103,17 @@ A fast trajectory engine can buffer single-qubit gates in lazy $2 \times 2$ matr
 If you fold a **non-unitary** Kraus jump $M = K_k / \sqrt{p_k}$ into `pend[q]` without flushing `v`, entangled partner wires read stale pre-jump populations! On weak-noise benchmarks, simultaneous two-wire jumps occur rarely enough to hide inside loose shot tolerances, while on strong noise they cause `25%–50%` error and annihilate trajectories to $\|v\|^2 = 0$ (collapsing states to $|0\ldots 0\rangle$).
 - **Fix:** Always `flush(q)` immediately on every non-identity/non-Pauli Kraus jump so `pend[q]` stays strictly unitary and $\|v\|^2 = 1$, and test trajectory engines on Bell states with $O(1)$ jump probability ($1 - w \ge 0.3$) ([Trap #45](../_shared/traps.md)).
 
+```text
+  Trap #45 — Lazy pend[q] timeline on an entangled pair (q0, q1):
+  WRONG:  q0: [U]─[non-unitary K_k]→ pend[0]   (not flushed!)   q1: [reads stale |v⟩] → ||v||²=0 collapse
+  RIGHT:  q0: [U]─[non-unitary K_k]─flush(0)→ |v⟩ updated       q1: [reads fresh |v⟩] → exact Born probs
+```
+
 *(Also note [Trap #5](../_shared/traps.md): never call Qulacs `0.6.14`'s circuit optimizer on circuits containing noise gates, and [Trap #44](../_shared/traps.md): when benchmarking `k`-blocked fold ratios, always include `nthreads = 1` because multi-thread DRAM saturation compresses `t5/t1`.)*
 
 ## Further Reading
 
 - Previous: [03 — Noise Physics & Complete Positivity](03-noise-physics-and-cp.md)
 - Next: [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md)
+- Hands-on notebook: [02 — QAOA 8Q MaxCut/SAT](jupyter_tutorials/02_qaoa_8q_maxcut_sat.ipynb)
 - Primary specs: [sim.h](../include/hyq/sim.h), [noise-math.md](../_shared/noise-math.md), [traps.md](../_shared/traps.md)
