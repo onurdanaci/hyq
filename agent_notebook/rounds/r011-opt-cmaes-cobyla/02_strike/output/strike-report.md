@@ -8,6 +8,40 @@
 
 After the amendment, every gate passes on Air, laptop-01 and laptop-02, and `make -C opt test` runs both suites end to end. `test_cmaes_cobyla` gives **88 checks / 0 failures** under ASan, UBSan and LSan, and its trajectory hashes are bitwise identical on all three hosts.
 
+## 0. Re-strike 1: Carbon's `03_polemos` F1–F9
+
+**Re-strike verdict: `pass`.** Every host gives the same results:
+- `test_polemos_cmaes_cobyla` gives **99 hold / 0 broken** (it was 92 / 7).
+- `make -C opt test` reports `test_opt` all passed and `test_cmaes_cobyla` **97 / 0** (88 checks plus 9 new regressions).
+- `test-asan` and `test-cmaes-cobyla-asan` pass on laptop-01 (GCC ASan + UBSan + LSan) and laptop-02 (Clang ASan + UBSan). On Air, the suite and the probe are clean under UBSan + Guard Malloc.
+- `make test-py` (r010) still gives 102 / 0.
+
+| Finding | Root cause | Fix (`opt/src/cmaes_cobyla.c`) | Regression |
+|---|---|---|---|
+| F1 BLOCKER: COBYLA TR ↔ GEOM cycle | A failed TR step halves Δ below ρ, but every geometry repair reset Δ = ρ. The repair restored the previous simplex, so the same TR step repeated forever. | A geometry repair re-opens Δ = ρ (Powell's retry) only while fewer than `CB_RETRY = 8` TR steps at this ρ have failed without improving F₀. After that, the planner repairs geometry (at most 2n + 2 in a row) or reduces ρ. On my gates, K ≥ 8 behaves exactly like unlimited retries, while unlimited retries bring F1 back; K ≤ 4 cut Rosenbrock short. | shifted sphere 17D / 25D / 50D: 9.9e-11 / 2.1e-10 / 1.8e-10 in 476 / 635 / 1166 evals (gate ≤ 1e-4 in 2000) |
+| F2a BLOCKER: rebuild loop at x + ρ == x | Once ρ falls below the resolution of X₀, the rebuilt simplex is still singular. | (i) A planned GEOM or TR point that rounds to X₀ ends the run with `HYQ_DONE`. (ii) A rebuild is not started if X₀ₖ + ρ == X₀ₖ. (iii) A simplex that is still singular right after a full rebuild ends the run with `HYQ_DONE`. The step d is now the represented `xt − X₀`. | x0 = 1e12: `HYQ_DONE` in < 500 evals, f = 0 |
+| F2b BLOCKER and F5 MEDIUM: `M = S⁻¹` overflow, `gn = Inf` | The row scaling multiplied M by 1/rowmax (about 1/ρ). | S = D Ŝ with D kept separate. M̂ = Ŝ⁻¹ is O(1). The direction of vᵢ is M̂[:,k]/‖M̂[:,k]‖ and hₖ = rsₖ/‖M̂[:,k]‖. The gradient is ĝ / max rs, with ĝᵢ = Σₖ M̂ᵢₖ (ΔFₖ/fs)(max rs/rsₖ), rejected if rsₖ < 1e-150 max rs. pred = (Δ / max rs)·‖ĝ‖. A non-finite gn is treated as singular, and the ratio test is `!(r > 0.1)`. | rhobeg 1e-310: terminates in < 100 evals; rhobeg 2.5e-308 on a 25D linear function: descent to < −1e-308 |
+| F3 BLOCKER: unvalidated `Cn` commit | `Cn` was checked only inside the eigen refresh. | Every `Cn[i]` and `psn[j]` is checked for finiteness before any commit, regardless of `eig_age`. | static (the probe could not trigger it either) |
+| F4 BLOCKER: eigen schedule off by λ | `eig_gap` is counted in evaluations, but `eig_age` advanced by 1 per generation. | `eig_age += lambda`. | λ = 400, n = 4 axis ellipsoid: generation-10 Var(x3)/Var(x0) = 2.9e-6 (gate < 0.05; Carbon measured 0.916 before the fix) |
+| F6 MEDIUM: `ask(NULL)` gave no error text | NULL output pointers returned without setting `err`. | Routed through `cma_soft` / `cob_soft`. | both optimizers: `HYQ_E_ARG` plus "NULL" in `error()` |
+| F7: `cc_norm` NaN | — | Returns NaN on any NaN component. | — |
+| F8: Jacobi threshold | — | Sweeps stop at Σ a_pq² ≤ 1e-60, matching the 1e-30 pivot skip. | — |
+| F9: `u1` could round to 1 | — | `u1 = (u52 + 0.5)·2⁻⁵²`, whose maximum is exactly 1 − 2⁻⁵³. | — |
+| stale printf labels | — | Already fixed in `2111bf3`. | — |
+
+Changed gate numbers, all still passing. These supersede the figures in §2:
+
+| Gate | Result |
+|---|---|
+| CMA-ES ellipsoid 6D / 8D | 5.9e-30 / 1.1e-18 in 4000 evals (best SPSA 73.7 / 124, random 105 / 235) |
+| CMA-ES Rosenbrock 4D / 6D | 0 / 0 |
+| COBYLA quadratics 4D / 5D / 6D | \|x − x*\| = 7.4e-7 / 1.4e-6 / 1.3e-6 in 191 / 241 / 316 evals |
+| COBYLA Rosenbrock 4D | 2.03e-2 at 2,500 evals (random 17.9); 3.63e-5 at 12,000 evals (random 4.99) |
+
+The F9 change re-keys every CMA-ES sample stream. Bitwise repeatability still holds on all hosts.
+
+Runs: [laptop-01 gcc re-strike 1](../../../../../runs/20261224T000458Z-laptop-01-restrike1-gcc/summary.md) · [laptop-02 clang re-strike 1](../../../../../runs/20261224T000458Z-laptop-02-restrike1-clang/summary.md) · Air local (UBSan + Guard Malloc: 97/0, probe 99/0, `test_opt` passed).
+
 ## 1. Implementation
 
 ### CMA-ES: `(mu/mu_w, lambda)`

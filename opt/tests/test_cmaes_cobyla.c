@@ -176,6 +176,93 @@ static void test_rejected_tell_trajectory(int which) {
     CHECK(h[0] == h[1] && h[0] != 0, "%s: interleaved rejected NaN tells leave the trajectory bitwise unchanged", which ? "cobyla" : "cmaes");
 }
 
+/* ------------------------------------------------------------------ re-strike 1 (03_polemos F1-F6 regressions) */
+enum { R_SHIFTED_SPHERE, R_AT_1E12, R_L1, R_LINEAR, R_AXIS_ELLIPSOID };
+static double rfun(int kind, const double *x, size_t n) {
+    size_t i; double f = 0.0;
+    for (i = 0; i < n; ++i) {
+        if (kind == R_SHIFTED_SPHERE) f += (x[i] + 0.05) * (x[i] + 0.05);
+        else if (kind == R_AT_1E12) f += (x[i] - 1e12) * (x[i] - 1e12);
+        else if (kind == R_L1) f += fabs(x[i]);
+        else if (kind == R_LINEAR) f += x[i];
+        else f += pow(100.0, (double)i) * x[i] * x[i];
+    }
+    return f;
+}
+typedef struct { int rc; size_t evals; double best; } rr;
+static rr rdrive(hyq_opt *o, int kind, size_t n) {
+    rr r; size_t np, i; const double *pts; static double v[512];
+    r.rc = -99; r.evals = 0; r.best = HUGE_VAL;
+    if (!o) return r;
+    for (;;) {
+        int rc = o->ask(o->self, &np, &pts);
+        if (rc == HYQ_DONE) { r.rc = HYQ_OK; break; }
+        if (rc != HYQ_NEED_DATA || np > 512) { r.rc = rc; break; }
+        for (i = 0; i < np; ++i) v[i] = rfun(kind, pts + i * n, n);
+        if ((rc = o->tell(o->self, v, NULL)) != HYQ_OK) { r.rc = rc; break; }
+        r.evals += np;
+    }
+    if (o->best(o->self, NULL, &r.best) != HYQ_OK) r.rc = -97;
+    o->destroy(o->self);
+    return r;
+}
+static void test_restrike1(void) {
+    static double x0[64]; hyq_cobyla_options b; hyq_cmaes_options c; size_t n, i, np; rr r; const double *pts; hyq_opt *o;
+    const size_t dims[3] = {17, 25, 50};
+    for (i = 0; i < 3; ++i) { /* F1: no TR <-> GEOM cycle for 17 <= n <= 100 */
+        n = dims[i]; memset(x0, 0, sizeof(x0));
+        hyq_cobyla_options_init(&b); b.rhobeg = 1.0; b.rhoend = 1e-5; b.max_evals = 2000;
+        r = rdrive(hyq_cobyla_new(n, x0, &b), R_SHIFTED_SPHERE, n);
+        printf("cobyla shifted sphere %luD: f = %.3e in %lu evals (f(x0) = %.4f)\n", (unsigned long)n, r.best, (unsigned long)r.evals, 0.0025 * (double)n);
+        CHECK(r.rc == HYQ_OK && r.best <= 1e-4, "F1: cobyla %luD shifted sphere reaches 1e-4 in 2000 evals (%.3e)", (unsigned long)n, r.best);
+    }
+    { /* F2a: x0 + rho == x0 below the resolution of |x0| = 1e12 => clean HYQ_DONE */
+        const double xl[2] = {1e12, 1e12};
+        hyq_cobyla_options_init(&b); b.max_evals = 1000;
+        r = rdrive(hyq_cobyla_new(2, xl, &b), R_AT_1E12, 2);
+        CHECK(r.rc == HYQ_OK && r.evals < 500 && r.best == 0.0, "F2a: x0 = 1e12 (ulp > rhoend) ends with HYQ_DONE in %lu evals", (unsigned long)r.evals);
+    }
+    { /* F2b: subnormal rhobeg = rhoend = 1e-310 (M^ stays O(1)) */
+        hyq_cobyla_options_init(&b); b.rhobeg = 1e-310; b.rhoend = 1e-310; b.max_evals = 200; memset(x0, 0, sizeof(x0));
+        r = rdrive(hyq_cobyla_new(2, x0, &b), R_L1, 2);
+        CHECK(r.rc == HYQ_OK && r.evals < 100, "F2b: subnormal rhobeg 1e-310 terminates in %lu evals", (unsigned long)r.evals);
+    }
+    { /* F5: rhobeg = 2.5e-308 on a linear function: the TR step is a real descent step */
+        hyq_cobyla_options_init(&b); b.rhobeg = 2.5e-308; b.rhoend = 2.5e-308; b.max_evals = 200; memset(x0, 0, sizeof(x0));
+        r = rdrive(hyq_cobyla_new(25, x0, &b), R_LINEAR, 25);
+        CHECK(r.rc == HYQ_OK && r.best < -1e-308, "F5: rhobeg 2.5e-308, 25D linear: descent to %.3e", r.best);
+    }
+    { /* F6: ask with NULL outputs sets error() text */
+        const double z[2] = {0.0, 0.0};
+        hyq_cobyla_options_init(&b); hyq_cmaes_options_init(&c);
+        o = hyq_cobyla_new(2, z, &b);
+        CHECK(o && o->ask(o->self, NULL, &pts) == HYQ_E_ARG && strstr(o->error(o->self), "NULL") != NULL, "F6: cobyla ask(NULL) -> E_ARG with error text");
+        if (o) o->destroy(o->self);
+        o = hyq_cmaes_new(2, z, &c);
+        CHECK(o && o->ask(o->self, &np, NULL) == HYQ_E_ARG && strstr(o->error(o->self), "NULL") != NULL, "F6: cmaes ask(NULL) -> E_ARG with error text");
+        if (o) o->destroy(o->self);
+    }
+    { /* F4: lazy eigen schedule in evaluations: with lambda = 400, (B, D) adapt every generation */
+        double m0 = 0.0, m3 = 0.0, v0 = 0.0, v3 = 0.0; size_t g; static double v[400];
+        hyq_cmaes_options_init(&c); c.pop_size = 400; c.max_evals = 4000; c.sigma0 = 0.5; c.tol = 0.0;
+        for (i = 0; i < 4; ++i) x0[i] = 1.0;
+        o = hyq_cmaes_new(4, x0, &c);
+        for (g = 0; o && g < 9; ++g) {
+            if (o->ask(o->self, &np, &pts) != HYQ_NEED_DATA) break;
+            for (i = 0; i < np; ++i) v[i] = rfun(R_AXIS_ELLIPSOID, pts + i * 4, 4);
+            if (o->tell(o->self, v, NULL) != HYQ_OK) break;
+        }
+        if (o && g == 9 && o->ask(o->self, &np, &pts) == HYQ_NEED_DATA && np == 400) {
+            for (i = 0; i < np; ++i) { m0 += pts[i * 4]; m3 += pts[i * 4 + 3]; }
+            m0 /= 400.0; m3 /= 400.0;
+            for (i = 0; i < np; ++i) { v0 += (pts[i * 4] - m0) * (pts[i * 4] - m0); v3 += (pts[i * 4 + 3] - m3) * (pts[i * 4 + 3] - m3); }
+            printf("cmaes lambda=400 axis ellipsoid (1, 1e2, 1e4, 1e6): gen-10 Var(x3)/Var(x0) = %.3e\n", v3 / v0);
+            CHECK(v3 / v0 < 0.05, "F4: covariance adapts within 9 generations of lambda = 400 (Var ratio %.3e)", v3 / v0);
+        } else CHECK(0, "F4: cmaes lambda = 400 run");
+        if (o) o->destroy(o->self);
+    }
+}
+
 int main(void) {
     test_validation();
     test_state_machine(0);
@@ -266,6 +353,7 @@ int main(void) {
         a = run_cobyla(&q, x0, 1000, 0.5, 1e-3);
         CHECK(a.rc == HYQ_OK && a.evals < 1000 && a.best == 3.0, "cobyla flat function terminates by rho reduction (%lu evals)", (unsigned long)a.evals);
     }
+    test_restrike1();
     printf("cmaes_cobyla checks: %ld, failures: %d\n", g_checks, g_fail);
     printf("R011 KILL GATE: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
