@@ -1,0 +1,33 @@
+# Run Summary — `20261224T192903Z-laptop-01-strike-gcc-r2`
+
+- **Target:** `laptop-01` (`odanaci@odanaci-creator-m16-a11ud`)
+- **Round:** `r020a-py-circuit-draw-tap` · **Commit:** `e74f761`
+- **Exit Code:** `0` · **Walltime:** `23.425s`
+- **Command:** `sh ~/hyq_work/r020a_gates.sh`
+
+## Output Tail (<= 45 lines)
+
+```text
+Python 3.10.12
+matplotlib absent (mpl tier skipped)
+libhyq_core: ALL PHASE-0 C99 ACCEPTANCE TESTS PASSED.
+libhyq_core: ALL PHASE-0 C99 ACCEPTANCE TESTS PASSED.
+All library #include boundaries and domain-word firewalls verified clean.
+py_bindings checks: 149, failures: 0
+  matplotlib not installed: mpl tier skipped
+test_draw.py: 148 checks, 0 failures
+test_cal: 517 checks, 0 failures (17.0 s)
+test_cal.py: 67 checks, 0 failures
+  M_8 p=2: <H_C> = -8.377098, ratio 0.9473 (p=0 / uniform 0.5862), decoded z=210 cut cost -9.6 = C_min -9.6, max cut 11.6
+  M_8 p=3: <H_C> = -9.273847, ratio 0.9859 (p=0 / uniform 0.5862), decoded z=180 cut cost -9.6 = C_min -9.6, max cut 11.6
+  exact cover p=3 MIXER_X      : <H_C> = 4.2965 (uniform over all z 10.0000), decoded z=75 C(z) = 0
+  exact cover p=3 MIXER_XY_RING: <H_C> = 6.5276 (uniform over weight 4 7.8571), decoded z=75 C(z) = 0
+test_qaoa: 591 checks, 0 failures
+  M_8 p=2: <H_C> = -7.972753, ratio 0.9299, decoded z=165 (cost -9.6 = C_min)
+  exact cover p=3 XY_RING: <H_C> = 6.2865, decoded z=75 C = 0.0
+test_qaoa.py: 59 checks, 0 failures
+All library #include boundaries and domain-word firewalls verified clean.
+847 files, 1694 links and inputs checked, 1 broken
+links: the only broken link is blueprint.md's absolute /Users/odanaci/.gemini path (exists on the Air only; outside r020a scope)
+exit=0
+```

@@ -169,3 +169,8 @@
 - [20261224T154848Z-laptop-01-restrike1-gcc-omp-asan-lsan](20261224T154848Z-laptop-01-restrike1-gcc-omp-asan-lsan/CONTEXT.md) - laptop-01 (r016-alg-qaoa): restrike1-gcc-omp-asan-lsan [347.823s] (pass)
 - [20261224T154848Z-laptop-02-restrike1-appleclang-asan](20261224T154848Z-laptop-02-restrike1-appleclang-asan/CONTEXT.md) - laptop-02 (r016-alg-qaoa): restrike1-appleclang-asan [194.721s] (pass)
 - [20261224T154848Z-local-restrike1-air-ubsan](20261224T154848Z-local-restrike1-air-ubsan/CONTEXT.md) - local (r016-alg-qaoa): restrike1-air-ubsan [208.344s] (pass)
+- [20261224T192740Z-laptop-01-strike-gcc](20261224T192740Z-laptop-01-strike-gcc/CONTEXT.md) - laptop-01 (r020a-py-circuit-draw-tap): strike-gcc [46.238s] (fail)
+- [20261224T192740Z-laptop-02-strike-appleclang](20261224T192740Z-laptop-02-strike-appleclang/CONTEXT.md) - laptop-02 (r020a-py-circuit-draw-tap): strike-appleclang [44.495s] (fail)
+- [20261224T192740Z-local-strike-air](20261224T192740Z-local-strike-air/CONTEXT.md) - local (r020a-py-circuit-draw-tap): strike-air [14.918s] (pass)
+- [20261224T192903Z-laptop-01-strike-gcc-r2](20261224T192903Z-laptop-01-strike-gcc-r2/CONTEXT.md) - laptop-01 (r020a-py-circuit-draw-tap): strike-gcc-r2 [23.425s] (pass)
+- [20261224T192903Z-laptop-02-strike-appleclang-r2](20261224T192903Z-laptop-02-strike-appleclang-r2/CONTEXT.md) - laptop-02 (r020a-py-circuit-draw-tap): strike-appleclang-r2 [25.925s] (pass)

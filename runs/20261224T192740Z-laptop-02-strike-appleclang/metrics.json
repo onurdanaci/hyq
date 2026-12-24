@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T192740Z-laptop-02-strike-appleclang",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r020a-py-circuit-draw-tap",
+  "commit": "e74f761",
+  "exit_code": 1,
+  "elapsed_seconds": 44.495,
+  "command": "sh ~/hyq_work/r020a_gates.sh"
+}
