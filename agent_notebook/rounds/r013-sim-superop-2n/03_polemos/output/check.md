@@ -1,0 +1,1 @@
+pass: 0 BLOCKER, 1 MEDIUM (non-blocking so_clean 1e-15 boundary, Trap #43), 2 NB; owner-delegated Roofline ruling UPHELD. test_sim 42,875/0, polemos_sim 13/0, polemos_r013_probes 27/0, test-py 149/0 across Air, laptop-01, laptop-02 (+ delftblue 183.1x 10Q @ 24 thr, 12Q fused t5/t1=1.006).

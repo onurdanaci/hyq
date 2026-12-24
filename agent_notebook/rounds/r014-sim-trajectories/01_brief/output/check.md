@@ -1,0 +1,1 @@
+pass: Carbon pre-vetted Phase 6B brief for r014-sim-trajectories (sim/src/trajectories.hpp, cancellation-free dac_p/omc identity-first Kraus, right-whitened DIRECT_PTM Choi Kraus, Honesty Rule #1 flags, bitwise OpenMP reductions, MAX_TRAJ_Q=24, 18Q < 2.0 s gate, <7.1k tokens).

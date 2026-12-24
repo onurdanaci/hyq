@@ -1,0 +1,1 @@
+pass: r013 closed (`status: done`) on 44f410c; 03_polemos PASS (42,875/0 + 13/0 + 27/0 + 149/0 on Air, laptop-01, laptop-02; 183.1x @ 24 thr DelftBlue), Traps #43-#44 promoted. Ready to launch r014-sim-trajectories.

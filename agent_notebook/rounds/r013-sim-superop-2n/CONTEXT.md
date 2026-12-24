@@ -1,7 +1,7 @@
 ---
 title: "r013: Phase 6 Fast Computational-Basis 2n-Qubit Superoperator Engine"
 description: "Implement HYQ_SIM_SUPEROP_2N column-major vec(rho) cache-blocked SIMD Hermitian-mirrored engine in sim/"
-status: briefed
+status: done
 phase: "6"
 target_dir: "sim"
 strike_agent: "claude-opus-hitman"
