@@ -33,6 +33,7 @@ Before claiming a quantum algorithm "converged" or "beat noise," you must compar
 | `RT-QKLS` | Random subspace projection of equal dimension $K$, plus exact classical Krylov reference |
 | `HHL` | Exact classical $A^{-1}b / \|A^{-1}b\|$ fidelity comparison + post-selection survival probability |
 | `QKernel` | Classical RBF / linear kernel SVM & KRR on the exact same train/test split |
+| `QAOA` | Uniform random bitstrings, `p = 0` / random-angle circuit baseline, and 1-flip greedy local search |
 
 Two real bugs proved why this rule is non-negotiable:
 - **Trap #2 (`VQLS`):** Classical history mixing of old trial vectors let *random* circuits solve $Ax = b$ ([Trap #2](../_shared/traps.md)).
@@ -56,6 +57,8 @@ Consequences:
 2. Driving the library from C (`hyq_run`) vs. Python (`ctypes`) yields **bitwise identical** results.
 3. Different optimizer steps always receive independent, reproducible shot noise.
 
+> **ASLR reproducibility trap ([Trap #49](../_shared/traps.md)):** Because `NoisySim` keys Pauli-twirl realizations on `circuit->id`, mixing a raw heap pointer `(uintptr_t)self` into `hyq_circuit.id` leaks OS ASLR addresses into twirl trajectories across subprocess runs. Content-hash `seed`, dimensions, and every scrubbed `hyq_op` field (with `-0.0` canonicalized to `+0.0`) without raw pointer values.
+
 ## 4. Crash-Safe Record / Replay Logs
 
 Running expensive noisy simulations or real QPU jobs is vulnerable to walltime limits and network hiccups. [core.h](../include/hyq/core.h) provides two composable `hyq_backend` wrappers:
@@ -70,5 +73,5 @@ Remember [Trap #20](../_shared/traps.md): when `hyq_result.status < 0`, payload 
 ## Further Reading
 
 - Previous: [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md)
-- Next: [Jupyter Tutorials Landing Card (upcoming `r018`)](jupyter_tutorials/CONTEXT.md)
+- Next: [Jupyter Tutorials (`4.1`–`4.6`)](jupyter_tutorials/CONTEXT.md)
 - Primary specs: [honesty-rules.md](../_shared/honesty-rules.md), [abi-rules.md](../_shared/abi-rules.md), [core.h](../include/hyq/core.h), [traps.md](../_shared/traps.md)

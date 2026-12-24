@@ -97,13 +97,13 @@ flowchart LR
 |---|---|---|---|
 | `core` | `core.h` | everything else | ABI types, `hyq_run`, `record`/`replay`, `zne`, `readout_fix`, `ref_statevector` |
 | `opt` | `core.h`, `opt.h` | `device.h`, `compile.h`, `sim.h`, `alg.h` | `SPSA`, `CMA-ES`, `COBYLA`, `hyq_gauss_newton_step` |
-| `alg` | `core.h`, `opt.h`, `alg.h` | `device.h`, `compile.h`, `sim.h` | `VQE`, `VQLS`, `SKQD`, `RT-QKLS`, `HHL`, `QKernel` |
+| `alg` | `core.h`, `opt.h`, `alg.h`, `qaoa.h` | `device.h`, `compile.h`, `sim.h`, `cal.h` | `VQE`, `VQLS`, `SKQD`, `RT-QKLS`, `HHL`, `QKernel`, `QAOA` ([qaoa.h](../include/hyq/qaoa.h)) |
 | `compile` | `core.h`, `device.h`, `compile.h` | `sim.h`, `alg.h`, `opt.h`, `Python.h` | Qiskit C / TKET routing, folding, twirling, scheduling, DD |
 | `sim` | `core.h`, `device.h`, `sim.h` | `compile.h`, `alg.h`, `opt.h`, `qiskit.h`, `Python.h` | AOT fused SV, PTM, 2n-superop, density matrix, trajectories |
 | `cal` | `core.h`, `device.h`, `sim.h`, `cal.h` | `compile.h`, `alg.h`, `opt.h`, `qiskit.h`, `Python.h` | 4-format calibration parser, pre-fused noisy-gate superops, two-file cache ([cal.h](../include/hyq/cal.h), [cal.py](../py/hyq/cal.py)) |
 | `py` | Python `ctypes` mirrors | direct C++ linkage | Safe Python wrappers with borrow-counted handle lifetimes ([Trap #38](../_shared/traps.md)) |
 
-Crucially, `compile` and `sim` never `#include` each other—they communicate solely through `device.h` (`hyq_native` + `hyq_compile_fn`). `cal` (`r015`) is additive to `HYQ_ABI = 3` (`hyq_cal_bundle` is a forward-declared opaque handle) and plugs its effective `hyq_hardware` view into `compile` and `sim` unchanged. *(Only `qaoa` / `r016` remains planned.)*
+Crucially, `compile` and `sim` never `#include` each other—they communicate solely through `device.h` (`hyq_native` + `hyq_compile_fn`). Both `cal` (`r015`, [cal.h](../include/hyq/cal.h)) and `QAOA` (`r016`, [qaoa.h](../include/hyq/qaoa.h)) are additive headers on frozen `HYQ_ABI = 3`: `cal` exposes an opaque `hyq_cal_bundle` whose effective `hyq_hardware` view plugs into `compile` and `sim` unchanged, while `qaoa.h` includes only `core.h` and `opt.h`.
 
 ## 4. Bit, Gate, and Memory Ownership Rules
 

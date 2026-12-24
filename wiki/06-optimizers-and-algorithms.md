@@ -1,6 +1,6 @@
 # 06 — Optimizers & Hybrid Quantum Algorithms
 
-This chapter introduces the classical optimizers in [opt.h](../include/hyq/opt.h) and all six hybrid quantum algorithm families in [alg.h](../include/hyq/alg.h). *(Note: `QAOA` is a planned/in-progress addition for `r016` and is not yet part of `alg.h`.)*
+This chapter introduces the classical optimizers in [opt.h](../include/hyq/opt.h), the six hybrid quantum algorithm families in [alg.h](../include/hyq/alg.h), and the additive `QAOA` constructor in [qaoa.h](../include/hyq/qaoa.h) (`r016`, shipped on frozen `HYQ_ABI = 3` alongside `cal.h`).
 
 ## 1. Classical Optimizers for Noisy Landscapes (`opt.h`)
 
@@ -18,9 +18,9 @@ Quantum objective functions are noisy (due to finite shots and hardware drift) a
 > - **CMA-ES**'s lazy eigendecomposition schedule counts **evaluations**, not generations, and must check finiteness of $C$ on every generation ([Trap #37](../_shared/traps.md)).
 > - **Never pass a fixed RNG seed** across optimizer steps—otherwise shot noise becomes a frozen landscape that `COBYLA`/`CMA-ES` overfit ([Trap #8](../_shared/traps.md)).
 
-## 2. The Six Hybrid Algorithm Families (`alg.h`)
+## 2. The Seven Hybrid Algorithm Families (`alg.h` + `qaoa.h`)
 
-All six algorithms construct a `hyq_alg` handle that talks exclusively through [core.h](../include/hyq/core.h) requests—never touching `device.h`, `compile.h`, or `sim.h`.
+All seven algorithms construct a `hyq_alg` handle that talks exclusively through [core.h](../include/hyq/core.h) requests—never touching `device.h`, `compile.h`, `sim.h`, or `cal.h`.
 
 ### 1. `VQE` — Variational Quantum Eigensolver (`hyq_vqe_new`)
 - **Goal:** Find the ground-state energy (smallest eigenvalue) of a Pauli Hamiltonian $H = \sum_k c_k P_k$.
@@ -62,8 +62,19 @@ All six algorithms construct a `hyq_alg` handle that talks exclusively through [
   - `HYQ_KERNEL_SWAP_CLASSIFIER`: $n$-copy swap-test Helstrom classifier measuring $\langle Z_a Z_l \rangle$ directly without post-selection. Unlike Gram-matrix kernels, it evaluates training states in coherent superposition (`HYQ_KERNEL_TASK_HELSTROM`) in $O(N_{\text{test}})$ circuits *without* forming an $N \times N$ Gram matrix $K_{ij}$.
 - **Numerical safety:** `clip_psd = 1` projects noisy Gram matrices back onto the positive semidefinite cone; KRR solves in the eigenbasis rather than forming $K + \lambda I$ directly when $\lambda$ is tiny; and off-diagonal duplicate rows $x_i = x_j$ are never snapped to `1.0` on noisy/shot backends ([Trap #34](../_shared/traps.md)).
 
+### 7. `QAOA` — Quantum Approximate Optimization Algorithm (`hyq_qaoa_new`)
+- **Goal:** Minimize a diagonal classical cost Hamiltonian $H_C = \sum_t c_t Z_{z_t}$ (`x == 0`, `1 <= nqubits <= 62`) over bitstrings $z \in \{0, 1\}^n$ using an alternating cost/mixer circuit of depth $p$ (`1 <= depth_p <= HYQ_QAOA_MAX_DEPTH = 65536`; `nparams = 2p`: $\gamma_0 \dots \gamma_{p-1}, \beta_0 \dots \beta_{p-1}$).
+- **Additive ABI:** Lives in [qaoa.h](../include/hyq/qaoa.h) on frozen `HYQ_ABI = 3` (alongside `cal.h`), borrowing the caller's `hyq_opt` without destroying it.
+- **Diagonal cost lowering & twirling:** Each diagonal term lowers to `RZ` (1-local), `RZZ` (2-local), or a CNOT-ladder `Z...Z` (higher weight). Because `RZZ` is non-Clifford, Pass 1 decomposes `RZZ` into Clifford 2Q + 1Q before Pauli twirling ([Trap #14](../_shared/traps.md)).
+- **Two mixers (`hyq_qaoa_options.mixer_kind`):**
+  - `HYQ_QAOA_MIXER_X` *(default)*: prepares $|+\rangle^{\otimes n}$ and applies $\prod_q R_X(2\beta_\ell)$.
+  - `HYQ_QAOA_MIXER_XY_RING`: prepares `init_bitstring` with `X` gates and applies even-then-odd ring bonds $\exp(-i\beta_\ell (X_a X_b + Y_a Y_b)/2)$, conserving Hamming weight ($n \ge 2$). Starting from an answer-blind Néel state `0x55` avoids the `0x0F` $\beta = 0$ stationary trap where domain walls never mix at small initial angles.
+- **Bitstring decoding (`HYQ_COUNTS`):** Setting `final_sample_shots > 0` runs one final `HYQ_COUNTS` batch at the best angles and reports `values[0]` (best $\langle H_C \rangle$), `values[1]` (best sampled bitstring as `double`, **exact for `nqubits <= 53`**), and `values[2]` (its classical cost $C(z)$ via `hyq_qaoa_eval_cost`).
+- **Validated highlights (`M_8` / Exact-Cover):** Achieves `0.9473` / `0.9859` approximation ratios, recovers optimal `z* = 75`, and preserves Hamming weight under `XY_RING` with subspace leakage `<= 2.5e-32`.
+- **Gate-angle overflow guard ([Trap #48](../_shared/traps.md)):** Checking only `isfinite(coeff)` and `isfinite(theta[k])` lets `2 * c * theta` (e.g., `RX(2 * beta_l)` at `beta_l = 9e307`) overflow to `+-Inf`, turning `cos/sin(+-Inf)` into `NaN` and collapsing 100% of Z-basis shots to `|11...1>` with `HYQ_OK`. `hyq_qaoa_new` rejects `!isfinite(2 * coeff)` by returning `NULL` at construction (`alg/src/qaoa.c:442`), whereas `!isfinite(max_sc * gamma)` / `!isfinite(2 * beta)` returns `HYQ_E_NUMERIC` during `next()`/`feed()` before calling the backend.
+
 ## Further Reading
 
 - Previous: [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md)
 - Next: [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md)
-- Primary specs: [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [traps.md](../_shared/traps.md)
+- Primary specs: [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h), [traps.md](../_shared/traps.md)

@@ -2,7 +2,7 @@
 
 Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 ABI headers and shared mathematical specs. Every chapter starts with physical or algorithmic intuition, builds up through small worked examples, and cites the exact `hyq` header symbols and [known traps](../_shared/traps.md) that protect the codebase.
 
-> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`) plus the additive calibration library `cal` (`r015`, [cal.h](../include/hyq/cal.h) + [cal.py](../py/hyq/cal.py)), which is now live. Only `QAOA` (`qaoa`, planned for `r016`) remains upcoming/in-progress and is not documented as a finalized API here.
+> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`) plus the two additive libraries now live: calibration parsing `cal` (`r015`, [cal.h](../include/hyq/cal.h) + [cal.py](../py/hyq/cal.py)) and `QAOA` (`r016`, [qaoa.h](../include/hyq/qaoa.h)).
 
 ## Inputs
 
@@ -10,7 +10,7 @@ Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 A
 - [Pre-Simulation Gate & Noise-Channel Fusion Algebra](../_shared/noise-math.md)
 - [Scientific Honesty & Benchmark Control Rules](../_shared/honesty-rules.md)
 - [Known Traps Ledger](../_shared/traps.md)
-- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [cal.h](../include/hyq/cal.h)
+- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [cal.h](../include/hyq/cal.h), [qaoa.h](../include/hyq/qaoa.h)
 
 ## Guided Reading Roadmap
 
@@ -33,9 +33,9 @@ flowchart LR
 | [03 — Noise Physics & Complete Positivity](03-noise-physics-and-cp.md) | Amplitude damping ($T_1$), dephasing ($T_2$ vs. $T_2^*$), thermal excitation ($p_e$), 1Q/2Q depolarizing, `ibmq_ourense` CP floor, `CP_STRICT` vs. `CLIP_AER` vs. `RESCALE_TIME` | [noise-math.md](../_shared/noise-math.md), [sim.h](../include/hyq/sim.h) |
 | [04 — Simulators: SV, PTM, Superop & Trajectories](04-simulators-sv-ptm-superop-traj.md) | Memory scaling & math of `NATIVE_SV`, `DENSITY_MAT`, `PTM_PAULI`, `SUPEROP_2N`, and `TRAJECTORIES`; why PTM shines for Pauli expectations while `vec(rho)` and trajectories shine for sampling | [sim.h](../include/hyq/sim.h), [noise-math.md](../_shared/noise-math.md) |
 | [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md) | Pauli twirling's 15 distinct rates, ZNE folding & equal-shot variance penalty, DD $T_2$ vs. $T_2^*$, spectator idles, readout mitigation on `AVERAGES` vs. `COUNTS`, Krylov degradation | [core.h](../include/hyq/core.h), [compile.h](../include/hyq/compile.h), [traps.md](../_shared/traps.md) |
-| [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, and `QKernel` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h) |
+| [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, `QKernel`, and `QAOA` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h) |
 | [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) | Honesty flags (`EXACT`, `SYNTHETIC_SHOTS`, `MITIGATED`, `ZNE_FALLBACK`), equal-budget classical controls, keyed stateless RNG, record/replay logs | [honesty-rules.md](../_shared/honesty-rules.md), [core.h](../include/hyq/core.h) |
-| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | Upcoming `r018` 6-notebook hands-on series (`4.1`–`4.6`) and 8-arm ZNE/DD/Twirl ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
+| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | Roadmap v2 6-notebook hands-on series (`4.1`–`4.6`) in `jupyter_tutorials/` and 8-arm ZNE/DD/Twirl ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
 
 ## Suggested Paths by Reader
 

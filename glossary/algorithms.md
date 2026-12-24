@@ -113,3 +113,32 @@ hyq_alg *hyq_qkernel_new(const hyq_circuit *feature_map, const double *X_row_maj
   - `HYQ_KERNEL_TASK_KRR` / `HYQ_KERNEL_TASK_SVM`: `nvalues = (n_train < nsamples) ? (nsamples - n_train) : n_train` (predictions on test split, or training rows if `n_train == nsamples`); `error` = training RMSE (`KRR`) or training misclassification rate (`SVM`).
   - `HYQ_KERNEL_TASK_HELSTROM`: `nvalues = (n_train < nsamples) ? (nsamples - n_train) : n_train` (`<Z_anc Z_label>` expectations); `error` = max per-point shot std-error (`0.0` if `shots_per_entry == 0`).
 - Classical controls in acceptance/examples: exact stdlib Gram + KRR, classical RBF KRR/SVM, linear KRR/SVM, 1-NN, and majority-class accuracy.
+
+### QAOA (`qaoa.h`, additive on `HYQ_ABI = 3`)
+
+Source: [qaoa.h](../include/hyq/qaoa.h) (`r016`). Includes only `core.h` and `opt.h`; pure C99 and C++17 clean. Never includes `device.h`, `compile.h`, `sim.h`, or `cal.h`.
+
+- Constant: `#define HYQ_QAOA_MAX_DEPTH 65536` (keeps `2 * p` and op count far from `int32` / `size_t` overflow).
+
+| Mixer Enum | Value | Description |
+|---|---:|---|
+| `HYQ_QAOA_MIXER_X` | `1` | `|+>^n` init, mixer $\prod_q R_X(2\beta_\ell) = \exp(-i \beta_\ell \sum_q X_q)$ |
+| `HYQ_QAOA_MIXER_XY_RING` | `2` | X-prepared `init_bitstring`, mixer over even-then-odd ring bonds `(a, b)` of $\exp(-i \beta_\ell (X_a X_b + Y_a Y_b)/2)$: conserves Hamming weight; requires `nqubits >= 2` |
+
+```c
+void     hyq_qaoa_options_init(hyq_qaoa_options *opts);
+hyq_alg *hyq_qaoa_new(int32_t nqubits, const hyq_observable *cost_H,
+                      const hyq_qaoa_options *opts, hyq_opt *opt);
+double   hyq_qaoa_eval_cost(int32_t nqubits, const hyq_observable *cost_H, uint64_t bitstring);
+```
+
+- `hyq_qaoa_options` fields & `hyq_qaoa_options_init` defaults: `size_t struct_size`, `int32_t depth_p` (default `2`, valid `1 <= p <= HYQ_QAOA_MAX_DEPTH`; `nparams = 2 * p`, `theta = (gamma_0..gamma_{p-1}, beta_0..beta_{p-1})`), `int32_t mixer_kind` (default `HYQ_QAOA_MIXER_X`), `uint64_t init_bitstring` (default `0`; `XY_RING` initial state, ignored for `X`), `uint64_t shots_per_eval` (default `0` => exact `<H_C>` with `HYQ_FLAG_EXACT`; `> 0` => shot-sampled mean + variance), `uint64_t final_sample_shots` (default `0` => no decode; `> 0` => one `HYQ_COUNTS` item at best angles to decode best bitstring), `uint64_t seed` (default `0`; mixed into circuit ids).
+- Validation & numeric guards: `cost_H` must be diagonal (every term `x == 0`, `z` bits `< nqubits`, finite `coeff`); `1 <= nqubits <= 62`; the optimizer `opt` is borrowed (never destroyed) and must ask points of dimension `2 * depth_p`. Returns `NULL` on invalid input, including `!isfinite(2 * coeff)` at construction (`alg/src/qaoa.c:442`). During `next()`/`feed()`, `!isfinite(max_sc * gamma)` or `!isfinite(2 * beta)` returns `HYQ_E_NUMERIC`.
+- `hyq_qaoa_eval_cost`: computes classical $C(z) = \sum_t c_t (-1)^{\mathrm{popcount}(z \mathbin{\&} z_t)}$; returns `NAN` on invalid input (non-diagonal, out-of-range bits, non-finite coefficients, `bitstring >= 2^nqubits`, `nqubits` outside `[1, 62]`).
+- `hyq_report`: `nvalues = 3 + 2 * p`:
+  - `values[0]` = best expected cost `<H_C>` (identity offset included)
+  - `values[1]` = best sampled bitstring as `double` (`-1.0` when `final_sample_shots == 0`; exact for `nqubits <= 53`)
+  - `values[2]` = its classical cost `C(z)` (`0.0` when `final_sample_shots == 0`)
+  - `values[3 .. 3+p-1]` = `gamma[0..p-1]` at the best point
+  - `values[3+p .. 3+2*p-1]` = `beta[0..p-1]` at the best point
+  - `error` = `0.0` (exact) or `sqrt(var)` of the best expected cost (`shots_per_eval > 0`).

@@ -3,7 +3,7 @@
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
 Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py).
 
-For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). Only `qaoa` (`r016`) remains upcoming.
+For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
 ## 1. `_abi.py` — Library Loader & ABI Safety
 
@@ -66,6 +66,8 @@ All C-backed objects inherit from `Handle`, which implements borrow counting, de
 | `RTQKLS(A, b_prep, **options)` | Wraps `hyq_rtqkls_new`. |
 | `HHL(A, b_prep, **options)` | Wraps `hyq_hhl_new`. |
 | `QKernel(feature_map, X, y=None, sample_weights=None, **options)` | Wraps `hyq_qkernel_new`; validates row count, `nparams`, `len(y)`, and `len(sample_weights)`. |
+| `QAOA(nqubits, cost_H, opt, *, depth_p=2, mixer_kind=HYQ_QAOA_MIXER_X, init_bitstring=0, shots_per_eval=0, final_sample_shots=0, seed=1)` | Wraps `hyq_qaoa_new` ([qaoa.h](../include/hyq/qaoa.h)); checks `opt.n == 2 * depth_p`, borrow-counts `opt` (Trap #38), and exposes `unpack(report) -> dict` (`best_expected_cost`, `best_bitstring`, `best_sampled_cost`, `gamma`, `beta`). Also exports `HYQ_QAOA_MIXER_X`, `HYQ_QAOA_MIXER_XY_RING`, `HYQ_QAOA_MAX_DEPTH`, and `HyqQaoaOptions` (import-time layout check against `struct_size`). |
+| `qaoa_eval_cost(nqubits, cost_H, bitstring) -> float` | Wraps `hyq_qaoa_eval_cost`; raises `ValueError` if C returns `NAN`. |
 | `run(alg, backend, budget=None) -> Report` | Calls C `hyq_run` (`budget` may be `None`, a dict with `max_circuits`/`max_shots`/`max_seconds`, or `HyqBudget`). Raises `HyqError` on `rc < 0`. |
 | `run_python_loop(alg, backend, budget=None) -> Report` | Pure-Python mirror of `hyq_run` reproducing ABI checks, quoting, pre/post budget checks, reply validation, and `uint64` overflow checks. |
 
