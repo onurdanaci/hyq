@@ -8,6 +8,87 @@ Nothing outside `py/` was touched. The code is stdlib-only and runs on Python �
 
 **Verdict: `pass`.** `make all && make test-py` gives **102 checks / 0 failures** on Air, laptop-01 (Linux GCC + OpenMP) and laptop-02 (macOS Clang).
 
+## 0. Re-strike 1: Carbon's `03_polemos` findings
+
+**Re-strike verdict: `pass`.**
+- `make test-py` gives **149 / 0** (102 before) on Air (Python 3.12), laptop-01 (3.10) and laptop-02 (3.9).
+- `test_polemos_py.py` gives **90 hold / 1 broken** on all three hosts. I dispute the remaining check; see R1.3.
+
+### R1.1 Fixes (`py/hyq/` only)
+
+| Finding | Fix | Regression in `test_py_bindings.py::restrike1` |
+|---|---|---|
+| **BLOCKER-1** UAF when a borrowed handle is closed | New `Handle` base for `Backend`, `Compiler`, `HyqOpt` and `Algorithm`. It counts borrowers (`ZNE`, `ReadoutFix`, `Record` and `Replay` retain their inner backend, `NoisySim` its `Compiler`, `VQE` its optimizer). `close()` marks the handle closed at once. `.ptr` raises `ValueError` if the handle *or any dependency* is closed. The C destroy is deferred until the last borrower is destroyed, so any close or GC order is safe. A closed `PythonQpuBackend` also refuses calls that come straight from C (`HYQ_E_BACKEND`). | closing the inner backend, compiler or optimizer while borrowed: destroy is deferred, the outer `run` raises, and the destroy runs after the borrower closes; the closed adapter refuses direct C calls |
+| **BLOCKER-2** unvalidated lengths | `ReadoutFix`: `len(ro_u) == len(ro_d) == nqubits`. `_publish` checks per item kind against the request: AVERAGES needs mean and var with exactly `nobs` entries; COUNTS needs keys and counts given together; EXACT_STATE needs exactly 2·2ⁿ doubles. Keys, counts and cost counters must be uint64 values with no wrap. `HyqOpt.tell` checks the length of the last ask batch (and rejects a tell with no ask). `VQLS`: `len(b) == nrows`. `QKernel`: `len(y) == nsamples`, `len(sample_weights) == n_train` (or `nsamples` when `n_train` is 0), and `nfeatures == feature_map.nparams`. `Csr`: `row_ptr[0] = 0`, non-decreasing, `col_ind` in range, `nrows` and `ncols` ≥ 1. | 14 checks, including a hand-built **nobs = 3** AVERAGES request with a 1-entry mean (rejected) and an exact 3-entry payload (accepted) |
+| **BLOCKER-3** circuit angles | Gate methods dispatch by the exact ABI arity (`ARITY`): qubits first, then angles, and an `int` in an angle position is an angle. `pauli_rot(t, x=, z=)` is supported. A wrong operand count raises `TypeError`. `Circuit.add` initializes every unused `a[k]` to `param = -1` (constant 0). | `ry(0, 1)` gives ⟨Z⟩ = cos 1; arity checks for u3, h, pauli_rot and rzz; unused slots have `param = -1` |
+| **BLOCKER-4** loop parity and budget | `run_python_loop` now mirrors `hyq_run`: <ul><li>vtable `abi` check → `E_ARG`;</li><li>`max_seconds < 0` or NaN → `E_ARG`;</li><li>`quote` is called whenever the backend has one, **even without a budget** (measured against C: a raising quote with no budget gives −4 in C);</li><li>quote seconds must be finite and ≥ 0, else `E_BACKEND`;</li><li>pre-request budget check;</li><li>a post-run check of the totals → `E_BUDGET`;</li><li>uint64 overflow → `E_BACKEND`.</li></ul> The `_budget` dict accepts only `max_circuits` and `max_shots` (integers ≥ 0) and `max_seconds` (finite ≥ 0); unknown keys and negative values raise `ValueError`. A raw `HyqBudget` passes through unchanged, so C sees exactly what the caller built. | 9 error-path cases compared on **(rc, circuits, shots, 2q)** between C and Python, all identical: the 8 listed below plus a vtable `abi = 99` |
+| **MEDIUM-1** | `LIB_ABI != HYQ_ABI` is checked before calling the probe's `destroy` (a mismatched probe is leaked, not called). | probe holds |
+| **MEDIUM-2** | Physical ranges: `T1`, `T2`, `T2star` > 0; `freq_ghz`, `t1`, `t2` ≥ 0; `eps1`, `eps2`, `ro_u`, `ro_d` in [0, 1]. Other rules: an empty native set is rejected; duplicate **directed** couplers are rejected (the IBM configs list both directions with distinct CX calibrations); JSON `null` is accepted for the optional `freq_ghz`, `T2star`, `gst_ptm1` and `gst_ptm2` (pointer stays NULL) and rejected for required keys. `temperature_k ≤ 0` remains valid. | 7 checks |
+| **MEDIUM-3** | `fill_options` validates by field type: unsigned fields reject negatives (no modulo-2⁶⁴ wrap), int32 fields are range-checked, pointer fields cannot be set as options, and unknown names raise `TypeError`. Cost and key/count wrap is covered under BLOCKER-2, and `Csr` under BLOCKER-2. | 2 checks |
+| **MEDIUM-4** | New `promote_log(part, log)`: an atomic `os.replace` that happens only when the re-recorded part is strictly larger, so a second crash during a resume can never shrink the log. `Record`'s docstring gives the resume pattern. Gate 3 (B) now uses it. Carbon's multi-crash probe holds. | gate 3 (B) |
+| **NB-1** | A successful `run` or `quote` resets the error text to "no error". | 1 check |
+| **NB-2** | `Report.from_json` rejects `NaN`, `Infinity` and `-Infinity` (`parse_constant`). | 1 check |
+| NB-3 (`-0.0` hash) | Not changed. It is a harmless cache miss, as the audit says. | — |
+
+Error-path cases in the parity table (each identical on **(rc, circuits, shots, 2q)**):
+- raw `HyqBudget(max_seconds = -1)`;
+- quote seconds NaN with no budget;
+- quote seconds −5;
+- quote seconds +Inf;
+- quote raises with no budget;
+- post-run seconds over budget;
+- under-quoted circuits;
+- uint64 overflow.
+
+### R1.2 Honesty (MEDIUM-5)
+
+**Gate 5: full stack, ourense, 5 qubits.** Identical on all 3 hosts.
+- Split: 2 training rows and 4 test rows. The test labels are known by construction: each test row lies in the cluster of training row 0 (+1) or training row 1 (−1).
+- Control: classical 1-nearest-neighbour on the same split.
+
+| Arm | Contrast a | Accuracy (4 test rows) | circuits | shots | 2q gates | flags | QPU-equivalent |
+|---|---|---|---|---|---|---|---|
+| exact (`RefStatevector`) | 1 | 1.00 | 4 | 0 | — | EXACT | no |
+| noiseless `NoiselessSim` | 1.000000000000000 | 1.00 | — | — | — | EXACT | no |
+| noisy, analytic (`shots = 0`) | 0.7428 | 1.00 | 4 | 0 | 88 | EXACT | no |
+| ZNE(1, 3, 5) Richardson, analytic | 0.8922 | 1.00 | 12 (3×) | 0 | 792 (9×) | EXACT\|MITIGATED | no |
+| **equal shots:** unmitigated, 3,600 per entry | 0.7458 ± 0.0163 | — | 4 | 14,400 | 88 | — | yes |
+| **equal shots:** ZNE, 3 × 1,200 per entry | 0.7621 ± 0.0647 | — | 12 | 14,400 | 792 | MITIGATED | yes |
+| classical 1-NN control | — | **1.00** | — | — | — | — | — |
+
+What this shows:
+- **No quantum advantage.** The classical control is also perfect on this toy split. The gate shows that the stack works and that the noise model reduces the contrast.
+- **ZNE costs more variance than it saves.** At an equal shot budget, ZNE's standard error is 4.0× larger, which is the Richardson variance penalty: Σw² · 3 = 15.66 in variance. Its gain in contrast (0.762 vs 0.746) is well inside one standard error. The analytic ZNE gain (0.89) is not achievable at this budget.
+- **Untwirled and clipped.** The ZNE is untwirled (Trap #14), and the noise channels are clipped to be CP with `CP_CLIP_AER` (Trap #6). The test now asserts both the equal-budget penalty (ZNE error > 2× unmitigated) and `qpu_equivalent == False` for the analytic arms.
+
+**Gate 2: metric context.** Gate 2 is a parity gate. Its configurations are deliberately tiny and under-converged, and they make no claim about solution quality.
+- **VQE.** ⟨H⟩ = +0.75 after 40 SPSA evaluations at 500 shots per group. The exact ground energy is **−1.418034**: H = Z₀Z₁ + 0.5 X₁ − 0.3 Z₀ conserves Z₀, so E_min = −0.3 − √1.25. The VQE runs driven by CMA-ES (48 evals) and COBYLA (40) are parity checks only.
+- **QKernel, HHL, SKQD.** The value layouts are not documented in the frozen headers, and other rounds are do-not-load for this stage. So no accuracy, post-selection survival or subspace-coverage figure is claimed here; the values are compared only bitwise, C against Python.
+
+Cross-host cost and flags for Gate 2 (identical on Air, laptop-01 and laptop-02):
+
+| Alg | circuits | shots | 2q | flags | converged |
+|---|---|---|---|---|---|
+| VQE | 82 | 41,000 | 41 | 2 | 1 |
+| VQLS | 14 | 0 | 0 | 3 | 1 |
+| SKQD | 3 | 1,500 | 6 | 2 | 1 |
+| RTQKLS | 42 | 42,000 | 140 | 2 | 1 |
+| HHL | 9 | 18,000 | 284 | 2 | 1 |
+| QKernel | 14 | 4,200 | 0 | 2 | 1 |
+
+Only floating-point outputs differ across hosts, and only in the last ulps on laptop-01: the SKQD error is 3.377e-16 on the Macs and 3.527e-16 on Linux, plus the earlier §3.2 values. Costs, flags and `converged` never differ.
+
+### R1.3 The remaining probe check: a mistaken premise, which I dispute
+
+`test_polemos_py.py:306-315` ("`_publish` rejects len(mean) < nobs") builds an **exact** VQE (`shots_per_group = 0`) with a 3-term Hamiltonian. It answers each item with `mean = [0.1]` and expects an out-of-bounds rejection. But in exact mode VQE measures ⟨H⟩ as **one** observable:
+- every item in that run has `nobs = 1` and `obs[0].nterms = 3`, measured with `group_commuting` 0 and 1;
+- so a 1-entry mean is the correct length, and no out-of-bounds read exists;
+- rejecting it would break every valid adapter.
+
+The guard itself works. A hand-built request with **nobs = 3** and a 1-entry mean is rejected with `ValueError`, while an exact 3-entry payload is accepted (`restrike1`, "_publish rejects short mean for nobs = 3"). Suggested probe correction: use a request whose items have nobs = 3, such as the one in `restrike1`.
+
+Runs: [laptop-01 re-strike 1](../../../../../runs/20261224T001941Z-laptop-01-restrike1-py-gcc/summary.md) · [laptop-02 re-strike 1](../../../../../runs/20261224T001941Z-laptop-02-restrike1-py-clang/summary.md) · Air local: `make test-py` 149/0, probe 90/1 (the same one check), `check_boundaries` clean, no banned words.
+
 ## 1. Design
 
 - **`_abi.py`**

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import gc
 import json
+import math
 import os
 import re
 import struct
@@ -14,13 +15,16 @@ from pathlib import Path
 import hyq
 from hyq import (CMAES, COBYLA, HHL, RTQKLS, SKQD, SPSA, VQE, VQLS, ZNE, Circuit, Compiler, Csr, Hardware, HyqError,
                  NoiselessSim, NoisySim, Observable, PythonQpuBackend, QKernel, ReadoutFix, Record, RefStatevector,
-                 Replay, Report, TransientBackendError, forward_to, param, run, run_python_loop)
+                 Replay, Report, TransientBackendError, forward_to, param, promote_log, run, run_python_loop)
+from hyq.backends import ItemResult
+from hyq.report import Cost
 from hyq import _abi
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = ROOT / "hardware_configs"
 CONFIGS = ("ibmq-ourense-2019-09-29", "synthetic-heron-14q", "synthetic-eagle-14q")
 CHECKS = FAILS = 0
+U64 = (1 << 64) - 1
 
 
 def check(ok: bool, msg: str) -> None:
@@ -111,8 +115,8 @@ def gate2_parity() -> None:
         same = fp[0] == fp[1]
         check(same, "%s: C and Python loops bitwise identical" % name)
         check(len(rep.values) > 0 and rep.cost.circuits > 0, "%s: non-trivial report" % name)
-        print("  %-8s nvalues %3d  circuits %4d  shots %6d  flags %2d  converged %d  error %-11s values[0] %-22r %s"
-              % (name, len(rep.values), rep.cost.circuits, rep.cost.shots, rep.flags, rep.converged,
+        print("  %-8s nvalues %3d  circuits %4d  shots %6d  2q %5d  flags %2d  converged %d  error %-11s values[0] %-22r %s"
+              % (name, len(rep.values), rep.cost.circuits, rep.cost.shots, rep.cost.two_qubit_gates, rep.flags, rep.converged,
                  "%.3e" % rep.error, rep.values[0], "IDENTICAL" if same else "DIFFER"))
     for cls, kw in ((CMAES, {"max_evals": 48, "seed": 9}), (COBYLA, {"max_evals": 40})):
         fp = []
@@ -200,12 +204,12 @@ def gate3_resume(tmp: Path) -> None:
     rec3 = Record(rp2, part)
     r2 = run(mk_vqe(), rec3)
     rec3.close(); rp2.close(); rec2.close()
-    os.replace(part, log2)
+    check(promote_log(part, str(log2)), "promote_log: re-recorded part (longer) replaces the log")
     n_live = live2.calls
     with Replay(str(log2)) as only:  # no fallback: the full log must cover the whole run
         r3 = run(mk_vqe(), only)
     check(fingerprint(r2) == fingerprint(r0) and fingerprint(r3) == fingerprint(r0),
-          "Record(Replay(log, live), part) + os.replace: bitwise equal, and the merged log replays alone")
+          "Record(Replay(log, live), part) + promote_log: bitwise equal, and the merged log replays alone")
     check(live2.calls == n_live and live2.ids == ref_live.ids, "(B): live calls = %d, no re-execution" % len(live2.ids))
     qpu2.close()
     print("gate 3: %d requests; crash at request %d; resume served %d from the log and %d live; bitwise equal"
@@ -314,6 +318,18 @@ def contrast(z, ref) -> float:
     return sum(a * b for a, b in zip(z, ref)) / sum(b * b for b in ref)
 
 
+TRUTH = [1.0, -1.0, 1.0, -1.0]  # test rows XS[2:] lie in the clusters of train rows 0 (+1) and 1 (-1) by construction
+
+
+def cost_str(r: Report) -> str:
+    return "circuits %d, shots %d, 2q %d, flags %s, qpu_equivalent %s" % (
+        r.cost.circuits, r.cost.shots, r.cost.two_qubit_gates, "|".join(r.flag_names) or "-", r.qpu_equivalent)
+
+
+def accuracy(z) -> float:
+    return sum((v > 0) == (t > 0) for v, t in zip(z, TRUTH)) / len(TRUTH)
+
+
 def gate5_full_stack() -> None:
     with RefStatevector(1) as be:
         exact = run(swap_alg(), be)
@@ -325,6 +341,9 @@ def gate5_full_stack() -> None:
         noisy = run(swap_alg(), ns)
         with ZNE(ns, (1, 3, 5), _abi.HYQ_ZNE_RICHARDSON) as zne:
             mit = run(swap_alg(), zne)
+            # equal-shot-budget comparison: 3600 shots per entry unmitigated vs 3 folds x 1200 shots under ZNE
+            sh_raw = run(swap_alg(3600), ns)
+            sh_zne = run(swap_alg(1200), zne)
         ro = ReadoutFix(ns, list(hw.struct.ro_u[:5]), list(hw.struct.ro_d[:5]), 5)
         ro.close()
     a_nl, a_noisy, a_zne = contrast(nl.values, exact.values), contrast(noisy.values, exact.values), \
@@ -336,10 +355,190 @@ def gate5_full_stack() -> None:
     check(all((n > 0) == (x > 0) for n, x in zip(noisy.values, exact.values)), "noisy signs still classify correctly")
     check(mit.flags & _abi.HYQ_FLAG_MITIGATED and abs(a_zne - 1.0) < abs(a_noisy - 1.0),
           "ZNE(1,3,5) restores contrast: a = %.4f" % a_zne)
+    check(not noisy.qpu_equivalent and not mit.qpu_equivalent, "analytic noisy arms are flagged EXACT (not QPU-equivalent)")
+    check(sh_raw.cost.shots == sh_zne.cost.shots and sh_raw.error > 0.0 and sh_zne.error > 2.0 * sh_raw.error,
+          "equal shot budget: ZNE std-error %.4f > 2x unmitigated %.4f (Richardson variance penalty)"
+          % (sh_zne.error, sh_raw.error))
+    # classical control on the same split: nearest training point (Euclidean) labels each test row
+    nn = [YS[min((0, 1), key=lambda m: sum((a - b) ** 2 for a, b in zip(XS[m], XS[t])))] for t in range(2, 6)]
     print("gate 5: py -> Compiler -> NoisySim(PTM_PAULI, CP_CLIP_AER, ibmq-ourense) -> QKernel SWAP_CLASSIFIER (5Q)")
     print("  exact <Z_a Z_l> %s" % ["%.4f" % v for v in exact.values])
     print("  noisy <Z_a Z_l> %s" % ["%.4f" % v for v in noisy.values])
     print("  contrast a: noiseless %.15f | noisy %.4f | ZNE(1,3,5) %.4f" % (a_nl, a_noisy, a_zne))
+    print("  accuracy vs cluster truth (4 test rows): exact %.2f | noisy %.2f | ZNE %.2f | classical 1-NN control %.2f"
+          % (accuracy(exact.values), accuracy(noisy.values), accuracy(mit.values), accuracy(nn)))
+    print("  cost noisy analytic : %s" % cost_str(noisy))
+    print("  cost ZNE analytic   : %s" % cost_str(mit))
+    print("  equal shots 3600/entry: unmitigated a = %.4f +- %.4f (%s)" % (contrast(sh_raw.values, exact.values),
+                                                                       sh_raw.error, cost_str(sh_raw)))
+    print("                          ZNE 3x1200   a = %.4f +- %.4f (%s)" % (contrast(sh_zne.values, exact.values),
+                                                                         sh_zne.error, cost_str(sh_zne)))
+
+
+# ------------------------------------------------------------------ re-strike 1 regressions (03_polemos findings)
+def restrike1() -> None:
+    # BLOCKER-1: close() while borrowed defers the C destroy; use through the wrapper raises; no UAF in any order
+    inner = RefStatevector(1)
+    z = ZNE(inner)
+    inner.close()
+    check(inner.closed and inner._raw is not None, "borrowed close(): logically closed, C destroy deferred")
+    check(raises(ValueError, run, mk_vqe(), z) is not None, "wrapper over a closed inner refuses to run")
+    z.close()
+    check(inner._raw is None, "last borrower closed -> deferred destroy ran")
+    hw = Hardware.from_json(CFG / CONFIGS[0])
+    comp = Compiler(hw)
+    ns = NoisySim(hw, comp, cp_policy=_abi.HYQ_CP_CLIP_AER)
+    comp.close()
+    check(raises(ValueError, run, swap_alg(), ns) is not None and comp._raw is not None,
+          "NoisySim refuses to run after its Compiler was closed (compiler kept alive)")
+    ns.close()
+    check(comp._raw is None, "Compiler destroyed after NoisySim")
+    opt = SPSA([0.1, 0.2], max_evals=8)
+    c = Circuit(2, 2).ry(0, param(0)).ry(1, param(1))
+    v = VQE(c, Observable([("ZZ", 1.0)]), opt, shots_per_group=50)
+    opt.close()
+    with RefStatevector(1) as be:
+        check(raises(ValueError, run, v, be) is not None, "VQE refuses to run after its optimizer was closed")
+    v.close()
+    q = PythonQpuBackend(forward_to(RefStatevector(1)))
+    zq = ZNE(q)
+    q.close()
+    rq = []
+    for _ in range(2):  # through C directly as well: the adapter itself refuses when closed
+        out = ctypes.POINTER(_abi.HyqReply)()
+        rq.append(q._vt.run(None, None, ctypes.byref(out)))
+    check(rq == [_abi.HYQ_E_BACKEND] * 2 and "closed" in q._err_buf.value.decode(), "closed adapter refuses C calls")
+    zq.close()
+    # BLOCKER-2: lengths validated before any pointer reaches C
+    with RefStatevector(1) as be:
+        check(raises(ValueError, ReadoutFix, be, [0.01], [0.02], 5) is not None, "ReadoutFix length check")
+    bell = Circuit(2, 0).h(0).cx(0, 1)
+    obs3 = [Observable([("ZI", 1.0)]), Observable([("IZ", 1.0)]), Observable([("ZZ", 1.0)])]
+    oarr = (_abi.HyqObservable * 3)(*[o._obs for o in obs3])
+    it3 = _abi.HyqItem(circuit=bell.ptr, theta=None, tail=None, kind=_abi.HYQ_AVERAGES, fold=1, shots=0, nobs=3,
+                       obs=ctypes.cast(oarr, ctypes.POINTER(_abi.HyqObservable)))
+    req3 = _abi.HyqRequest(id=5, nitems=1, items=ctypes.pointer(it3))
+    for res, what in (([ItemResult(mean=[0.1], var=[0.01])], "short mean for nobs = 3"),
+                      ([ItemResult(mean=[0.1] * 3)], "missing var"),
+                      ([ItemResult(mean=[0.1] * 3, var=[0.0] * 3, counts=[1])], "counts without keys"),
+                      ([ItemResult(mean=[0.1] * 3, var=[0.0] * 3, keys=[-1], counts=[1])], "negative key")):
+        with PythonQpuBackend(lambda req, res=res: (res, Cost(1, 0, 0, 0.0))) as qb:
+            rc, _ = qb.run_raw(ctypes.pointer(req3))
+            check(rc == _abi.HYQ_E_BACKEND and "ValueError" in qb.error(), "_publish rejects " + what)
+    with PythonQpuBackend(lambda req: ([ItemResult(mean=[0.1] * 3, var=[0.0] * 3)], Cost(1, 0, 0, 0.0))) as qb:
+        rc, rep = qb.run_raw(ctypes.pointer(req3))
+        check(rc == 0 and rep.contents.results[0].mean[2] == 0.1, "_publish accepts exact nobs = 3 payload")
+    with PythonQpuBackend(lambda req: ([ItemResult(mean=[0.1] * 3, var=[0.0] * 3)], Cost(-1, 0, 0, 0.0))) as qb:
+        rc, _ = qb.run_raw(ctypes.pointer(req3))
+        check(rc == _abi.HYQ_E_BACKEND, "_publish rejects negative cost counters")
+    check(raises(ValueError, VQLS, Csr.from_dense([[2.0, 0.0], [0.0, 1.0]]), [1.0]) is not None, "VQLS len(b)")
+    check(raises(ValueError, QKernel, FM(), X6, Y6[:3]) is not None, "QKernel len(y)")
+    check(raises(ValueError, QKernel, FM(), X6, Y6, [0.5, 0.5], n_train=4) is not None, "QKernel len(sample_weights)")
+    with CMAES([0.1, 0.2], pop_size=6, max_evals=24) as o:
+        check(raises(ValueError, o.tell, [1.0]) is not None, "tell before ask rejected")
+        o.ask()
+        check(raises(ValueError, o.tell, [1.0]) is not None, "tell length must match the ask batch")
+    check(raises(ValueError, Csr, 2, 2, [0, 3, 2], [0, 1], [1.0, 2.0]) is not None
+          and raises(ValueError, Csr, 1, -1, [0, 1], [0], [1.0]) is not None
+          and raises(ValueError, Csr, 1, 2, [0, 1], [2], [1.0]) is not None, "Csr structure validation")
+    check(raises(ValueError, SPSA, [0.1], max_evals=-1) is not None
+          and raises(TypeError, SPSA, [0.1], bogus=1) is not None, "options: negative unsigned / unknown key rejected")
+    # BLOCKER-3: gate arity dispatch and unused angle slots
+    with RefStatevector(1) as be:
+        ri = run(VQE(Circuit(2, 1).ry(0, 1).ry(1, param(0)), Observable([("IZ", 1.0)]), SPSA([0.0], max_evals=2),
+                     shots_per_group=0), be)
+    check(abs(ri.values[0] - math.cos(1.0)) < 1e-12, "ry(0, 1): integer 1 is an angle (<Z> = cos 1)")
+    cu = Circuit(2, 0).u3(0, 0.5, 1, 0.2).h(1).pauli_rot(0.5, x=3, z=0).rzz(0, 1, 2)
+    check([op.gate for op in cu._ops] == [_abi.HYQ_U3, _abi.HYQ_H, _abi.HYQ_PAULI_ROT, _abi.HYQ_RZZ]
+          and [cu._ops[0].a[k].shift for k in range(3)] == [0.5, 1.0, 0.2] and cu._ops[3].a[0].shift == 2.0
+          and all(cu._ops[1].a[k].param == -1 for k in range(3)), "u3 / h / pauli_rot / rzz arity")
+    check(raises(TypeError, Circuit(1).h) is not None and raises(TypeError, Circuit(2).cx, 0) is not None,
+          "wrong operand count raises")
+    # BLOCKER-4: budget parsing and error-path parity (status codes and cost)
+    with RefStatevector(1) as be:
+        check(raises(ValueError, run, mk_vqe(), be, {"max_circuit": 2}) is not None, "unknown budget key")
+        check(raises(ValueError, run, mk_vqe(), be, {"max_circuits": -1}) is not None, "negative budget")
+        check(raises(ValueError, run, mk_vqe(), be, {"max_seconds": float("nan")}) is not None, "NaN max_seconds")
+
+    def both(make_be, budget=None, alg=mk_vqe):
+        out = []
+        for loop in (run, run_python_loop):
+            be = make_be()
+            e = raises(HyqError, loop, alg(), be, budget)
+            out.append((e.rc, e.cost.circuits, e.cost.shots, e.cost.two_qubit_gates) if e else (0,))
+            be.close()
+        return out
+
+    sims = []
+
+    def qpu_with(quote=None, cost_fn=None):
+        def mk():
+            s = RefStatevector(1)
+            sims.append(s)
+
+            def ex(req):
+                res, c = forward_to(s)(req)
+                return res, (cost_fn(c) if cost_fn else c)
+            return PythonQpuBackend(ex, quote=quote)
+        return mk
+
+    cases = [
+        ("max_seconds = -1 (raw HyqBudget)", RefStatevector, _abi.HyqBudget(0, 0, -1.0)),
+        ("quote seconds NaN, no budget", qpu_with(lambda r: Cost(r.nitems, r.total_shots(), 0, float("nan"))), None),
+        ("quote seconds -5", qpu_with(lambda r: Cost(r.nitems, r.total_shots(), 0, -5.0)), {"max_seconds": 10.0}),
+        ("quote seconds +Inf", qpu_with(lambda r: Cost(r.nitems, r.total_shots(), 0, float("inf"))),
+         {"max_seconds": 10.0}),
+        ("quote raises, no budget", qpu_with(lambda r: 1 // 0), None),
+        ("post-run seconds over budget", qpu_with(cost_fn=lambda c: Cost(c.circuits, c.shots, c.two_qubit_gates, 5.0)),
+         {"max_seconds": 1.0}),
+        ("under-quoted circuits", qpu_with(cost_fn=lambda c: Cost(c.circuits + 1, c.shots, c.two_qubit_gates, 0.0)),
+         {"max_circuits": 5}),
+        ("uint64 cost overflow", qpu_with(cost_fn=lambda c: Cost(U64 - 1, 0, 0, 0.0)), None),
+    ]
+    for label, mkb, bud in cases:
+        out = both(mkb, bud)
+        check(out[0][0] < 0 and out[0] == out[1], "error-path parity (rc, cost): %s -> %s" % (label, out))
+    be = RefStatevector(1)
+    rcs = []
+    for loop in (run, run_python_loop):
+        be.ptr.contents.abi = 99
+        e = raises(HyqError, loop, mk_vqe(), be)
+        rcs.append(e.rc if e else 0)
+    be.ptr.contents.abi = _abi.HYQ_ABI
+    be.close()
+    check(rcs == [_abi.HYQ_E_ARG] * 2, "abi mismatch -> HYQ_E_ARG from both loops")
+    for s_ in sims:
+        s_.close()
+    # MEDIUM-2: physical ranges, nulls; NB-1: error text reset; NB-2: JSON constants
+    base = json.loads((CFG / CONFIGS[0] / "hardware.json").read_text())
+    for key, val in (("T1", 0.0), ("eps1", 1.5), ("ro_u", -0.1), ("t2", -1.0)):
+        d = json.loads(json.dumps(base))
+        d[key][0] = val
+        check(raises(ValueError, Hardware, d) is not None, "%s[0] = %r rejected" % (key, val))
+    d = json.loads(json.dumps(base))
+    d.update(freq_ghz=None, T2star=None)
+    check(raises(ValueError, Hardware, d) is None, "JSON null accepted for optional arrays")
+    d = json.loads(json.dumps(base))
+    d["T1"] = None
+    check(raises(ValueError, Hardware, d) is not None, "JSON null rejected for required arrays")
+    st = {"n": 0}
+    sim = RefStatevector(3)
+
+    def once(req):
+        st["n"] += 1
+        if st["n"] == 1:
+            raise RuntimeError("FIRST")
+        return forward_to(sim)(req)
+
+    with PythonQpuBackend(once) as qb:
+        raises(HyqError, run, mk_vqe(), qb)
+        run(mk_vqe(), qb)
+        check(qb.error() == "no error", "error text reset after a successful run")
+    sim.close()
+    check(raises(ValueError, Report.from_json, '{"converged":1,"flags":0,"error":NaN,"problem_size":1,'
+                 '"quantum_size":1,"values":[],"cost":{"circuits":0,"shots":0,"two_qubit_gates":0,"seconds":0}}')
+          is not None, "Report.from_json rejects NaN")
+    print("re-strike 1: borrow-counted close, length/range validation, gate arity, budget + error-path parity")
 
 
 def main() -> int:
@@ -349,6 +548,7 @@ def main() -> int:
         gate3_resume(Path(tmp))
     gate4_hardware()
     gate5_full_stack()
+    restrike1()
     gc.collect()
     print("py_bindings checks: %d, failures: %d" % (CHECKS, FAILS))
     return 1 if FAILS else 0

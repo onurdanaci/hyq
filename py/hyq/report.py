@@ -53,10 +53,14 @@ class Report:
 
     @classmethod
     def from_json(cls, text: str) -> "Report":
-        d = json.loads(text)
+        d = json.loads(text, parse_constant=_reject_constant)  # NaN / Infinity are not JSON (to_json never writes them)
         d.pop("flag_names", None)
         d["cost"] = Cost(**d["cost"])
         return cls(**d)
+
+
+def _reject_constant(token: str):
+    raise ValueError("non-standard JSON constant %r in a hyq report" % token)
 
 
 class HyqError(RuntimeError):

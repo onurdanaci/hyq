@@ -18,6 +18,12 @@ REQUIRED = frozenset({"device_name", "calibration_timestamp", "nqubits", "npairs
 #: per-qubit arrays (length nqubits), per-pair arrays (length npairs), and the long tables
 QUBIT_ARRAYS = ("freq_ghz", "T1", "T2", "T2star", "eps1", "t1", "ro_u", "ro_d")
 PAIR_ARRAYS = ("eps2", "t2")
+#: optional pointer arrays: JSON null (or absent) leaves the C pointer NULL
+OPTIONAL_ARRAYS = frozenset({"freq_ghz", "T2star", "gst_ptm1", "gst_ptm2"})
+#: physical ranges (lo, hi, lo_inclusive): times > 0, durations / frequencies >= 0, probabilities in [0, 1]
+RANGES = {"freq_ghz": (0.0, math.inf, True), "T1": (0.0, math.inf, False), "T2": (0.0, math.inf, False),
+          "T2star": (0.0, math.inf, False), "t1": (0.0, math.inf, True), "t2": (0.0, math.inf, True),
+          "eps1": (0.0, 1.0, True), "eps2": (0.0, 1.0, True), "ro_u": (0.0, 1.0, True), "ro_d": (0.0, 1.0, True)}
 NATIVE_GATE_BITS = {name: bit for bit, name in enumerate(_abi.GATES) if name != "PAULI_ROT"}  # H = 0 .. RZZ = 16
 ALLOWED_MASK = (1 << 17) - 1
 
@@ -46,7 +52,14 @@ def _array(key: str, v, n: int, kind=float) -> list:
         raise ValueError("hardware.json: %s has %d entries, expected %d" % (key, len(v), n))
     if kind is int:
         return [_int("%s[%d]" % (key, i), e, -2 ** 31, 2 ** 31 - 1) for i, e in enumerate(v)]
-    return [_num("%s[%d]" % (key, i), e) for i, e in enumerate(v)]
+    out = [_num("%s[%d]" % (key, i), e) for i, e in enumerate(v)]
+    if key in RANGES:
+        lo, hi, inc = RANGES[key]
+        for i, e in enumerate(out):
+            if not ((e >= lo if inc else e > lo) and e <= hi):
+                raise ValueError("hardware.json: %s[%d] = %r outside its physical range %s%g, %g]"
+                                 % (key, i, e, "[" if inc else "(", lo, hi))
+    return out
 
 
 def _text(key: str, v, max_bytes: int) -> bytes:
@@ -64,6 +77,7 @@ class Hardware:
     def __init__(self, data: dict, source: str = "<dict>"):
         if not isinstance(data, dict):
             raise ValueError("hardware.json: top level must be an object")
+        data = {k: v for k, v in data.items() if not (v is None and k in OPTIONAL_ARRAYS)}
         unknown = sorted(set(data) - KEYS)
         if unknown:
             raise ValueError("hardware.json: unknown key(s) %s in %s" % (", ".join(unknown), source))
@@ -92,6 +106,8 @@ class Hardware:
             if mask is not None and m != mask:
                 raise ValueError("hardware.json: native_mask 0x%x disagrees with native_gates (0x%x)" % (m, mask))
             mask = m
+        if mask == 0:
+            raise ValueError("hardware.json: the native gate set is empty")
         self.name = data["device_name"]
         hw = _abi.HyqHardware()
         hw.device_name = _text("device_name", data["device_name"], 63)
@@ -106,6 +122,9 @@ class Hardware:
         pairs = _array("pairs", data["pairs"], 2 * npairs, int)
         if any(not 0 <= q < nq for q in pairs) or any(pairs[2 * i] == pairs[2 * i + 1] for i in range(npairs)):
             raise ValueError("hardware.json: pairs must hold distinct qubit indices in [0, nqubits)")
+        edges = [tuple(pairs[2 * i:2 * i + 2]) for i in range(npairs)]  # directed: (a, b) and (b, a) are distinct
+        if len(set(edges)) != npairs:
+            raise ValueError("hardware.json: duplicate directed coupler in pairs")
         hw.pairs = self._pin("pairs", pairs, c_int32)
         for key in PAIR_ARRAYS:
             setattr(hw, key, self._pin(key, _array(key, data[key], npairs), c_double))

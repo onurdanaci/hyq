@@ -325,10 +325,10 @@ _probe = lib.hyq_ref_statevector_new(1)
 if not _probe:
     raise ImportError("hyq: hyq_ref_statevector_new failed during the ABI check")
 LIB_ABI = int(_probe.contents.abi)
+if LIB_ABI != HYQ_ABI:  # never call through a vtable of unknown layout (Trap #22): leak the probe and stop
+    raise ImportError("hyq: libhyq reports abi %d, these bindings require HYQ_ABI == %d" % (LIB_ABI, HYQ_ABI))
 _probe.contents.destroy(_probe.contents.self)
 del _probe
-if LIB_ABI != HYQ_ABI:
-    raise ImportError("hyq: libhyq reports abi %d, these bindings require HYQ_ABI == %d" % (LIB_ABI, HYQ_ABI))
 
 #: address of the C compile callback, for hyq_sim_noisy_new
 COMPILER_RUN_ADDR = ctypes.cast(lib.hyq_compiler_run, c_void_p)
@@ -344,3 +344,41 @@ def c_string(addr) -> str:
 def doubles(values) -> ctypes.Array:
     vals = [float(v) for v in values]
     return (c_double * max(1, len(vals)))(*vals)
+
+
+_UNSIGNED = {c_size_t: (1 << 64) - 1, c_uint64: (1 << 64) - 1, c_uint32: (1 << 32) - 1}
+
+
+def check_int(name: str, v, lo: int, hi: int) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise ValueError("%s must be an integer (bool rejected), got %r" % (name, type(v).__name__))
+    if not lo <= v <= hi:
+        raise ValueError("%s = %d outside [%d, %d]" % (name, v, lo, hi))
+    return v
+
+
+def check_float(name: str, v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("%s must be a number (bool rejected), got %r" % (name, type(v).__name__))
+    return float(v)
+
+
+def fill_options(struct, init_fn, kwargs: dict, what: str):
+    """init_fn(&struct) defaults, then validated overrides: unsigned fields reject negatives (no modulo-2^64 wrap),
+    int32 fields are range-checked, pointer fields cannot be set this way, and unknown names raise TypeError."""
+    init_fn(ctypes.byref(struct))
+    types = {f[0]: f[1] for f in struct._fields_ if f[0] != "struct_size"}
+    for k, v in kwargs.items():
+        if k not in types:
+            raise TypeError("%s: unknown option %r (valid: %s)" % (what, k, ", ".join(sorted(types))))
+        t = types[k]
+        if t in _UNSIGNED:
+            v = check_int("%s.%s" % (what, k), v, 0, _UNSIGNED[t])
+        elif t is c_int32:
+            v = check_int("%s.%s" % (what, k), v, -2 ** 31, 2 ** 31 - 1)
+        elif t is c_double:
+            v = check_float("%s.%s" % (what, k), v)
+        else:
+            raise TypeError("%s: option %r is set through a dedicated argument" % (what, k))
+        setattr(struct, k, v)
+    return struct

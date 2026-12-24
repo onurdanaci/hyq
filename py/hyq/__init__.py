@@ -7,15 +7,16 @@ from __future__ import annotations
 
 from . import _abi
 from ._abi import HYQ_ABI, lib
-from .algorithms import (CMAES, COBYLA, HHL, RTQKLS, SKQD, SPSA, VQE, VQLS, Algorithm, Circuit, Csr,
+from .algorithms import (ARITY, CMAES, COBYLA, HHL, RTQKLS, SKQD, SPSA, VQE, VQLS, Algorithm, Circuit, Csr,
                          HyqOpt, Observable, QKernel, param, pauli_label, run, run_python_loop)
 from .backends import (ZNE, Backend, Compiler, ItemResult, NoiselessSim, NoisySim, PythonQpuBackend, ReadoutFix, Record,
-                       RefStatevector, Replay, Request, TransientBackendError, copy_reply, forward_to)
+                       RefStatevector, Replay, Request, TransientBackendError, copy_reply, forward_to,
+                       promote_log)
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
-__all__ = ["HYQ_ABI", "lib", "Algorithm", "Backend", "CMAES", "COBYLA", "Circuit", "Compiler", "Cost", "Csr", "HHL",
+__all__ = ["ARITY", "HYQ_ABI", "lib", "Algorithm", "Backend", "CMAES", "COBYLA", "Circuit", "Compiler", "Cost", "Csr", "HHL",
            "Hardware", "HyqError", "HyqOpt", "ItemResult", "NoiselessSim", "NoisySim", "Observable",
            "PythonQpuBackend", "QKernel", "RTQKLS", "ReadoutFix", "Record", "RefStatevector",
            "Replay", "Report", "Request", "SKQD", "SPSA", "TransientBackendError", "VQE", "VQLS", "ZNE", "copy_reply",
-           "forward_to", "param", "pauli_label", "run", "run_python_loop"]
+           "forward_to", "param", "promote_log", "pauli_label", "run", "run_python_loop"]

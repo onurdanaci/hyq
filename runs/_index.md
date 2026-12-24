@@ -120,3 +120,5 @@
 - [20261223T235033Z-laptop-02-py-clang](20261223T235033Z-laptop-02-py-clang/CONTEXT.md) - laptop-02 (r010-py-bindings-qpu): py-clang [4.428s] (pass)
 - [20261224T000458Z-laptop-01-restrike1-gcc](20261224T000458Z-laptop-01-restrike1-gcc/CONTEXT.md) - laptop-01 (r011-opt-cmaes-cobyla): restrike1-gcc [8.193s] (pass)
 - [20261224T000458Z-laptop-02-restrike1-clang](20261224T000458Z-laptop-02-restrike1-clang/CONTEXT.md) - laptop-02 (r011-opt-cmaes-cobyla): restrike1-clang [6.315s] (pass)
+- [20261224T001941Z-laptop-01-restrike1-py-gcc](20261224T001941Z-laptop-01-restrike1-py-gcc/CONTEXT.md) - laptop-01 (r010-py-bindings-qpu): restrike1-py-gcc [1.15s] (pass)
+- [20261224T001941Z-laptop-02-restrike1-py-clang](20261224T001941Z-laptop-02-restrike1-py-clang/CONTEXT.md) - laptop-02 (r010-py-bindings-qpu): restrike1-py-clang [1.505s] (pass)

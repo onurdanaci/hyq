@@ -1,12 +1,14 @@
 """Backend handles: C-backed simulators and wrappers, the compiler, and the Python-implemented QPU adapter.
 
-Ownership: hyq wrappers (Record, Replay, ZNE, ReadoutFix, NoisySim) BORROW their inner backend / compiler / hardware;
-the Python wrapper pins the borrowed object (`_inner`, `_fallback`, `_compiler`, `_hw`) so it outlives the wrapper.
+Ownership: hyq wrappers (Record, Replay, ZNE, ReadoutFix, NoisySim) BORROW their inner backend / compiler / hardware.
+Every C-backed handle derives from `Handle`, which counts borrowers: close() on a borrowed handle marks it closed at
+once (any use through it, or through a wrapper that borrows it, raises ValueError) but defers the C destroy until the
+last borrower is destroyed, so no close()/GC order can leave a C wrapper holding a freed pointer.
 """
 from __future__ import annotations
 
 import ctypes
-import time
+import os
 from ctypes import POINTER, byref, c_double, c_int32, c_uint64
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence, Tuple
@@ -16,45 +18,57 @@ from .hardware import Hardware
 from .report import Cost, HyqError
 
 lib = _abi.lib
+U64 = (1 << 64) - 1
+_fill = _abi.fill_options  # kept for algorithms.py
 
 
-class Backend:
-    """Owns one `hyq_backend *`. close() is idempotent; also a context manager."""
+class Handle:
+    """Lifecycle of one C object: borrow counting, deferred destroy, logical close, context manager, __del__."""
 
-    def __init__(self, ptr, what: str):
-        if not ptr:
-            raise HyqError(_abi.HYQ_E_ARG, "%s returned NULL (invalid arguments or out of memory)" % what)
-        self._ptr = ptr
-        self._what = what
-
-    @property
-    def ptr(self):
-        if self._ptr is None:
-            raise ValueError("%s is closed" % self._what)
-        return self._ptr
+    def _init_handle(self, raw, what: str, deps: Sequence["Handle"] = ()) -> None:
+        self._raw, self._what, self._closed, self._borrowers = raw, what, False, 0
+        self._deps: Tuple[Handle, ...] = ()
+        for d in deps:  # the C object now holds raw pointers into each dependency
+            d._retain()
+            self._deps += (d,)
 
     @property
     def closed(self) -> bool:
-        return self._ptr is None
+        return getattr(self, "_closed", True)
 
-    def error(self) -> str:
-        if self._ptr is None:
-            return "%s is closed" % self._what
-        b = self._ptr.contents
-        return _abi.c_string(b.error(b.self)) if b.error else ""
+    def _check_usable(self) -> None:
+        if self.closed or self._raw is None:
+            raise ValueError("%s is closed" % getattr(self, "_what", type(self).__name__))
+        for d in self._deps:
+            d._check_usable()
 
-    def run_raw(self, request_ptr):
-        """Call backend->run on a raw POINTER(hyq_request); returns (rc, POINTER(hyq_reply))."""
-        out = POINTER(_abi.HyqReply)()
-        b = self.ptr.contents
-        return b.run(b.self, request_ptr, byref(out)), out
+    def _retain(self) -> None:
+        self._check_usable()
+        self._borrowers += 1
+
+    def _release(self) -> None:
+        self._borrowers -= 1
+        if self._closed and self._borrowers == 0:
+            self._destroy_now()
 
     def close(self) -> None:
-        p, self._ptr = self._ptr, None
-        if p:
-            b = p.contents
-            if b.destroy:
-                b.destroy(b.self)
+        """Idempotent. While borrowed, the C destroy is deferred until the last borrower is destroyed."""
+        if self.closed:
+            return
+        self._closed = True
+        if self._borrowers == 0:
+            self._destroy_now()
+
+    def _destroy_now(self) -> None:
+        raw, self._raw = self._raw, None
+        if raw is not None:
+            self._free(raw)
+        deps, self._deps = self._deps, ()
+        for d in deps:
+            d._release()
+
+    def _free(self, raw) -> None:
+        raise NotImplementedError
 
     def __enter__(self):
         return self
@@ -69,61 +83,71 @@ class Backend:
             pass
 
 
+class Backend(Handle):
+    """Owns one `hyq_backend *`."""
+
+    def __init__(self, ptr, what: str, deps: Sequence[Handle] = ()):
+        if not ptr:
+            raise HyqError(_abi.HYQ_E_ARG, "%s returned NULL (invalid arguments or out of memory)" % what)
+        self._init_handle(ptr, what, deps)
+
+    @property
+    def ptr(self):
+        self._check_usable()
+        return self._raw
+
+    def error(self) -> str:
+        if self.closed or self._raw is None:
+            return "%s is closed" % getattr(self, "_what", "backend")
+        b = self._raw.contents
+        return _abi.c_string(b.error(b.self)) if b.error else ""
+
+    def run_raw(self, request_ptr):
+        """Call backend->run on a raw POINTER(hyq_request); returns (rc, POINTER(hyq_reply))."""
+        out = POINTER(_abi.HyqReply)()
+        b = self.ptr.contents
+        return b.run(b.self, request_ptr, byref(out)), out
+
+    def _free(self, raw) -> None:
+        b = raw.contents
+        if b.destroy:
+            b.destroy(b.self)
+
+
 class RefStatevector(Backend):
     def __init__(self, seed: int = 1):
-        super().__init__(lib.hyq_ref_statevector_new(seed), "hyq_ref_statevector_new")
+        super().__init__(lib.hyq_ref_statevector_new(_abi.check_int("seed", seed, 0, U64)), "hyq_ref_statevector_new")
 
 
 class NoiselessSim(Backend):
     def __init__(self, method: int = _abi.HYQ_SIM_NATIVE_SV, nthreads: int = 0, seed: int = 1):
-        super().__init__(lib.hyq_sim_noiseless_new(method, nthreads, seed), "hyq_sim_noiseless_new")
+        super().__init__(lib.hyq_sim_noiseless_new(_abi.check_int("method", method, -2 ** 31, 2 ** 31 - 1),
+                                                   _abi.check_int("nthreads", nthreads, 0, 2 ** 31 - 1),
+                                                   _abi.check_int("seed", seed, 0, U64)), "hyq_sim_noiseless_new")
 
 
-def _fill(struct, init_fn, kwargs: dict, what: str):
-    init_fn(byref(struct))
-    names = {f[0] for f in struct._fields_} - {"struct_size"}
-    for k, v in kwargs.items():
-        if k not in names:
-            raise TypeError("%s: unknown option %r (valid: %s)" % (what, k, ", ".join(sorted(names))))
-        setattr(struct, k, v)
-    return struct
-
-
-class Compiler:
+class Compiler(Handle):
     """Owns one `hyq_compiler *` (not a backend). Pins the hardware table it was built for."""
 
     def __init__(self, hw: Hardware, **options):
         self._opts = _fill(_abi.HyqCompileOptions(), lib.hyq_compile_options_init, options, "Compiler")
         self._hw = hw
-        self._handle = lib.hyq_compiler_new(hw.ptr, byref(self._opts))
-        if not self._handle:
+        h = lib.hyq_compiler_new(hw.ptr, byref(self._opts))
+        if not h:
             raise HyqError(_abi.HYQ_E_ARG, "hyq_compiler_new returned NULL")
+        self._init_handle(h, "Compiler")
 
     @property
     def handle(self):
-        if self._handle is None:
-            raise ValueError("Compiler is closed")
-        return self._handle
+        self._check_usable()
+        return self._raw
 
     def error(self) -> str:
-        return _abi.c_string(lib.hyq_compiler_error(self._handle)) if self._handle else "Compiler is closed"
+        return _abi.c_string(lib.hyq_compiler_error(self._raw)) if not self.closed and self._raw else \
+            "Compiler is closed"
 
-    def close(self) -> None:
-        h, self._handle = self._handle, None
-        if h:
-            lib.hyq_compiler_destroy(h)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.close()
-
-    def __del__(self):
-        try:
-            self.close()
-        except Exception:
-            pass
+    def _free(self, raw) -> None:
+        lib.hyq_compiler_destroy(raw)
 
 
 class NoisySim(Backend):
@@ -131,44 +155,63 @@ class NoisySim(Backend):
 
     def __init__(self, hw: Hardware, compiler: Optional[Compiler] = None, seed: int = 1, **sim_options):
         self._opts = _fill(_abi.HyqSimOptions(), lib.hyq_sim_options_init, sim_options, "NoisySim")
-        self._hw, self._compiler = hw, compiler
+        self._hw = hw
         cb = _abi.COMPILER_RUN_ADDR if compiler is not None else None
-        super().__init__(lib.hyq_sim_noisy_new(hw.ptr, byref(self._opts), cb,
-                                               compiler.handle if compiler is not None else None, seed),
-                         "hyq_sim_noisy_new")
+        ch = compiler.handle if compiler is not None else None
+        super().__init__(lib.hyq_sim_noisy_new(hw.ptr, byref(self._opts), cb, ch, _abi.check_int("seed", seed, 0, U64)),
+                         "hyq_sim_noisy_new", (compiler,) if compiler is not None else ())
 
 
 class ZNE(Backend):
     def __init__(self, inner: Backend, folds: Sequence[int] = (1, 3, 5), kind: int = _abi.HYQ_ZNE_RICHARDSON):
-        self._folds = (c_int32 * len(folds))(*folds)
-        self._inner = inner
-        super().__init__(lib.hyq_zne_new(inner.ptr, self._folds, len(folds), kind), "hyq_zne_new")
+        fl = [_abi.check_int("folds[%d]" % i, f, 1, 2 ** 31 - 1) for i, f in enumerate(folds)]
+        if not fl:
+            raise ValueError("ZNE needs at least one fold")
+        self._folds = (c_int32 * len(fl))(*fl)
+        super().__init__(lib.hyq_zne_new(inner.ptr, self._folds, len(fl), _abi.check_int("kind", kind, 0, 2 ** 31 - 1)),
+                         "hyq_zne_new", (inner,))
 
 
 class ReadoutFix(Backend):
     def __init__(self, inner: Backend, ro_u: Sequence[float], ro_d: Sequence[float], nqubits: int):
-        self._u, self._d = _abi.doubles(ro_u), _abi.doubles(ro_d)
-        self._inner = inner
-        super().__init__(lib.hyq_readout_fix_new(inner.ptr, self._u, self._d, nqubits), "hyq_readout_fix_new")
+        nq = _abi.check_int("nqubits", nqubits, 1, 62)
+        if len(ro_u) != nq or len(ro_d) != nq:
+            raise ValueError("ReadoutFix: ro_u and ro_d need exactly nqubits = %d entries (got %d, %d)"
+                             % (nq, len(ro_u), len(ro_d)))
+        self._u = _abi.doubles([_abi.check_float("ro_u", v) for v in ro_u])
+        self._d = _abi.doubles([_abi.check_float("ro_d", v) for v in ro_d])
+        super().__init__(lib.hyq_readout_fix_new(inner.ptr, self._u, self._d, nq), "hyq_readout_fix_new", (inner,))
 
 
 class Record(Backend):
-    """hyq_record_new: opens log_path with "w" (TRUNCATES an existing file) and flushes every completed request."""
+    """hyq_record_new: opens log_path with "w" (TRUNCATES an existing file) and flushes every completed request.
+
+    Resume pattern: Record(Replay(log, fallback=live), log + ".part"), then promote_log(log + ".part", log)."""
 
     def __init__(self, inner: Backend, log_path: str):
-        self._inner = inner
         self.log_path = str(log_path)
-        super().__init__(lib.hyq_record_new(inner.ptr, self.log_path.encode()), "hyq_record_new")
+        super().__init__(lib.hyq_record_new(inner.ptr, self.log_path.encode()), "hyq_record_new", (inner,))
 
 
 class Replay(Backend):
     """hyq_replay_new: serves logged requests from log_path; anything else goes to `fallback` (may be None)."""
 
     def __init__(self, log_path: str, fallback: Optional[Backend] = None):
-        self._fallback = fallback
         self.log_path = str(log_path)
         super().__init__(lib.hyq_replay_new(self.log_path.encode(), fallback.ptr if fallback is not None else None),
-                         "hyq_replay_new")
+                         "hyq_replay_new", (fallback,) if fallback is not None else ())
+
+
+def promote_log(part: str, log: str) -> bool:
+    """Atomically replace `log` by the re-recorded `part` only if `part` holds strictly more (a resumed run replays the
+    whole log before appending), so a second crash during the resume can never shrink the log. Close the Record
+    first. Returns True if promoted; a stale or shorter part is left in place for inspection."""
+    if not os.path.isfile(part):
+        return False
+    if os.path.isfile(log) and os.path.getsize(part) <= os.path.getsize(log):
+        return False
+    os.replace(part, log)
+    return True
 
 
 # ================================================================== Python-implemented QPU adapter
@@ -240,18 +283,33 @@ def forward_to(backend: Backend) -> Callable[[Request], Tuple[List[ItemResult], 
     return execute
 
 
+def _u64s(name: str, values) -> List[int]:
+    return [_abi.check_int("%s[%d]" % (name, i), v, 0, U64) for i, v in enumerate(values)]
+
+
+def _cost_c(c: Cost) -> _abi.HyqCost:
+    """Counters are validated (no modulo-2^64 wrap); seconds is passed through so hyq_run applies its own check."""
+    return _abi.HyqCost(_abi.check_int("cost.circuits", c.circuits, 0, U64), _abi.check_int("cost.shots", c.shots, 0, U64),
+                        _abi.check_int("cost.two_qubit_gates", c.two_qubit_gates, 0, U64),
+                        _abi.check_float("cost.seconds", c.seconds))
+
+
 class PythonQpuBackend(Backend):
     """`hyq_backend` implemented in Python around `executor(request) -> (list[ItemResult], Cost)`.
 
     Exceptions never cross into C: run/quote catch every Exception, store its text in a persistent 512-byte buffer
-    that error() returns by address, and return HYQ_E_BACKEND. TransientBackendError (or `transient` types) are retried
-    up to `max_retries` times. Callbacks, reply, results, and payload arrays stay pinned until the next run()/close().
+    that error() returns by address, and return HYQ_E_BACKEND (a successful call resets the text). Payloads are
+    validated against the request before any pointer reaches C (exact AVERAGES nobs, COUNTS keys/counts pairs, EXACT_STATE
+    2 * 2^n doubles, uint64 ranges). TransientBackendError (or `transient` types) is retried up to `max_retries` times.
+    Callbacks, reply, results, and payload arrays stay pinned until the next run()/close(). A closed adapter refuses
+    to execute, even when called directly from C.
     """
 
     def __init__(self, executor: Callable, quote: Optional[Callable] = None, max_retries: int = 0,
                  transient: Tuple[type, ...] = (TransientBackendError,), name: str = "PythonQpuBackend"):
         self._executor, self._quote_fn = executor, quote
-        self._max_retries, self._transient, self._name = int(max_retries), tuple(transient), name
+        self._max_retries = _abi.check_int("max_retries", max_retries, 0, 1000)
+        self._transient, self._name = tuple(transient), name
         self.calls = self.retries = 0
         self._err_buf = ctypes.create_string_buffer(512)
         self._set_error_text("no error")
@@ -270,6 +328,10 @@ class PythonQpuBackend(Backend):
         ctypes.memset(self._err_buf, 0, 512)
         ctypes.memmove(self._err_buf, b, len(b))
 
+    def error(self) -> str:  # the buffer outlives close(): last error text stays readable
+        return self._err_buf.value.decode("utf-8", "replace") if not self.closed else \
+            "%s is closed" % self._name
+
     def _error(self, _self):
         return ctypes.addressof(self._err_buf)
 
@@ -277,12 +339,20 @@ class PythonQpuBackend(Backend):
         self._reply = self._results = None
         self._payload = []
 
+    def _refuse_if_closed(self) -> bool:
+        if self.closed or self._raw is None:
+            self._set_error_text("%s is closed: request refused" % self._name)
+            return True
+        return False
+
     def _quote(self, _self, req_p, out_p) -> int:
         try:
+            if self._refuse_if_closed():
+                return _abi.HYQ_E_BACKEND
             req = Request(req_p)
             c = self._quote_fn(req) if self._quote_fn else Cost(req.nitems, req.total_shots(), 0, 0.0)
-            out_p.contents.circuits, out_p.contents.shots = int(c.circuits), int(c.shots)
-            out_p.contents.two_qubit_gates, out_p.contents.seconds = int(c.two_qubit_gates), float(c.seconds)
+            out_p[0] = _cost_c(c)
+            self._set_error_text("no error")
             return _abi.HYQ_OK
         except Exception as exc:  # noqa: BLE001 - nothing may escape into C
             self._set_error_text("%s quote: %s: %s" % (self._name, type(exc).__name__, exc))
@@ -290,6 +360,8 @@ class PythonQpuBackend(Backend):
 
     def _run(self, _self, req_p, out_pp) -> int:
         try:
+            if self._refuse_if_closed():
+                return _abi.HYQ_E_BACKEND
             if not req_p or not out_pp:
                 raise ValueError("NULL request or output pointer")
             req = Request(req_p)
@@ -306,6 +378,7 @@ class PythonQpuBackend(Backend):
                         raise
             self._publish(req, results, cost)
             out_pp[0] = ctypes.pointer(self._reply)
+            self._set_error_text("no error")
             return _abi.HYQ_OK
         except Exception as exc:  # noqa: BLE001 - nothing may escape into C
             self._set_error_text("%s: %s: %s" % (self._name, type(exc).__name__, exc))
@@ -323,31 +396,41 @@ class PythonQpuBackend(Backend):
             return ctypes.cast(a, POINTER(ctype))
 
         for i, r in enumerate(results):
-            arr[i].status, arr[i].flags = int(r.status), int(r.flags)
+            it = req.item(i)
+            arr[i].status = _abi.check_int("status", r.status, -2 ** 31, 2 ** 31 - 1)
+            arr[i].flags = _abi.check_int("flags", r.flags, 0, 2 ** 32 - 1)
+            if r.status < 0:
+                continue  # failed item: payload pointers stay NULL (core.h)
+            if (r.keys is None) != (r.counts is None):
+                raise ValueError("item %d: keys and counts must be given together" % i)
+            if it.kind == _abi.HYQ_AVERAGES:
+                n = int(it.nobs)
+                if r.mean is None or r.var is None or len(r.mean) != n or len(r.var) != n:
+                    raise ValueError("item %d (AVERAGES): mean and var need exactly nobs = %d entries" % (i, n))
+            elif it.kind == _abi.HYQ_COUNTS and r.keys is None:
+                raise ValueError("item %d (COUNTS): keys and counts are required" % i)
+            elif it.kind == _abi.HYQ_EXACT_STATE:
+                n = 2 << int(it.circuit.contents.nqubits)
+                if r.state is None or len(r.state) != n:
+                    raise ValueError("item %d (EXACT_STATE): state needs exactly 2 * 2^n = %d doubles" % (i, n))
             if r.mean is not None:
-                arr[i].mean = pin(r.mean, c_double)
+                arr[i].mean = pin([_abi.check_float("mean", v) for v in r.mean], c_double)
             if r.var is not None:
-                arr[i].var = pin(r.var, c_double)
+                arr[i].var = pin([_abi.check_float("var", v) for v in r.var], c_double)
             if r.keys is not None:
-                if r.counts is None or len(r.counts) != len(r.keys):
+                if len(r.counts) != len(r.keys):
                     raise ValueError("item %d: keys and counts must have equal length" % i)
                 arr[i].nkeys = len(r.keys)
-                arr[i].keys, arr[i].counts = pin(r.keys, c_uint64), pin(r.counts, c_uint64)
+                arr[i].keys, arr[i].counts = pin(_u64s("keys", r.keys), c_uint64), pin(_u64s("counts", r.counts), c_uint64)
             if r.state is not None:
-                arr[i].state = pin(r.state, c_double)
-        c = _abi.HyqCost(int(cost.circuits), int(cost.shots), int(cost.two_qubit_gates), float(cost.seconds))
+                arr[i].state = pin([_abi.check_float("state", v) for v in r.state], c_double)
+        c = _cost_c(cost)
         self._results, self._payload = arr, pins
         self._reply = _abi.HyqReply(request_id=req.id, nitems=req.nitems,
                                     results=ctypes.cast(arr, POINTER(_abi.HyqResult)), cost=c)
 
-    def close(self) -> None:  # the vtable lives in Python memory: drop pins instead of calling into C
-        if self._ptr is not None:
-            self._ptr = None
-            self._destroy(None)
+    def _free(self, raw) -> None:  # the vtable lives in Python memory: drop pins instead of calling into C
+        self._destroy(None)
 
     def __repr__(self) -> str:  # never shows executor internals (which may hold credentials)
         return "%s(calls=%d, retries=%d)" % (self._name, self.calls, self.retries)
-
-
-def wall_seconds() -> float:
-    return time.perf_counter()
