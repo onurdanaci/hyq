@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T005556Z-local-accept-air-ubsan",
+  "target": "local",
+  "host": "localhost",
+  "round": "r012-acceptance-examples",
+  "commit": "c9cd49b",
+  "exit_code": 0,
+  "elapsed_seconds": 44.934,
+  "command": "make all 2>&1 | tail -1 | cut -c1-50 && make test-acceptance 2>&1 | grep -E 'acceptance:|FAIL|Traceback|^  \\| (10|12) \\| ' && make -C examples clean >/dev/null; make test-examples 2>&1 | grep -E '^(PASS|FAIL)|error|runtime error|^\\| VQLS|^\\| VQE|^\\| SKQD|^\\| ZNE|^\\| Ourense|^resumed'"
+}

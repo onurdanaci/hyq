@@ -1,0 +1,14 @@
+---
+title: "20261224T005701Z-laptop-02-accept-clang-asan"
+description: "laptop-02 (r012-acceptance-examples): accept-clang-asan [34.974s]"
+status: pass
+target: "laptop-02"
+round: "r012-acceptance-examples"
+commit: "c9cd49b"
+---
+
+# 20261224T005701Z-laptop-02-accept-clang-asan — hardware execution record
+
+- **Summary:** [summary.md](summary.md)
+- **Check Verdict:** [check.md](check.md)
+- **Metrics JSON:** `metrics.json`

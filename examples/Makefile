@@ -1,0 +1,46 @@
+# examples/ - consumer-side callers of libhyq (public headers only).
+#   make            build the C examples (-O2, strict C99)
+#   make test       -O2 + UBSan (-fno-sanitize-recover=all) C examples, then the stdlib Python examples
+#   make test-asan  ASan + UBSan C examples (laptops; Apple clang ASan is broken on Air, Trap #23)
+#   make clean
+# HYQ_LIB (from the root Makefile) points at build/libhyq.{dylib,so}; only its directory is used here.
+CC      ?= cc
+PYTHON  ?= python3
+BUILD   := $(abspath ../build)
+OUT     := build
+WARN    := -std=c99 -pedantic -Wall -Wextra -Werror
+INC     := -I../include
+LINK    := -L$(BUILD) -lhyq -Wl,-rpath,$(BUILD) -lm
+UBSAN   := -fsanitize=undefined -fno-sanitize-recover=all
+ASAN    := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+BINS    := c_hydraulic_vqls c_molecule_vqe_skqd
+PYS     := py_ourense_qkernel.py py_fault_tolerant_vqe.py
+RUNENV  := DYLD_LIBRARY_PATH="$(BUILD)" LD_LIBRARY_PATH="$(BUILD)"
+HYQ_LSAN ?= $(if $(filter Darwin,$(shell uname -s)),0,1)
+
+.PHONY: all test test-asan clean
+
+all: $(BINS:%=$(OUT)/%)
+
+$(OUT)/%: %.c ../include/hyq/core.h ../include/hyq/alg.h
+	@mkdir -p $(OUT)
+	$(CC) $(WARN) -O2 $(INC) $< -o $@ $(LINK)
+
+$(OUT)/ubsan/%: %.c ../include/hyq/core.h ../include/hyq/alg.h
+	@mkdir -p $(OUT)/ubsan
+	$(CC) $(WARN) -O2 -g $(UBSAN) $(INC) $< -o $@ $(LINK)
+
+$(OUT)/asan/%: %.c ../include/hyq/core.h ../include/hyq/alg.h
+	@mkdir -p $(OUT)/asan
+	$(CC) $(WARN) -O1 -g $(ASAN) $(INC) $< -o $@ $(LINK)
+
+test: $(BINS:%=$(OUT)/ubsan/%)
+	@set -e; for b in $(BINS); do echo "== $$b (O2 + UBSan)"; (cd .. && $(RUNENV) ./examples/$(OUT)/ubsan/$$b); done
+	@set -e; for p in $(PYS); do echo "== $$p"; (cd .. && PYTHONPATH=py $(RUNENV) $(PYTHON) examples/$$p); done
+
+test-asan: $(BINS:%=$(OUT)/asan/%)
+	@set -e; for b in $(BINS); do echo "== $$b (ASan + UBSan)"; \
+	  (cd .. && $(RUNENV) ASAN_OPTIONS=detect_leaks=$(HYQ_LSAN) ./examples/$(OUT)/asan/$$b); done
+
+clean:
+	rm -rf $(OUT)
