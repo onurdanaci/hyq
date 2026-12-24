@@ -35,6 +35,7 @@ typedef std::vector<double> RM;  // dense real matrix, row-major
 const double PI = 3.14159265358979323846;
 const double HF_OVER_KB = 0.047992430733662212;  // h * 1e9 / kB  [K / GHz], SI 2019 exact
 const int MAX_PTM_Q = 13, MAX_DM_Q = 11, MAX_SV_Q = 26, MAX_SUPEROP_Q = 13;  // SUPEROP_2N: 4^13 complex = 1 GiB
+const int MAX_TRAJ_Q = 24;  // TRAJECTORIES: 2 statevectors per thread, 256 MiB each at 24Q
 
 // ------------------------------------------------------------------ RNG (keyed SplitMix64)
 uint64_t smix(uint64_t x) {
@@ -905,6 +906,7 @@ int check_item(Impl *s, const hyq_item &it, int maxq) {
     if (it.fold < 1 || (it.fold & 1) == 0) return fail(s, HYQ_E_ARG, "fold=" + std::to_string(it.fold) + " must be positive odd");
     if (it.kind != HYQ_AVERAGES && it.kind != HYQ_COUNTS && it.kind != HYQ_EXACT_STATE)
         return fail(s, HYQ_E_UNSUPPORTED, "unsupported request kind " + std::to_string(it.kind));
+    if (s->method == HYQ_SIM_TRAJECTORIES && it.shots == 0) return fail(s, HYQ_E_UNSUPPORTED, "HYQ_SIM_TRAJECTORIES samples trajectories: shots == 0 (exact moments) is unsupported");
     if (it.kind == HYQ_COUNTS && it.shots == 0) return fail(s, HYQ_E_ARG, "HYQ_COUNTS requires shots > 0");
     if (it.shots > MAX_SHOTS) return fail(s, HYQ_E_ARG, "shots=" + std::to_string(it.shots) + " exceeds the per-item cap 2^32");
     if (it.kind == HYQ_EXACT_STATE && s->noisy) return fail(s, HYQ_E_UNSUPPORTED, "HYQ_EXACT_STATE is unavailable on a noisy simulator");
@@ -1003,7 +1005,8 @@ int get_plan(Impl *s, const hyq_item &it, uint64_t inst, const Plan **out) {
     }
     p.loc.assign(p.nphys, -1);
     for (int32_t q = 0; q < p.nphys; ++q) if (used[q]) { p.loc[q] = (int)p.act.size(); p.act.push_back(q); }
-    const int lim = s->method == HYQ_SIM_DENSITY_MAT ? MAX_DM_Q : s->method == HYQ_SIM_SUPEROP_2N ? MAX_SUPEROP_Q : MAX_PTM_Q;
+    const int lim = s->method == HYQ_SIM_DENSITY_MAT ? MAX_DM_Q : s->method == HYQ_SIM_SUPEROP_2N ? MAX_SUPEROP_Q
+                  : s->method == HYQ_SIM_TRAJECTORIES ? MAX_TRAJ_Q : MAX_PTM_Q;
     if ((int)p.act.size() > lim) return fail(s, HYQ_E_UNSUPPORTED, "too many active qubits for this method (" + std::to_string(p.act.size()) + ")");
     if (s->cache.size() < 64) { s->cache.push_back(std::move(p)); *out = &s->cache.back(); }
     else { s->cache[s->cache_next] = std::move(p); *out = &s->cache[s->cache_next]; s->cache_next = (s->cache_next + 1) % 64; }
@@ -1128,6 +1131,9 @@ int cost_of(Impl *s, const hyq_request *req, hyq_cost *cost) {
     return HYQ_OK;
 }
 
+// --- statevector quantum trajectories (r014) ---
+#include "trajectories.hpp"
+
 int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!out) return fail(s, HYQ_E_ARG, "NULL out");
@@ -1142,6 +1148,7 @@ int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
         const hyq_item &it = req->items[i];
         hyq_result &r = s->res[i];
         std::memset(&r, 0, sizeof(r));
+        if (s->method == HYQ_SIM_TRAJECTORIES) { if ((st = traj_item(s, req->id, i, it, r)) < 0) return st; continue; }
         State stt; Ctx cx;
         if ((st = simulate(s, req->id, i, it, stt, cx)) < 0) return st;
         uint32_t fl = s->noisy ? 0u : (uint32_t)HYQ_FLAG_NOISELESS;
@@ -1419,7 +1426,8 @@ hyq_backend *hyq_sim_noiseless_new(int32_t method, int32_t nthreads, uint64_t se
 
 hyq_backend *hyq_sim_noisy_new(const hyq_hardware *hw, const hyq_sim_options *o, hyq_compile_fn cb, void *compiler, uint64_t seed) {
     if (!hw || !o || !cb || o->struct_size != sizeof(hyq_sim_options)) return nullptr;
-    if (o->method != HYQ_SIM_PTM_PAULI && o->method != HYQ_SIM_DENSITY_MAT && o->method != HYQ_SIM_SUPEROP_2N) return nullptr;  // NATIVE_SV noiseless only; others deferred
+    if (o->method != HYQ_SIM_PTM_PAULI && o->method != HYQ_SIM_DENSITY_MAT && o->method != HYQ_SIM_SUPEROP_2N && o->method != HYQ_SIM_TRAJECTORIES)
+        return nullptr;  // NATIVE_SV noiseless only; TRAJECTORIES noisy only; others deferred
     if (o->noise_order < HYQ_NOISE_DEPOL_FIRST || o->noise_order > HYQ_NOISE_DIRECT_PTM) return nullptr;
     if (o->two_q_noise_model != HYQ_2Q_CORRELATED_DEPOL && o->two_q_noise_model != HYQ_2Q_LOCAL_DEPOL) return nullptr;
     if (o->cp_policy < HYQ_CP_STRICT || o->cp_policy > HYQ_CP_RESCALE_TIME) return nullptr;

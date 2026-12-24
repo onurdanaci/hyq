@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T094558Z-laptop-01-strike-gcc-omp-asan",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r014-sim-trajectories",
+  "commit": "16af193",
+  "exit_code": 0,
+  "elapsed_seconds": 571.496,
+  "command": "set -o pipefail; gcc --version | head -1; nproc; rm -f build/test_sim build/test_sim_asan build/hyq_sim.o build/libhyq_sim.a build/bench_traj build/bench_traj_asan build/san_asan/*.o build/san_bench/*.o; CC=gcc CXX=g++ make -C sim test 2>&1 | grep -E 'TRAJ|parity sweep|KILL|FAIL|OpenMP' && CC=gcc CXX=g++ make -C sim test-asan 2>&1 | grep -E 'TRAJ|KILL|FAIL|ERROR|leak' && CC=gcc CXX=g++ make -C sim bench-traj 2>&1 | grep -E '^T[12]|BENCH' && CC=gcc CXX=g++ make -C sim bench-traj-asan 2>&1 | grep -E '^T[12]|BENCH|ERROR' && ./build/bench_traj 1 --nq 22 | grep -E '^T[12]' && ./build/bench_traj 1 --nq 24 | grep -E '^T[12]' && CC=gcc CXX=g++ POLEMOS_SAN=address,undefined sh sim/tests/run_polemos_sim.sh 2>&1 | tail -1 && make test-py 2>&1 | tail -1"
+}

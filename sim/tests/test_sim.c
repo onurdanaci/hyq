@@ -423,7 +423,8 @@ static void test_calibration_and_contracts(void) {
     CHECK(hyq_sim_noisy_new(&d.hw, &o, NULL, &m, 1) == NULL, "NULL compile_cb");
     o.method = HYQ_SIM_NATIVE_SV; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "noisy NATIVE_SV");
     o.method = HYQ_SIM_SCALUQ_SV; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "deferred SCALUQ");
-    o.method = HYQ_SIM_TRAJECTORIES; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "deferred TRAJ");
+    o.method = HYQ_SIM_TRAJECTORIES;
+    { hyq_backend *tb = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1); CHECK(tb != NULL, "noisy TRAJECTORIES (r014)"); if (tb) tb->destroy(tb->self); }
     hyq_sim_options_init(&o); o.struct_size = 4; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "struct_size");
     hyq_sim_options_init(&o); o.cp_policy = 9; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "cp_policy enum");
     hyq_sim_options_init(&o); o.overrot_angle_rad = NAN; o.overrot_axis = 1; CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1) == NULL, "NaN overrot");
@@ -910,6 +911,289 @@ static void test_superop_edges(void) {
     printf("SUPEROP_2N contracts: 14Q -> -1 (noiseless) / -2 (noisy), EXACT_STATE -2, quote()==run()\n");
 }
 
+/* ------------------------------------------------------------------ HYQ_SIM_TRAJECTORIES (r014) */
+static int run_avgv(hyq_backend *b, const hyq_circuit *c, const double *th, int32_t fold, uint64_t shots, size_t nobs, const hyq_observable *obs,
+                    double *mean, double *var, uint32_t *flags) {
+    hyq_item it; hyq_request rq; const hyq_reply *rp = NULL; int s; size_t j;
+    memset(&it, 0, sizeof(it)); memset(&rq, 0, sizeof(rq));
+    it.circuit = c; it.theta = th; it.kind = HYQ_AVERAGES; it.fold = fold; it.shots = shots; it.nobs = nobs; it.obs = obs;
+    rq.id = 23; rq.nitems = 1; rq.items = &it;
+    if ((s = b->run(b->self, &rq, &rp)) < 0) return s;
+    if (rp->results[0].status < 0) return rp->results[0].status;
+    for (j = 0; j < nobs; ++j) { mean[j] = rp->results[0].mean[j]; if (var) var[j] = rp->results[0].var[j]; }
+    if (flags) *flags = rp->results[0].flags;
+    return 0;
+}
+/* QWC set in the joint basis X0 Y1 Z2 X3 (rotated before the per-trajectory draw) */
+#define NQWC 8
+static hyq_pauli g_qt[NQWC][2];
+static hyq_observable g_qwc[NQWC];
+static void build_qwc(void) {
+    static const uint64_t xs[NQWC] = {1, 2, 0, 8, 3, 10, 11, 1}, zs[NQWC] = {0, 2, 4, 0, 2, 6, 6, 0};
+    int j;
+    for (j = 0; j < NQWC; ++j) { g_qt[j][0].x = xs[j]; g_qt[j][0].z = zs[j]; g_qt[j][0].coeff = 1.0; g_qwc[j].nterms = 1; g_qwc[j].terms = g_qt[j]; }
+    g_qt[7][0].coeff = 0.3; g_qt[7][1].x = 0; g_qt[7][1].z = 4; g_qt[7][1].coeff = 0.7; g_qwc[7].nterms = 2;
+}
+static double g_tj_worst = 0; static int g_tj_cmp = 0;
+static void tj_cmp(const double *mt, const double *vt, const double *ref, size_t nobs, const char *what, int cfg, int fold) {
+    size_t j;
+    for (j = 0; j < nobs; ++j) {
+        const double sd = sqrt(vt[j] > 0 ? vt[j] : 0), tol = 4.0 * sd > 0.015 ? 4.0 * sd : 0.015, e = fabs(mt[j] - ref[j]);
+        if (e / tol > g_tj_worst) g_tj_worst = e / tol;
+        ++g_tj_cmp;
+        CHECK(e <= tol, "TRAJ %s cfg %d fold %d obs %d: |%.5f - %.5f| = %.4f > %.4f", what, cfg, fold, (int)j, mt[j], ref[j], e, tol);
+    }
+}
+
+/* (1) statistical parity: 20k trajectories vs the exact PTM / DM / SUPEROP moments across every noise option */
+static void test_traj_parity(void) {
+    static const int orders[3] = {HYQ_NOISE_DEPOL_FIRST, HYQ_NOISE_THERMAL_FIRST, HYQ_NOISE_DIRECT_PTM};
+    static const int models[2] = {HYQ_2Q_CORRELATED_DEPOL, HYQ_2Q_LOCAL_DEPOL};
+    static const int cps[2] = {HYQ_CP_CLIP_AER, HYQ_CP_RESCALE_TIME};
+    static const int folds[2] = {1, 3};
+    const uint64_t SH = 20000;
+    dev5_t d; mock_t m; hyq_op ops[64]; hyq_circuit c; double th[NPAR] = {0.41, -0.8, 1.9};
+    int oi, mi, ci, v, fi, ncfg = 0, nfl = 0;
+    mock_init(&m); dev_build(&d, 0); build_qwc();
+    for (oi = 0; oi < 3; ++oi) for (mi = 0; mi < 2; ++mi) for (ci = 0; ci < 2; ++ci) for (v = 0; v < 2; ++v) {
+        hyq_sim_options o; hyq_backend *ref[3], *bt, *ba; int r;
+        static const int meth[3] = {HYQ_SIM_DENSITY_MAT, HYQ_SIM_PTM_PAULI, HYQ_SIM_SUPEROP_2N};
+        if (oi == 2 && (mi || ci)) continue;
+        hyq_sim_options_init(&o);
+        o.noise_order = orders[oi]; o.two_q_noise_model = models[mi]; o.cp_policy = cps[ci];
+        o.overrot_axis = (ncfg + v) % 3; o.overrot_angle_rad = o.overrot_axis ? 0.09 : 0.0; o.twirl_samples = v ? 4 : 0;
+        m.twirl = (ncfg + v) & 1;
+        for (r = 0; r < 3; ++r) { o.method = meth[r]; ref[r] = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 5); }
+        o.method = HYQ_SIM_TRAJECTORIES; bt = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 77 + (uint64_t)ncfg);
+        o.analytic_shots = 1; ba = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 91 + (uint64_t)ncfg);
+        CHECK(ref[0] && ref[1] && ref[2] && bt && ba, "traj parity noisy_new cfg %d", ncfg);
+        if (!(ref[0] && ref[1] && ref[2] && bt && ba)) continue;
+        c.id = 1400 + (uint64_t)ncfg; c.nqubits = NL; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 10, NL, 0);
+        build_obs(NL);
+        for (fi = 0; fi < 2; ++fi) {
+            double ex[3][NOBS], eq[3][NQWC], mt[NOBS], vt[NOBS]; uint32_t fl = 99; int s = 0, j;
+            for (r = 0; r < 3; ++r) {
+                s |= run_avgv(ref[r], &c, th, folds[fi], 0, NOBS, g_obs, ex[r], NULL, NULL);
+                s |= run_avgv(ref[r], &c, th, folds[fi], 0, NQWC, g_qwc, eq[r], NULL, NULL);
+            }
+            CHECK(s == 0, "traj parity refs cfg %d: %s", ncfg, ref[0]->error(ref[0]->self));
+            if (s) continue;
+            for (j = 0; j < NOBS; ++j) CHECK(fabs(ex[0][j] - ex[1][j]) < 1e-10 && fabs(ex[0][j] - ex[2][j]) < 1e-10, "refs disagree obs %d", j);
+            /* Z-only set (16 diagonal observables): QWC, one draw per trajectory, QPU-equivalent flags */
+            CHECK(run_avgv(bt, &c, th, folds[fi], SH, 16, g_obs, mt, vt, &fl) == 0 && fl == 0, "traj Z set cfg %d flags %u (%s)", ncfg, fl, bt->error(bt->self));
+            for (r = 0; r < 3; ++r) tj_cmp(mt, vt, ex[r], 16, "Z-QWC", ncfg, folds[fi]);
+            /* X/Y/Z QWC set: rotated measurement basis */
+            CHECK(run_avgv(bt, &c, th, folds[fi], SH, NQWC, g_qwc, mt, vt, &fl) == 0 && fl == 0, "traj XY QWC cfg %d flags %u", ncfg, fl);
+            for (r = 0; r < 3; ++r) tj_cmp(mt, vt, eq[r], NQWC, "XY-QWC", ncfg, folds[fi]);
+            /* non-QWC random observables: per-term Bernoulli -> SYNTHETIC */
+            CHECK(run_avgv(bt, &c, th, folds[fi], SH, NOBS - 16, g_obs + 16, mt, vt, &fl) == 0 && fl == HYQ_FLAG_SYNTHETIC_SHOTS, "traj Bernoulli cfg %d flags %u", ncfg, fl);
+            tj_cmp(mt, vt, ex[0] + 16, NOBS - 16, "Bernoulli", ncfg, folds[fi]);
+            /* analytic_shots: exact <P> per trajectory -> SYNTHETIC */
+            CHECK(run_avgv(ba, &c, th, folds[fi], SH, NOBS, g_obs, mt, vt, &fl) == 0 && fl == HYQ_FLAG_SYNTHETIC_SHOTS, "traj analytic cfg %d flags %u", ncfg, fl);
+            tj_cmp(mt, vt, ex[0], NOBS, "analytic", ncfg, folds[fi]);
+            ++nfl;
+        }
+        ++ncfg;
+        for (r = 0; r < 3; ++r) ref[r]->destroy(ref[r]->self);
+        bt->destroy(bt->self); ba->destroy(ba->self);
+    }
+    printf("TRAJECTORIES parity: %d configs x fold{1,3} (%d runs), %d comparisons vs DM/PTM/SUPEROP at 20k shots, worst |d|/tol = %.3f\n",
+           ncfg, nfl, g_tj_cmp, g_tj_worst);
+    mock_free(&m);
+}
+
+static int tj_counts(hyq_backend *b, const hyq_circuit *c, const double *th, int32_t fold, uint64_t shots, uint64_t rid,
+                     uint64_t *keys, uint64_t *cnt, size_t *nk, uint32_t *fl) {
+    hyq_item it; hyq_request rq; const hyq_reply *rp = NULL; int s; size_t k;
+    memset(&it, 0, sizeof(it)); memset(&rq, 0, sizeof(rq));
+    it.circuit = c; it.theta = th; it.kind = HYQ_COUNTS; it.fold = fold; it.shots = shots;
+    rq.id = rid; rq.nitems = 1; rq.items = &it;
+    if ((s = b->run(b->self, &rq, &rp)) < 0) return s;
+    *nk = rp->results[0].nkeys; *fl = rp->results[0].flags;
+    for (k = 0; k < *nk; ++k) { keys[k] = rp->results[0].keys[k]; cnt[k] = rp->results[0].counts[k]; }
+    return 0;
+}
+/* (2) COUNTS: one trajectory + readout flip per shot, Pearson chi2 against the exact DM distribution */
+static void test_traj_counts(void) {
+    dev5_t d; mock_t m; hyq_op ops[64]; hyq_circuit c; double th[NPAR] = {-0.3, 1.1, 0.6};
+    int cfg; double pmin = 1.0;
+    mock_init(&m); dev_build(&d, 0);
+    for (cfg = 0; cfg < 4; ++cfg) {
+        hyq_sim_options o; hyq_backend *bd, *bt; double z[16], p[16]; uint64_t keys[64], cnt[64], tot = 0; size_t nk = 0, k; uint32_t fl = 9; double pv;
+        const int fold = cfg == 2 ? 3 : 1;
+        hyq_sim_options_init(&o);
+        o.noise_order = cfg == 0 ? HYQ_NOISE_DEPOL_FIRST : cfg == 1 ? HYQ_NOISE_THERMAL_FIRST : cfg == 2 ? HYQ_NOISE_DIRECT_PTM : HYQ_NOISE_THERMAL_FIRST;
+        o.two_q_noise_model = cfg == 1 ? HYQ_2Q_LOCAL_DEPOL : HYQ_2Q_CORRELATED_DEPOL;
+        o.cp_policy = cfg == 3 ? HYQ_CP_RESCALE_TIME : HYQ_CP_CLIP_AER;
+        o.overrot_axis = cfg % 3; o.overrot_angle_rad = 0.11; o.twirl_samples = cfg == 3 ? 4 : 0; m.twirl = cfg & 1;
+        o.method = HYQ_SIM_DENSITY_MAT; bd = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 3);
+        o.method = HYQ_SIM_TRAJECTORIES; bt = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 4);
+        CHECK(bd && bt, "traj counts new");
+        if (!bd || !bt) continue;
+        c.id = 1500 + (uint64_t)cfg; c.nqubits = NL; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 12, NL, 0);
+        build_obs(NL);
+        CHECK(run_avgv(bd, &c, th, fold, 0, 16, g_obs, z, NULL, NULL) == 0, "dm probs");
+        probs16(z, p);
+        CHECK(tj_counts(bt, &c, th, fold, 20000, 5, keys, cnt, &nk, &fl) == 0, "traj counts run: %s", bt->error(bt->self));
+        for (k = 0; k < nk; ++k) { tot += cnt[k]; CHECK(k == 0 || keys[k] > keys[k - 1], "keys ascending"); }
+        CHECK(tot == 20000 && fl == 0, "traj counts sum %llu flags %u", (unsigned long long)tot, fl);
+        pv = chi2_p(p, keys, cnt, nk, 16, 20000);
+        if (pv < pmin) pmin = pv;
+        CHECK(pv > 1e-3, "TRAJ COUNTS chi2 cfg %d p = %.3e", cfg, pv);
+        bd->destroy(bd->self); bt->destroy(bt->self);
+    }
+    printf("TRAJECTORIES COUNTS (20k shots, readout on, 4 noise configs) vs DENSITY_MAT: min chi2 p = %.3f\n", pmin);
+    {   /* adjacent COUNTS items sharing one body with basis-change tails {none, H, SDG H} (the HHL tomography shape) */
+        hyq_sim_options o; hyq_backend *bd, *bt; hyq_op tops[2][2 * NL]; hyq_circuit tl[2]; hyq_item it[3]; hyq_request rq; const hyq_reply *rp;
+        int q, k2; double pm = 1.0;
+        hyq_sim_options_init(&o); o.cp_policy = HYQ_CP_CLIP_AER;
+        o.method = HYQ_SIM_DENSITY_MAT; bd = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 3);
+        o.method = HYQ_SIM_TRAJECTORIES; bt = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 4);
+        c.id = 1550; c.nqubits = NL; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 12, NL, 0);
+        for (k2 = 0; k2 < 2; ++k2) {
+            size_t nt = 0;
+            for (q = 0; q < NL; ++q) {
+                if (k2) { memset(&tops[k2][nt], 0, sizeof(hyq_op)); tops[k2][nt].gate = HYQ_SDG; tops[k2][nt].q[0] = q; ++nt; }
+                memset(&tops[k2][nt], 0, sizeof(hyq_op)); tops[k2][nt].gate = HYQ_H; tops[k2][nt].q[0] = q; ++nt;
+            }
+            tl[k2].id = 1551 + (uint64_t)k2; tl[k2].nqubits = NL; tl[k2].nparams = 0; tl[k2].ops = tops[k2]; tl[k2].nops = nt;
+        }
+        memset(it, 0, sizeof(it)); memset(&rq, 0, sizeof(rq));
+        for (k2 = 0; k2 < 3; ++k2) { it[k2].circuit = &c; it[k2].theta = th; it[k2].tail = k2 ? &tl[k2 - 1] : NULL; it[k2].kind = HYQ_COUNTS; it[k2].fold = 1; it[k2].shots = 20000; }
+        rq.id = 77; rq.nitems = 3; rq.items = it;
+        CHECK(bd && bt && bt->run(bt->self, &rq, &rp) == 0, "tail counts run: %s", bt ? bt->error(bt->self) : "");
+        for (k2 = 0; k2 < 3 && bd && bt; ++k2) {
+            hyq_item e = it[k2]; hyq_request r1; const hyq_reply *rp1; double z[16], p[16], pv;
+            uint64_t keys[64], cnt[64]; size_t nk = rp->results[k2].nkeys, k;
+            for (k = 0; k < nk; ++k) { keys[k] = rp->results[k2].keys[k]; cnt[k] = rp->results[k2].counts[k]; }
+            build_obs(NL);
+            e.kind = HYQ_AVERAGES; e.shots = 0; e.nobs = 16; e.obs = g_obs; memset(&r1, 0, sizeof(r1)); r1.id = 78; r1.nitems = 1; r1.items = &e;
+            CHECK(bd->run(bd->self, &r1, &rp1) == 0, "tail dm");
+            for (k = 0; k < 16; ++k) z[k] = rp1->results[0].mean[k];
+            probs16(z, p);
+            pv = chi2_p(p, keys, cnt, nk, 16, 20000);
+            if (pv < pm) pm = pv;
+            CHECK(pv > 1e-3, "TRAJ tail COUNTS item %d chi2 p = %.3e", k2, pv);
+        }
+        printf("TRAJECTORIES adjacent tail COUNTS items {none, H, SDG H} vs DENSITY_MAT: min chi2 p = %.3f\n", pm);
+        if (bd) bd->destroy(bd->self);
+        if (bt) bt->destroy(bt->self);
+    }
+    mock_free(&m);
+}
+
+/* (3) bitwise determinism over nthreads {1, 2, 4} (and a repeated run), 3 chunks of 4096, sampled twirls */
+static void test_traj_determinism(void) {
+    dev5_t d; mock_t m; hyq_op ops[64]; hyq_circuit c; double th[NPAR] = {0.2, 0.5, -1.4};
+    static const int nts[4] = {1, 2, 4, 4};
+    double mb[4][3][NOBS], vb[4][3][NOBS]; uint64_t kb[4][64], cb[4][64]; size_t nkb[4];
+    int t, ok = 1, mode;
+    mock_init(&m); dev_build(&d, 0); build_obs(NL); build_qwc(); m.twirl = 1;
+    memset(mb, 0, sizeof(mb)); memset(vb, 0, sizeof(vb));
+    c.id = 1600; c.nqubits = NL; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 12, NL, 0);
+    for (t = 0; t < 4; ++t) {
+        hyq_sim_options o; hyq_backend *b, *ba; uint32_t fl;
+        hyq_sim_options_init(&o);
+        o.method = HYQ_SIM_TRAJECTORIES; o.noise_order = HYQ_NOISE_THERMAL_FIRST; o.twirl_samples = 3; o.nthreads = nts[t];
+        o.overrot_axis = HYQ_OVERROT_XY; o.overrot_angle_rad = 0.05;
+        b = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1234);
+        o.analytic_shots = 1; o.noise_order = HYQ_NOISE_DIRECT_PTM; ba = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 1234);
+        CHECK(b && ba, "det new");
+        if (!b || !ba) return;
+        CHECK(tj_counts(b, &c, th, 3, 9001, 7, kb[t], cb[t], &nkb[t], &fl) == 0, "det counts");
+        CHECK(run_avgv(b, &c, th, 1, 9001, NQWC, g_qwc, mb[t][0], vb[t][0], &fl) == 0, "det qwc");
+        CHECK(run_avgv(b, &c, th, 1, 9001, NOBS - 16, g_obs + 16, mb[t][1], vb[t][1], &fl) == 0, "det bernoulli");
+        CHECK(run_avgv(ba, &c, th, 1, 9001, NOBS, g_obs, mb[t][2], vb[t][2], &fl) == 0, "det analytic");
+        b->destroy(b->self); ba->destroy(ba->self);
+    }
+    for (t = 1; t < 4; ++t) {
+        ok &= nkb[t] == nkb[0] && !memcmp(kb[t], kb[0], nkb[0] * sizeof(uint64_t)) && !memcmp(cb[t], cb[0], nkb[0] * sizeof(uint64_t));
+        for (mode = 0; mode < 3; ++mode) ok &= !memcmp(mb[t][mode], mb[0][mode], sizeof(mb[0][0])) && !memcmp(vb[t][mode], vb[0][mode], sizeof(vb[0][0]));
+    }
+    CHECK(ok, "TRAJECTORIES results differ across nthreads 1/2/4");
+    printf("TRAJECTORIES determinism (9001 shots = 3 chunks, twirl_samples 3, COUNTS/QWC/Bernoulli/analytic+DIRECT_PTM): nthreads 1/2/4/4 bitwise %s\n", ok ? "identical" : "DIFFERENT");
+    mock_free(&m);
+}
+
+/* (4) 8Q line (identity layout, readout on): QWC Z / ZZ parity vs DM and bitwise nthreads 1 vs 4 */
+static void test_traj_line(void) {
+    lin_t d; lmock_t m; hyq_op ops[96]; hyq_circuit c; hyq_pauli tm[15]; hyq_observable ob[15];
+    double ex[15], mt[2][15], vt[2][15]; int k, t, ok = 1;
+    const int n = 8;
+    lin_build(&d, n); lm_init(&m); m.twirl = 1;
+    for (k = 0; k < 15; ++k) { tm[k].x = 0; tm[k].z = k < n ? 1ull << k : 3ull << (k - n); tm[k].coeff = 1.0; ob[k].nterms = 1; ob[k].terms = &tm[k]; }
+    c.id = 1700; c.nqubits = n; c.nparams = 0; c.ops = ops; c.nops = lin_circ(ops, 70, n);
+    for (t = 0; t < 2; ++t) {
+        hyq_sim_options o; hyq_backend *bd = NULL, *bt; uint32_t fl;
+        hyq_sim_options_init(&o); o.nthreads = t ? 4 : 1; o.noise_order = HYQ_NOISE_DEPOL_FIRST;
+        if (!t) { o.method = HYQ_SIM_DENSITY_MAT; bd = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 1); }
+        o.method = HYQ_SIM_TRAJECTORIES; bt = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 2);
+        CHECK(bt && (t || bd), "line new");
+        if (!bt || (!t && !bd)) return;
+        if (!t) { CHECK(run_avgv(bd, &c, NULL, 1, 0, 15, ob, ex, NULL, NULL) == 0, "line dm"); bd->destroy(bd->self); }
+        CHECK(run_avgv(bt, &c, NULL, 1, 20000, 15, ob, mt[t], vt[t], &fl) == 0 && fl == 0, "line traj: %s", bt->error(bt->self));
+        bt->destroy(bt->self);
+    }
+    tj_cmp(mt[0], vt[0], ex, 15, "8Q-line", 0, 1);
+    {   /* weak noise -> mostly event-free trajectories (shared walker state): random X/Y/Z Paulis, Bernoulli + analytic */
+        hyq_pauli rt[12]; hyq_observable ro[12]; double er[12], mr[12], vr[12]; uint32_t fl; int an;
+        for (k = 0; k < 12; ++k) { rt[k].x = rnd() & 0xffu; rt[k].z = rnd() & 0xffu; rt[k].coeff = 1.0; ro[k].nterms = 1; ro[k].terms = &rt[k]; }
+        for (an = 0; an < 3; ++an) {
+            hyq_sim_options o; hyq_backend *bd, *bt;
+            hyq_sim_options_init(&o); o.noise_order = HYQ_NOISE_DEPOL_FIRST; o.method = HYQ_SIM_DENSITY_MAT;
+            bd = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 1);
+            o.method = HYQ_SIM_TRAJECTORIES; o.analytic_shots = an == 2;
+            bt = hyq_sim_noisy_new(&d.hw, &o, lm_cb, &m, 2);
+            CHECK(bd && bt, "line rnd new");
+            if (!bd || !bt) break;
+            CHECK(run_avgv(bd, &c, NULL, 1, 0, 12, ro, er, NULL, NULL) == 0, "line rnd dm");
+            /* an == 1: single-observable requests (each one QWC -> rotated draw); else all 12 at once (non-QWC) */
+            if (an == 1) { for (k = 0; k < 12; ++k) CHECK(run_avgv(bt, &c, NULL, 1, 20000, 1, ro + k, mr + k, vr + k, &fl) == 0 && fl == 0, "line rnd qwc"); }
+            else CHECK(run_avgv(bt, &c, NULL, 1, 20000, 12, ro, mr, vr, &fl) == 0 && fl == HYQ_FLAG_SYNTHETIC_SHOTS, "line rnd traj");
+            tj_cmp(mr, vr, er, 12, an == 0 ? "8Q-line-Bernoulli" : an == 1 ? "8Q-line-XY-QWC" : "8Q-line-analytic", an, 1);
+            bd->destroy(bd->self); bt->destroy(bt->self);
+        }
+    }
+    ok = !memcmp(mt[0], mt[1], sizeof(mt[0])) && !memcmp(vt[0], vt[1], sizeof(vt[0]));
+    CHECK(ok, "8Q line nthreads 1 vs 4 differ");
+    printf("TRAJECTORIES 8Q line (70 ops, 20k shots): Z/ZZ parity vs DM ok, nthreads 1 vs 4 bitwise %s\n", ok ? "identical" : "DIFFERENT");
+    lm_free(&m);
+}
+
+/* (5) contracts: shots == 0 / EXACT_STATE -> -2 (run and quote), STRICT sub-floor -> -7, noiseless -> NULL, flags */
+static void test_traj_contracts(void) {
+    dev5_t d; mock_t m; hyq_op ops[64]; hyq_circuit c; double th[NPAR] = {0.1, 0.2, 0.3}, mt[NOBS], vt[NOBS];
+    hyq_sim_options o; hyq_backend *b; hyq_item it; hyq_request rq; const hyq_reply *rp; hyq_cost cost; uint32_t fl;
+    mock_init(&m); dev_build(&d, 0); build_obs(NL);
+    CHECK(hyq_sim_noiseless_new(HYQ_SIM_TRAJECTORIES, 0, 1) == NULL, "noiseless TRAJECTORIES must be NULL");
+    hyq_sim_options_init(&o); o.method = HYQ_SIM_TRAJECTORIES;
+    b = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 3);
+    CHECK(b != NULL, "noisy TRAJECTORIES new");
+    if (!b) return;
+    c.id = 1800; c.nqubits = NL; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 6, NL, 0);
+    CHECK(run_avgv(b, &c, th, 1, 0, NOBS, g_obs, mt, vt, &fl) == HYQ_E_UNSUPPORTED, "AVERAGES shots=0 must be -2");
+    memset(&it, 0, sizeof(it)); memset(&rq, 0, sizeof(rq));
+    it.circuit = &c; it.theta = th; it.fold = 1; rq.id = 1; rq.nitems = 1; rq.items = &it;
+    it.kind = HYQ_COUNTS; it.shots = 0;
+    CHECK(b->run(b->self, &rq, &rp) == HYQ_E_UNSUPPORTED && b->quote(b->self, &rq, &cost) == HYQ_E_UNSUPPORTED, "COUNTS shots=0 must be -2 (run + quote)");
+    it.kind = HYQ_EXACT_STATE; it.shots = 1;
+    CHECK(b->run(b->self, &rq, &rp) == HYQ_E_UNSUPPORTED && b->quote(b->self, &rq, &cost) == HYQ_E_UNSUPPORTED, "EXACT_STATE must be -2");
+    it.kind = HYQ_AVERAGES; it.shots = 64; it.nobs = 0;
+    CHECK(b->quote(b->self, &rq, &cost) == 0 && cost.shots == 64 && cost.circuits == 1, "quote shots");
+    CHECK(b->run(b->self, &rq, &rp) == 0 && rp->results[0].status == 0 && rp->results[0].flags == 0, "AVERAGES nobs=0");
+    it.kind = HYQ_COUNTS; it.shots = 1;
+    CHECK(b->run(b->self, &rq, &rp) == 0 && rp->results[0].nkeys == 1 && rp->results[0].counts[0] == 1, "1-shot COUNTS");
+    b->destroy(b->self);
+    dev_build(&d, 1); o.cp_policy = HYQ_CP_STRICT;
+    b = hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 3);
+    CHECK(b && run_avgv(b, &c, th, 1, 100, 4, g_obs, mt, vt, &fl) == HYQ_E_CALIBRATION, "STRICT sub-floor must be -7");
+    if (b) b->destroy(b->self);
+    o.cp_policy = HYQ_CP_CLIP_AER; o.nthreads = -1;
+    CHECK(hyq_sim_noisy_new(&d.hw, &o, mock_cb, &m, 3) == NULL, "nthreads -1 must be NULL");
+    printf("TRAJECTORIES contracts: shots=0/EXACT_STATE -> -2, STRICT sub-floor -> -7, noiseless -> NULL, QPU-equivalent flags ok\n");
+    mock_free(&m);
+}
+
 int main(void) {
     test_calibration_and_contracts();
     test_wave2_regressions();
@@ -924,6 +1208,11 @@ int main(void) {
     test_superop_counts();
     test_superop_line();
     test_superop_parity();
+    test_traj_contracts();
+    test_traj_counts();
+    test_traj_determinism();
+    test_traj_line();
+    test_traj_parity();
 #ifdef _OPENMP
     printf("OpenMP: on\n");
 #endif

@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T094622Z-delftblue-strike-xeon-omp",
+  "target": "delftblue",
+  "host": "delftblue",
+  "round": "r014-sim-trajectories",
+  "commit": "16af193",
+  "exit_code": 0,
+  "elapsed_seconds": 524.055,
+  "command": "srun --partition=compute --ntasks=1 --cpus-per-task=24 --mem-per-cpu=3900M --time=00:30:00 ./r014_db.sh"
+}

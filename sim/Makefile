@@ -13,13 +13,13 @@ SANBASE  := -O1 -g -fno-omit-frame-pointer -fno-sanitize-recover=all
 CORE_SRCS := $(ROOT)/core/src/hyq_run.c $(ROOT)/core/src/ref_sim.c $(ROOT)/core/src/wrappers.c
 HDRS     := $(ROOT)/include/hyq/core.h $(ROOT)/include/hyq/device.h $(ROOT)/include/hyq/sim.h
 
-.PHONY: all test test-asan test-ubsan bench bench-superop clean
+.PHONY: all test test-asan test-ubsan bench bench-superop bench-traj bench-traj-asan bench-traj-ubsan clean
 all: $(BUILD)/libhyq_sim.a
 
 $(BUILD)/libhyq_core.a:
 	$(MAKE) -C $(ROOT) build/libhyq_core.a
 
-$(BUILD)/hyq_sim.o: src/hyq_sim.cpp src/superop_2n.hpp $(HDRS)
+$(BUILD)/hyq_sim.o: src/hyq_sim.cpp src/superop_2n.hpp src/trajectories.hpp $(HDRS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -c src/hyq_sim.cpp -o $@
 
@@ -37,7 +37,7 @@ test: $(BUILD)/test_sim
 	$(BUILD)/test_sim
 
 # Sanitizer builds compile sim + core + test from source (no instrumented/uninstrumented mixing).
-$(BUILD)/test_sim_asan: tests/test_sim.c src/hyq_sim.cpp src/superop_2n.hpp $(CORE_SRCS) $(HDRS)
+$(BUILD)/test_sim_asan: tests/test_sim.c src/hyq_sim.cpp src/superop_2n.hpp src/trajectories.hpp $(CORE_SRCS) $(HDRS)
 	@mkdir -p $(BUILD)/san_asan
 	$(CXX) -std=c++17 $(WARN) $(SANBASE) -fsanitize=address,undefined $(OMP) -I$(ROOT)/include -c src/hyq_sim.cpp -o $(BUILD)/san_asan/hyq_sim.o
 	$(CC) -std=c99 $(WARN) $(SANBASE) -fsanitize=address,undefined -I$(ROOT)/include -c tests/test_sim.c -o $(BUILD)/san_asan/test_sim.o
@@ -49,7 +49,7 @@ $(BUILD)/test_sim_asan: tests/test_sim.c src/hyq_sim.cpp src/superop_2n.hpp $(CO
 test-asan: $(BUILD)/test_sim_asan
 	$(BUILD)/test_sim_asan
 
-$(BUILD)/test_sim_ubsan: tests/test_sim.c src/hyq_sim.cpp src/superop_2n.hpp $(CORE_SRCS) $(HDRS)
+$(BUILD)/test_sim_ubsan: tests/test_sim.c src/hyq_sim.cpp src/superop_2n.hpp src/trajectories.hpp $(CORE_SRCS) $(HDRS)
 	@mkdir -p $(BUILD)/san_ubsan
 	$(CXX) -std=c++17 $(WARN) $(SANBASE) -fsanitize=undefined $(OMP) -I$(ROOT)/include -c src/hyq_sim.cpp -o $(BUILD)/san_ubsan/hyq_sim.o
 	$(CC) -std=c99 $(WARN) $(SANBASE) -fsanitize=undefined -I$(ROOT)/include -c tests/test_sim.c -o $(BUILD)/san_ubsan/test_sim.o
@@ -76,6 +76,31 @@ $(BUILD)/bench_superop: tests/bench_superop.c $(BUILD)/libhyq_sim.a $(BUILD)/lib
 bench-superop: $(BUILD)/bench_superop
 	$(BUILD)/bench_superop
 
+# r014 TRAJECTORIES 18Q execution gate (< 2.0 s for 128 trajectories): optimized and sanitizer builds
+$(BUILD)/bench_traj: tests/bench_traj.c $(BUILD)/libhyq_sim.a $(BUILD)/libhyq_core.a $(HDRS)
+	$(CC) $(CFLAGS) -c tests/bench_traj.c -o $(BUILD)/bench_traj.o
+	$(CXX) $(OMP) $(BUILD)/bench_traj.o $(BUILD)/libhyq_sim.a $(BUILD)/libhyq_core.a -lm -o $@
+
+bench-traj: $(BUILD)/bench_traj
+	$(BUILD)/bench_traj
+
+$(BUILD)/bench_traj_asan: tests/bench_traj.c $(BUILD)/test_sim_asan
+	@mkdir -p $(BUILD)/san_bench
+	$(CC) -std=c99 $(WARN) $(SANBASE) -fsanitize=address,undefined -I$(ROOT)/include -c tests/bench_traj.c -o $(BUILD)/san_bench/bench_traj_asan.o
+	$(CXX) -fsanitize=address,undefined $(OMP) $(BUILD)/san_bench/bench_traj_asan.o $(BUILD)/san_asan/hyq_sim.o $(BUILD)/san_asan/hyq_run.o $(BUILD)/san_asan/ref_sim.o $(BUILD)/san_asan/wrappers.o -lm -o $@
+
+bench-traj-asan: $(BUILD)/bench_traj_asan
+	$(BUILD)/bench_traj_asan
+
+$(BUILD)/bench_traj_ubsan: tests/bench_traj.c $(BUILD)/test_sim_ubsan
+	@mkdir -p $(BUILD)/san_bench
+	$(CC) -std=c99 $(WARN) $(SANBASE) -fsanitize=undefined -I$(ROOT)/include -c tests/bench_traj.c -o $(BUILD)/san_bench/bench_traj_ubsan.o
+	$(CXX) -fsanitize=undefined $(OMP) $(BUILD)/san_bench/bench_traj_ubsan.o $(BUILD)/san_ubsan/hyq_sim.o $(BUILD)/san_ubsan/hyq_run.o $(BUILD)/san_ubsan/ref_sim.o $(BUILD)/san_ubsan/wrappers.o -lm -o $@
+
+bench-traj-ubsan: $(BUILD)/bench_traj_ubsan
+	$(BUILD)/bench_traj_ubsan
+
 clean:
 	rm -f $(BUILD)/hyq_sim.o $(BUILD)/libhyq_sim.a $(BUILD)/test_sim.o $(BUILD)/test_sim $(BUILD)/test_sim_asan $(BUILD)/test_sim_ubsan $(BUILD)/bench_sim $(BUILD)/bench_sim.o $(BUILD)/bench_superop $(BUILD)/bench_superop.o
+	rm -f $(BUILD)/bench_traj $(BUILD)/bench_traj.o $(BUILD)/bench_traj_asan $(BUILD)/bench_traj_ubsan $(BUILD)/san_bench/*.o
 	rm -f $(BUILD)/san_asan/*.o $(BUILD)/san_ubsan/*.o
