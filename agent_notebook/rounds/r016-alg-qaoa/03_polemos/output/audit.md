@@ -59,3 +59,51 @@ Fix `BLOCKER-01` and `MEDIUM-01` strictly inside `alg/src/qaoa.c` (plus regressi
 ## 4. Candidate Traps for `_shared/traps.md` (`04_aufhebung`)
 - **Candidate Trap #48:** Unchecked `2 * c * theta` gate-angle overflow triggering silent `NaN`-CDF `|11...1>` shot collapse (`HYQ_OK`, `converged = 1`, `error = 0.0`).
 - **Candidate Trap #49:** Mixing `(uintptr_t)self` into content-hashed `hyq_circuit.id` leaking ASLR heap addresses into `NoisySim` Pauli-twirl RNG.
+
+
+---
+
+## RE-AUDIT #1 (`fdbfd33` / code `55b23b2`) — **`PASS`**
+
+- **Audited Commit:** `fdbfd33` (`7476391..fdbfd33`, code `55b23b2`, re-strike #1 by Claude Opus Hitman)
+- **Auditor:** Carbon (High) `03_polemos` (`732c349b`) + Fleet Verification by `Helium Fleet Runner` (`748c075e`)
+- **Verdict:** **`PASS`** (`BLOCKER-01`, `MEDIUM-01`, and `NON-BLOCKING-01..03` resolved; `NON-BLOCKING-04` accepted as documented; `0` new defects)
+- **Frozen Surface & Hygiene:** `git diff c01fda4..fdbfd33` across `include/hyq/{core,device,opt,compile,sim,alg,cal}.h`, `py/hyq/_abi.py`, and `core/`/`compile/`/`sim/`/`opt/`/`cal/` is **`0` lines**. `nm -gU` exports exclusively `_hyq_qaoa_options_init`, `_hyq_qaoa_new`, `_hyq_qaoa_eval_cost`. `_tools/check_boundaries.py` (`pass`), `_tools/links.py` (`810 files, 1484 links, 0 broken`).
+
+### Three-Host Fleet Verification Matrix (`fdbfd33`, clean `git archive` at `/tmp/hyq_r016_restrike1`)
+
+| Suite | Air (macOS, UBSan only) | `laptop-01` (Ubuntu, GCC 11.4+OMP, ASan+UBSan+LSan) | `laptop-02` (macOS, AppleClang 21, ASan+UBSan) |
+|---|---|---|---|
+| `make test` (core rel+UBSan, ctypes, boundaries) | **PASS** (exit `0`) | **PASS** (exit `0`) | **PASS** (exit `0`) |
+| `make -C alg test` (`vqls`/`vqe+skqd`/`rtqkls`/`hhl`/`qkernel`) | `4778/0`, `73/0`, `95/0`, `202/0`, `213/0` | `4778/0`, `73/0`, `95/0`, `202/0`, `213/0` | `4778/0`, `73/0`, `95/0`, `202/0`, `213/0` |
+| `test_qaoa` (release) | **`591/0`** | **`591/0`** | **`591/0`** |
+| `test_qaoa` (sanitized) | **`591/0`** (UBSan) | **`591/0`** (ASan+UBSan+LSan) | **`591/0`** (ASan+UBSan) |
+| `make -C cal test` | **`517/0`** (`8.2 s`) | **`517/0`** (`16.9 s`) | **`517/0`** (`24.8 s`) |
+| `make -C sim test` | **`48552/0`** | **`48552/0`** | **`48552/0`** |
+| `make test-py` (`test_py_bindings.py`) | **`149/0`** | **`149/0`** | **`149/0`** |
+| `py/tests/test_cal.py` | **`67/0`** | **`67/0`** | **`67/0`** |
+| `py/tests/test_qaoa.py` | **`59/0`** | **`59/0`** | **`59/0`** |
+
+### Finding Disposition Table
+
+| ID | Original Severity | Re-Strike #1 Fix (`55b23b2` / `fdbfd33`) | Verification & Disposition |
+|---|---|---|---|
+| **`BLOCKER-01`** | `BLOCKER` | `alg/src/qaoa.c:442-446`: `hyq_qaoa_new` rejects `!isfinite(2.0 * mt[i].coeff)` with `NULL` for every kept non-identity merged term and records `s->max_sc = max_t fabs(2.0 * mt[i].coeff)`. `alg/src/qaoa.c:107-116`: `qa_theta_ok(s, th)` checks `isfinite(g) && isfinite(b)`, `(s->nterm == 0 || isfinite(s->max_sc * g))`, and `(mixer_kind != MIXER_X || isfinite(2.0 * b))` for every layer `l = 0..p-1`, enforced on both `s->th_best` (`line 187`) and every asked batch point (`line 198`) with `HYQ_E_NUMERIC`. | **`RESOLVED` (`PASS`)** — IEEE-754 multiplication monotonicity guarantees every emitted `RZ`/`RZZ`/`RX`/`PAULI_ROT` angle is finite in $O(p)$ per point; no `+-Inf` angle can reach `ref_sim`, `sim`, or `compile`. |
+| **`MEDIUM-01`** | `MEDIUM` | `alg/src/qaoa.c:455`: `uint64_t h = qa_h64(0x9A0AULL, opts->seed);` removes `(uint64_t)(uintptr_t)s` while retaining `opts->seed`, `nqubits`, `s->np`, `nops`, every `s->ops[i]` field (`-0.0 -> +0.0` via `qa_hd`), and the `[1, UINT64_MAX - 3]` clamp. | **`RESOLVED` (`PASS`)** — `s->circ.id` is deterministic across OS ASLR subprocesses and across live handles while remaining collision-free across structural changes. |
+| **`NON-BLOCKING-01`** | `NON-BLOCKING` | `py/tests/test_qaoa.py:216-237`: added `gate_mixer_x_loop_json()` testing 8Q Exact-Cover under `HYQ_QAOA_MIXER_X` (`z* = 75, C = 0.0`), `run_python_loop` vs `run` bitwise parity, and `Report.to_json()` (`allow_nan=False`). | **`RESOLVED` (`PASS`)** (`test_qaoa.py`: `59/0`). |
+| **`NON-BLOCKING-02`** | `NON-BLOCKING` | `alg/src/qaoa.c:82-83`: `const char *em = s->opt->error(s->opt->self);` guarded with `em ? em : "(no message)"`. | **`RESOLVED` (`PASS`)** — verified via custom C `hyq_opt` returning `NULL` from `error()`. |
+| **`NON-BLOCKING-03`** | `NON-BLOCKING` | `runs/20261224T154848Z-{laptop-01,laptop-02,local}-restrike1-*/summary.md` all stamp exact tested code commit `55b23b2`. | **`RESOLVED` (`PASS`)**. |
+| **`NON-BLOCKING-04`** | `NON-BLOCKING` | Kept documented in `include/hyq/qaoa.h:35` (`exact for nqubits <= 53` per `brief.md` §1 `double` report layout); `py/hyq/algorithms.py` untouched. | **`ACCEPTED` (`NON-BLOCKING`)**. |
+| *(New findings)* | — | Audited every emitted op/angle, `s->nterm == 0` constant-cost loop + `HYQ_COUNTS` decode, `Compiler` adjacent-`RX` lowering, `HYQ_COUNTS` / Welford `3 * (0.5 * DBL_MAX)` overflow, and `circ.id` uniqueness. | **`NONE`** (`0` new defects). |
+
+### Carbon Adversarial Probe Summary (`32/32 PASS`)
+
+1. **Exact binary64 `2 * coeff` construction boundary:** `+-0.5 * DBL_MAX` accepted; `+-nextafter(0.5 * DBL_MAX, inf)` and `+-1e308` rejected; duplicate-mask merge overflow rejected; cancelling duplicates accepted; identity offset `[(0, 0, 1e308)]` accepted (`<H_C> == 1e308`).
+2. **Runtime gate-angle boundary probes (`RefStatevector`, `NoiselessSim`, `Compiler + NoisySim`):** `coeff = 0.5 * DBL_MAX, |gamma| <= 0.5` clean; `MIXER_X` at `beta = 0.5 * DBL_MAX` clean; `beta = nextafter(0.5 * DBL_MAX, inf)` fails with `HYQ_E_NUMERIC (-3)` on both `RefStatevector` and `NoiselessSim`; dropped zero term with `gamma = DBL_MAX` accepted; `MIXER_XY_RING` at `beta = DBL_MAX` clean across `RefStatevector`, `NoiselessSim`, and `Compiler(pauli_twirl_2q=1) + NoisySim(PTM_PAULI)`; adjacent `RX(2*beta_0), RX(2*beta_1)` at `beta = [8e307, 8e307]` clean across all 4 noisy engines (`PTM_PAULI`, `SUPEROP_2N`, `DENSITY_MAT`, `TRAJECTORIES`).
+3. **Custom C `hyq_opt` vtable & post-failure state-machine probes:** 4-point `ask` batch with overflowing point 3 rejected with `HYQ_E_NUMERIC (-3)` before issuing any request, sticky across `next()`/`feed()`/`report()`; `opt->best` overflow rejected before final sampling; `opt->error() == NULL` formats `"(no message)"` cleanly.
+4. **Classical & sampled sum overflow (`3 * HALF_MAX`):** `qaoa_eval_cost` returns `+inf` (never `NaN`); `HYQ_COUNTS` decode & shot-mode reject with `HYQ_E_NUMERIC (-3)` on both `RefStatevector` and `NoiselessSim`; exact mode (`spe = 0` at small angles) matches to 16 digits across both simulators.
+5. **`circ.id` uniqueness & cross-process ASLR Pauli-twirled replay:** 17 distinct configs yield 17 distinct `circ.id` values in `[1, UINT64_MAX - 3]`; merged equivalent Hamiltonians share identical `circ.id`; original `MEDIUM-01` reproducer on `synthetic-eagle-14q` reproduces **bitwise identically** across 2 live handles x 2 ASLR subprocesses (`[-0.5914561694797301, -1.0, 0.0, 0.6308441179393043, 1.2460104993403525]`).
+
+### Promoted Traps for `_shared/traps.md` (`04_aufhebung`)
+- **Trap #48:** Unchecked `2 * c * theta` gate-angle overflow triggering silent `NaN`-CDF `|11...1>` shot collapse (`HYQ_OK`).
+- **Trap #49:** Mixing `(uintptr_t)self` into content-hashed `hyq_circuit.id` leaking ASLR heap addresses into Pauli-twirl RNG.
