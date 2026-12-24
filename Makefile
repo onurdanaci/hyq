@@ -20,6 +20,28 @@ OMP := $(shell printf 'int main(){return 0;}' | $(CXX) -fopenmp -x c++ - -o /dev
 SHLIB_CFLAGS   := -std=c99 -pedantic -Wall -Wextra -Werror -O2 -fPIC -Iinclude
 SHLIB_CXXFLAGS := -std=c++17 -pedantic -Wall -Wextra -Werror -O3 -fPIC $(OMP) -Iinclude
 
+# r021a CUDA backend: nvcc auto-probe (HYQ_CUDA=auto|1|0); without CUDA libhyq links the CPU stub sim/src/gpu_stub.c
+NVCC     ?= $(shell command -v nvcc 2>/dev/null || ([ -x /usr/local/cuda/bin/nvcc ] && echo /usr/local/cuda/bin/nvcc))
+HYQ_CUDA ?= auto
+CUDA_ARCH ?= -arch=sm_86
+ifeq ($(HYQ_CUDA),auto)
+  USE_CUDA := $(if $(strip $(NVCC)),1,0)
+else ifeq ($(HYQ_CUDA),1)
+  USE_CUDA := 1
+else
+  USE_CUDA := 0
+endif
+CUDA_HOME   ?= $(patsubst %/bin/nvcc,%,$(NVCC))
+CUDA_LIBDIR ?= $(CUDA_HOME)/lib64
+GPU_HDRS := include/hyq/gpu.h sim/src/sim_gpu_iface.h
+ifeq ($(USE_CUDA),1)
+  GPU_OBJ  := build/shlib_sim_src_gpu_kernels.o
+  GPU_LIBS := -L$(CUDA_LIBDIR) -Wl,-rpath,$(CUDA_LIBDIR) -lcudart
+else
+  GPU_OBJ  := build/shlib_sim_src_gpu_stub.o
+  GPU_LIBS :=
+endif
+
 QISKIT_C_ROOT ?=
 ifneq ($(QISKIT_C_ROOT),)
   ifneq ($(wildcard $(QISKIT_C_ROOT)/include/qiskit.h),)
@@ -35,9 +57,9 @@ UNIFIED_C_SRCS := $(CORE_SRCS) opt/src/hyq_opt.c opt/src/cmaes_cobyla.c \
                   alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c alg/src/qaoa.c \
                   cal/src/cal_math.c cal/src/cal_parse.c cal/src/cal_cache.c
 UNIFIED_C_OBJS := $(patsubst %.c,build/shlib_%.o,$(subst /,_,$(UNIFIED_C_SRCS)))
-UNIFIED_ALL_OBJS := $(UNIFIED_C_OBJS) build/shlib_compile_src_hyq_compile.o build/shlib_sim_src_hyq_sim.o
+UNIFIED_ALL_OBJS := $(UNIFIED_C_OBJS) build/shlib_compile_src_hyq_compile.o build/shlib_sim_src_hyq_sim.o $(GPU_OBJ)
 
-.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-draw test-acceptance test-examples check-icm clean
+.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-draw test-acceptance test-examples test-gpu bench-gpu test-gpu-memcheck check-icm clean
 
 all: build/libhyq_core.a build/libhyq_core.$(SHLIB_EXT) build/libhyq.$(SHLIB_EXT)
 
@@ -59,12 +81,31 @@ build/shlib_compile_src_hyq_compile.o: compile/src/hyq_compile.c
 	@mkdir -p build
 	$(CC) $(SHLIB_CFLAGS) $(QK_CFLAGS) -c compile/src/hyq_compile.c -o $@
 
-build/shlib_sim_src_hyq_sim.o: sim/src/hyq_sim.cpp $(wildcard sim/src/*.hpp)
+build/shlib_sim_src_hyq_sim.o: sim/src/hyq_sim.cpp $(wildcard sim/src/*.hpp) $(GPU_HDRS)
 	@mkdir -p build
-	$(CXX) $(SHLIB_CXXFLAGS) -c sim/src/hyq_sim.cpp -o $@
+	$(CXX) $(SHLIB_CXXFLAGS) -DHYQ_SIM_GPU_GLUE=1 -c sim/src/hyq_sim.cpp -o $@
+
+build/shlib_sim_src_gpu_stub.o: sim/src/gpu_stub.c $(GPU_HDRS)
+	@mkdir -p build
+	$(CC) $(SHLIB_CFLAGS) -c sim/src/gpu_stub.c -o $@
+
+build/shlib_sim_src_gpu_kernels.o: sim/src/gpu_kernels.cu $(GPU_HDRS)
+	@mkdir -p build
+	$(NVCC) -std=c++17 -O3 $(CUDA_ARCH) -Xcompiler -fPIC,-Wall,-Wextra -Iinclude -c sim/src/gpu_kernels.cu -o $@
 
 build/libhyq.$(SHLIB_EXT): $(UNIFIED_ALL_OBJS)
-	$(CXX) $(SHLIB_FLAGS) $(OMP) $(UNIFIED_ALL_OBJS) $(QK_LIBS) -lm -o $@
+	$(CXX) $(SHLIB_FLAGS) $(OMP) $(UNIFIED_ALL_OBJS) $(QK_LIBS) $(GPU_LIBS) -lm -o $@
+
+# r021a GPU gates: C engine checks (sim/tests/test_gpu.c), then the Python stack on the GPU backends
+test-gpu: build/libhyq.$(SHLIB_EXT)
+	$(MAKE) -C sim test-gpu
+	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) py/tests/test_gpu.py
+
+bench-gpu:
+	$(MAKE) -C sim bench-gpu
+
+test-gpu-memcheck:
+	$(MAKE) -C sim test-gpu-memcheck
 
 test-py: build/libhyq.$(SHLIB_EXT)
 	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) py/tests/test_py_bindings.py
@@ -108,7 +149,7 @@ build/test_core_asan: $(CORE_SRCS) core/tests/test_core.c include/hyq/core.h
 	$(CC) $(SANFLAGS) $(CORE_SRCS) core/tests/test_core.c -lm -o $@
 
 # Verify every public header compiles cleanly under strict C99 AND C++17
-build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h
+build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h include/hyq/gpu.h
 	@mkdir -p build
 	@for h in include/hyq/*.h; do \
 		$(CC) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -fsyntax-only "$$h" || exit 1; \

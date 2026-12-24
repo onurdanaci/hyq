@@ -17,13 +17,14 @@ from .cal import CalBundle, CalHardware
 from . import draw  # the submodule, callable: hyq.draw(snap, output) == hyq.draw.draw(snap, output)
 from .draw import AffineAngle, AngleExpr, CircuitSnapshot, NativeSnapshot, OpRecord, draw_mpl, draw_svg, draw_text
 from .tap import CircuitTap, peek_circuits
+from .gpu import GpuInfo, GpuNoiselessSim, GpuNoisySim, gpu_available, gpu_info  # r021a CUDA backends
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
 __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapshot", "CircuitTap", "NativeSnapshot", "OpRecord",
            "draw", "draw_mpl", "draw_svg", "draw_text", "peek_circuits", "Algorithm", "Backend", "CMAES", "COBYLA", "CalBundle", "CalHardware", "Circuit", "Compiler",
-           "Cost", "Csr", "HHL", "HYQ_QAOA_MIXER_X", "HYQ_QAOA_MIXER_XY_RING",
+           "Cost", "Csr", "GpuInfo", "GpuNoiselessSim", "GpuNoisySim", "HHL", "HYQ_QAOA_MIXER_X", "HYQ_QAOA_MIXER_XY_RING",
            "Hardware", "HyqError", "HyqOpt", "ItemResult", "NoiselessSim", "NoisySim", "Observable",
            "PythonQpuBackend", "QAOA", "QKernel", "RTQKLS", "ReadoutFix", "Record", "RefStatevector",
            "Replay", "Report", "Request", "SKQD", "SPSA", "TransientBackendError", "VQE", "VQLS", "ZNE", "copy_reply",
-           "forward_to", "param", "promote_log", "pauli_label", "qaoa_eval_cost", "run", "run_python_loop"]
+           "forward_to", "gpu_available", "gpu_info", "param", "promote_log", "pauli_label", "qaoa_eval_cost", "run", "run_python_loop"]

@@ -9,7 +9,8 @@ Rules enforced:
      - core/    : only core.h and C standard library headers (no device.h, opt.h, compile.h, sim.h, alg.h, Python, Qiskit, TKET)
      - opt/     : only core.h, opt.h, and standard C/math headers
      - alg/     : only core.h, opt.h, alg.h, and standard C/math headers (never device.h, compile.h, sim.h, Python)
-     - sim/     : only core.h, device.h, sim.h, OpenMP/BLAS/Scaluq/Qulacs (never alg.h, compile.h, Qiskit, TKET, Python)
+     - sim/     : only core.h, device.h, sim.h, gpu.h, CUDA runtime, OpenMP/BLAS/Scaluq/Qulacs (never alg.h, compile.h, Qiskit, TKET, Python)
+     - gpu.h / cuda_runtime.h (r021a CUDA backend) : only sim/ may include them
      - compile/ : only core.h, device.h, compile.h, Qiskit C / TKET C++ (never alg.h, sim.h, Python)
      - cal/     : only core.h, device.h, sim.h, cal.h, and standard C/math headers (never alg.h, opt.h, compile.h, Python, Qiskit)
      - include/hyq/core.h : only <stddef.h> and <stdint.h>
@@ -24,17 +25,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 FORBIDDEN_INCLUDES = {
-    "core": {"device.h", "opt.h", "compile.h", "sim.h", "alg.h", "Python.h", "qiskit.h"},
-    "opt": {"device.h", "compile.h", "sim.h", "alg.h", "Python.h", "qiskit.h"},
-    "alg": {"device.h", "compile.h", "sim.h", "Python.h", "qiskit.h"},
+    "core": {"device.h", "opt.h", "compile.h", "sim.h", "alg.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h"},
+    "opt": {"device.h", "compile.h", "sim.h", "alg.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h"},
+    "alg": {"device.h", "compile.h", "sim.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h"},
     "sim": {"alg.h", "compile.h", "Python.h", "qiskit.h"},
-    "compile": {"alg.h", "sim.h", "Python.h"},
-    "cal": {"alg.h", "opt.h", "compile.h", "Python.h", "qiskit.h"},
+    "compile": {"alg.h", "sim.h", "Python.h", "gpu.h", "cuda_runtime.h"},
+    "cal": {"alg.h", "opt.h", "compile.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h"},
 }
 
 BANNED_WORDS = re.compile(r"\b(epanet|wntr|pump|molecule|orbital)\b", re.IGNORECASE)
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
-CODE_EXTS = {".h", ".hpp", ".c", ".cc", ".cpp", ".py"}
+CODE_EXTS = {".h", ".hpp", ".c", ".cc", ".cpp", ".cu", ".cuh", ".py"}
 
 
 def scan():
@@ -52,7 +53,7 @@ def scan():
         if not lib_dir.is_dir():
             continue
         for f in sorted(lib_dir.rglob("*")):
-            if not f.is_file() or f.suffix not in {".h", ".hpp", ".c", ".cc", ".cpp"}:
+            if not f.is_file() or f.suffix not in {".h", ".hpp", ".c", ".cc", ".cpp", ".cu", ".cuh"}:
                 continue
             rel = f.relative_to(ROOT).as_posix()
             text = f.read_text(encoding="utf-8", errors="replace")

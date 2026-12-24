@@ -9,10 +9,15 @@
 //                 requested order as computational-basis superoperators; Pauli twirl by brute-force averaging the
 //                 superoperator over all 16 two-qubit Pauli conjugations; DIRECT_PTM via the PTM -> superop map.
 #include "hyq/sim.h"
+#include "sim_gpu_iface.h"  // r021a: private POD interface to the CUDA engine (gpu_kernels.cu / gpu_stub.c)
+#ifdef HYQ_SIM_GPU_GLUE
+#include "hyq/gpu.h"  // GPU constructors; only builds that link gpu_kernels.o or gpu_stub.o define HYQ_SIM_GPU_GLUE
+#endif
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -513,11 +518,27 @@ struct Impl {
     std::vector<std::vector<uint64_t>> keys, counts;
     hyq_reply reply;
     int32_t dbg[4] = {0, 0, 0, 0};
+    hyq_gpu_ctx *gpu = nullptr;  // r021a: set only by hyq_sim_gpu_*_new; the state evolution then runs on the device
+    Impl() = default;
+    Impl(const Impl &) = delete;
+    Impl &operator=(const Impl &) = delete;
+    ~Impl() {
+#ifdef HYQ_SIM_GPU_GLUE
+        if (gpu) hyq_gpu_ctx_destroy(gpu);
+#endif
+    }
 };
 struct Sim { hyq_backend base; Impl *impl; };
 static_assert(offsetof(Sim, base) == 0, "hyq_backend must sit at offset 0");
 
 int fail(Impl *s, int code, const std::string &m) { s->err = m; return code; }
+// a failed device call deep inside an engine: unwound to v_run / v_quote, reported with the device's message
+struct GpuFail { int code; std::string msg; };
+#ifdef HYQ_SIM_GPU_GLUE
+void gchk(hyq_gpu_ctx *g, int rc) {
+    if (rc < 0) throw GpuFail{rc, std::string("GPU: ") + hyq_gpu_ctx_error(g)};
+}
+#endif
 
 int32_t pair_index(const Impl *s, int32_t a, int32_t b, bool *rev) {
     for (int32_t e = 0; e < s->npairs; ++e) {
@@ -600,6 +621,8 @@ struct State {
     int n = 0;
     std::vector<double> r;
     std::vector<cd> v;
+    hyq_gpu_ctx *g = nullptr;  // r021a: the state lives on this device (r / v stay empty)
+    std::map<uint64_t, double> zc;  // r021a: batched device Z-string expectations of this state (gpu_prefetch_z)
 };
 
 // --- PTM build (fusion) ---
@@ -781,6 +804,12 @@ void sv_run(const std::vector<BOp> &ops, int n, std::vector<cd> &v) {
 
 // expectation of Pauli (local masks) in the state
 double expect(const State &st, uint64_t x, uint64_t z) {
+#ifdef HYQ_SIM_GPU_GLUE
+    if (st.g) {
+        if (x == 0) { const auto f = st.zc.find(z); if (f != st.zc.end()) return f->second; }
+        double val = 0.0; gchk(st.g, hyq_gpu_expect(st.g, x, z, &val)); return val;
+    }
+#endif
     if (st.kind == HYQ_SIM_PTM_PAULI) {
         uint64_t idx = 0;
         for (int l = 0; l < st.n; ++l) {
@@ -810,7 +839,8 @@ struct Ctx {
 
 // readout-dressed <P>: qubits with h == 0 always stay in the expanded support T (weight g); only the "free"
 // qubits (h != 0) are enumerated, 2^free subsets instead of 2^|supp| (r003 polemos #7)
-double expect_ro(const State &st, const Ctx &cx, uint64_t x, uint64_t z) {
+// calls f(w, lx, lz) for every readout-expanded local Pauli of (x, z) with weight w != 0, in a fixed order
+template <class F> bool ro_expand(const Ctx &cx, uint64_t x, uint64_t z, F f) {
     const uint64_t S = x | z;
     std::vector<int> fr;
     uint64_t must = 0;
@@ -820,8 +850,7 @@ double expect_ro(const State &st, const Ctx &cx, uint64_t x, uint64_t z) {
         if (cx.h[k] == 0.0) { must |= 1ull << k; wm *= cx.g[k]; } else fr.push_back(k);
     }
     const int m = (int)fr.size();
-    if (m >= 63) return std::nan("");  // unreachable: readout-dressed simulation is limited to <= 26 qubits
-    double tot = 0.0;
+    if (m >= 63) return false;  // unreachable: readout-dressed simulation is limited to <= 26 qubits
     for (uint64_t t = 0; t < (1ull << m); ++t) {
         uint64_t T = must; double w = wm;
         for (int j = 0; j < m; ++j) {
@@ -834,22 +863,51 @@ double expect_ro(const State &st, const Ctx &cx, uint64_t x, uint64_t z) {
             if ((x >> k) & 1ull) lx |= 1ull << cx.lmap[k];
             if ((z >> k) & 1ull) lz |= 1ull << cx.lmap[k];
         }
-        tot += w * expect(st, lx, lz);
+        f(w, lx, lz);
     }
+    return true;
+}
+double expect_ro(const State &st, const Ctx &cx, uint64_t x, uint64_t z) {
+    double tot = 0.0;
+    if (!ro_expand(cx, x, z, [&](double w, uint64_t lx, uint64_t lz) { tot += w * expect(st, lx, lz); })) return std::nan("");
     return tot;
 }
+#ifdef HYQ_SIM_GPU_GLUE
+// r021a: every Z-only string an AVERAGES item will ask expect() for, in batched device passes (32 strings per read of
+// the state) instead of one full-state reduction per string
+void gpu_prefetch_z(State &st, const Ctx &cx, const hyq_item &it) {
+    st.zc.clear();
+    if (!st.g || (st.kind != HYQ_SIM_NATIVE_SV && st.kind != HYQ_SIM_SUPEROP_2N)) return;
+    std::vector<uint64_t> zs;
+    for (size_t j = 0; j < it.nobs; ++j)
+        for (size_t t = 0; t < it.obs[j].nterms; ++t) {
+            const hyq_pauli &p = it.obs[j].terms[t];
+            if (p.x) continue;
+            ro_expand(cx, 0, p.z, [&](double, uint64_t, uint64_t lz) { if (st.zc.emplace(lz, 0.0).second) zs.push_back(lz); });
+        }
+    if (zs.empty()) return;
+    std::vector<double> val(zs.size());
+    gchk(st.g, hyq_gpu_expect_z(st.g, zs.data(), zs.size(), val.data()));
+    for (size_t j = 0; j < zs.size(); ++j) st.zc[zs[j]] = val[j];
+}
+#endif
 
 std::vector<double> probs_ro(const State &st, const Ctx &cx) {
     const int nl = cx.nl;
     const uint64_t L = 1ull << nl;
     std::vector<double> p(L, 0.0);
+    std::vector<double> gv;  // r021a: device readout (<= 2^13 doubles) replacing st.r / the diagonal of st.v
     if (st.kind == HYQ_SIM_PTM_PAULI) {
         std::vector<double> val(L);
+        std::vector<uint64_t> gix;
         for (uint64_t sub = 0; sub < L; ++sub) {
             uint64_t idx = 0;
             for (int k = 0; k < nl; ++k) if ((sub >> k) & 1ull) idx |= 3ull << (2 * cx.lmap[k]);
-            val[sub] = st.r[idx];
+            if (st.g) gix.push_back(idx); else val[sub] = st.r[idx];
         }
+#ifdef HYQ_SIM_GPU_GLUE
+        if (st.g) gchk(st.g, hyq_gpu_gather(st.g, gix.data(), gix.size(), val.data()));
+#endif
         for (int k = 0; k < nl; ++k) {
             const uint64_t bit = 1ull << k;
             for (uint64_t sub = 0; sub < L; ++sub) if (sub & bit) val[sub] = cx.g[k] * val[sub] + cx.h[k] * val[sub ^ bit];
@@ -861,8 +919,17 @@ std::vector<double> probs_ro(const State &st, const Ctx &cx) {
         return p;
     }
     const uint64_t N = 1ull << st.n;
+    if (st.g) {
+        if (!is_rho(st.kind)) throw GpuFail{HYQ_E_BACKEND, "GPU NATIVE_SV outcomes are drawn by the device sampler"};
+#ifdef HYQ_SIM_GPU_GLUE
+        std::vector<uint64_t> gix(N);
+        for (uint64_t c = 0; c < N; ++c) gix[c] = c;
+        gv.resize(N);
+        gchk(st.g, hyq_gpu_gather(st.g, gix.data(), N, gv.data()));
+#endif
+    }
     for (uint64_t c = 0; c < N; ++c) {
-        const double pc = is_rho(st.kind) ? st.v[c + (c << st.n)].real() : std::norm(st.v[c]);
+        const double pc = st.g ? gv[c] : is_rho(st.kind) ? st.v[c + (c << st.n)].real() : std::norm(st.v[c]);
         uint64_t b = 0;
         for (int k = 0; k < nl; ++k) if ((c >> cx.lmap[k]) & 1ull) b |= 1ull << k;
         p[b] += pc;
@@ -1037,6 +1104,215 @@ uint64_t twirl_inst(const Impl *s, uint64_t req_id, size_t item_idx, const hyq_i
     return 1 + (key4(h, req_id, (uint64_t)item_idx, 0x7177u) & 0x7fffffffffffffffULL);
 }
 
+#ifdef HYQ_SIM_GPU_GLUE
+// ------------------------------------------------------------------ r021a: device engines over the host-built plans
+// NATIVE_SV: the CPU sv_run op list (gate_unitary matrices, PAULI_ROT unlowered), fused below
+// NATIVE_SV on the device with host-side gate fusion. A dense full-state pass at 26Q is FP64-throughput bound on
+// consumer GPUs (1/64-rate FP64) while a diagonal pass is memory bound, so the plan minimises dense passes: every 1Q
+// gate is held as a pending 2x2 per qubit and multiplied into the next 2Q unitary on that qubit (U * (Pa (x) Pb));
+// a diagonal 2Q gate (CZ, RZZ, ...) keeps its diagonal form by pushing a non-diagonal pending back into the previous
+// dense op on that qubit when there is one (every op emitted since acts on other qubits, so the product commutes);
+// consecutive 2Q gates on the same pair merge; a Pauli rotation flushes the pendings on its support; leftovers flush at
+// the end. The device takes a diagonal fast path for exact-zero off-diagonals. Amplitudes match the unfused CPU engine
+// to rounding (G2 <= 1e-12).
+void gpu_sv(Impl *s, const std::vector<BOp> &ops, int n) {
+    typedef std::complex<double> cd;
+    std::vector<hyq_gpu_svop> g;
+    g.reserve(ops.size());
+    std::vector<std::array<cd, 4>> pend((size_t)n);
+    std::vector<char> has((size_t)n, 0);
+    std::vector<long> last((size_t)n, -1);  // index in g of the last op touching each qubit
+    auto put = [](hyq_gpu_svop &o, const cd *m, int cnt) {
+        for (int x = 0; x < cnt; ++x) { o.m[2 * x] = m[x].real(); o.m[2 * x + 1] = m[x].imag(); }
+    };
+    auto get = [](const hyq_gpu_svop &o, cd *m, int cnt) { for (int x = 0; x < cnt; ++x) m[x] = cd(o.m[2 * x], o.m[2 * x + 1]); };
+    auto diag4 = [](const cd *m) {
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) if (r != c && m[4 * r + c] != cd(0)) return false;
+        return true;
+    };
+    auto diag2 = [](const cd *m) { return m[1] == cd(0) && m[2] == cd(0); };
+    auto mul4 = [](const cd *A, const cd *B, cd *R) {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) {
+                cd acc = 0;
+                for (int t = 0; t < 4; ++t) acc += A[4 * r + t] * B[4 * t + c];
+                R[4 * r + c] = acc;
+            }
+    };
+    auto mul2 = [](const cd *A, const cd *B, cd *R) {  // R = A * B (2x2), R may alias neither
+        for (int r = 0; r < 2; ++r) for (int c = 0; c < 2; ++c) R[2 * r + c] = A[2 * r] * B[c] + A[2 * r + 1] * B[2 + c];
+    };
+    // 4x4 of P acting on index bit `slot` (0: q0, 1: q1) of a 2Q op
+    auto lift = [](const cd *P, int slot, cd *K) {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) {
+                const int rs = slot ? r >> 1 : r & 1, cs = slot ? c >> 1 : c & 1, ro = slot ? r & 1 : r >> 1, co = slot ? c & 1 : c >> 1;
+                K[4 * r + c] = ro == co ? P[2 * rs + cs] : cd(0);
+            }
+    };
+    auto flush = [&](int q) {
+        if (!has[(size_t)q]) return;
+        hyq_gpu_svop o; std::memset(&o, 0, sizeof(o));
+        o.k = 1; o.q0 = q; o.q1 = -1; put(o, pend[(size_t)q].data(), 4);
+        last[(size_t)q] = (long)g.size();
+        g.push_back(o); has[(size_t)q] = 0;
+    };
+    // fold the pending 2x2 on q into the previous op touching q, if that op is a dense matrix op
+    auto push_back_pending = [&](int q) {
+        const long ix = last[(size_t)q];
+        if (ix < 0) return false;
+        hyq_gpu_svop &o = g[(size_t)ix];
+        const cd *P = pend[(size_t)q].data();
+        if (o.k == 1) {
+            cd G[4], R[4]; get(o, G, 4);
+            mul2(P, G, R); put(o, R, 4);
+        } else if (o.k == 2) {
+            cd G[16], K[16], R[16]; get(o, G, 16);
+            if (diag4(G)) return false;
+            lift(P, o.q0 == q ? 0 : 1, K); mul4(K, G, R); put(o, R, 16);
+        } else return false;
+        has[(size_t)q] = 0;
+        return true;
+    };
+    for (const BOp &b : ops) {
+        if (b.gate == HYQ_PAULI_ROT) {
+            for (int q = 0; q < n; ++q) if (((b.x | b.z) >> q) & 1ull) flush(q);
+            hyq_gpu_svop o; std::memset(&o, 0, sizeof(o));
+            o.k = 0; o.x = b.x; o.z = b.z; o.m[0] = b.a[0]; o.q0 = o.q1 = -1;
+            for (int q = 0; q < n; ++q) if (((b.x | b.z) >> q) & 1ull) last[(size_t)q] = (long)g.size();
+            g.push_back(o);
+            continue;
+        }
+        int k; const CM U = gate_unitary(b.gate, b.a, k);
+        if (k == 1) {
+            std::array<cd, 4> &P = pend[(size_t)b.l0];
+            if (!has[(size_t)b.l0]) { for (int x = 0; x < 4; ++x) P[x] = U[(size_t)x]; has[(size_t)b.l0] = 1; continue; }
+            const std::array<cd, 4> Q = P;
+            mul2(U.data(), Q.data(), P.data());
+            continue;
+        }
+        const int a = b.l0, c1 = b.l1;
+        if (diag4(U.data()))
+            for (const int q : {a, c1})
+                if (has[(size_t)q] && !diag2(pend[(size_t)q].data())) push_back_pending(q);
+        // 2Q on index j = bit(l0) + 2 bit(l1): M = U * (P_l0 (x) P_l1)
+        static const cd I2[4] = {cd(1), cd(0), cd(0), cd(1)};
+        const cd *Pa = has[(size_t)a] ? pend[(size_t)a].data() : I2, *Pb = has[(size_t)c1] ? pend[(size_t)c1].data() : I2;
+        cd K[16], M[16];
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) K[4 * r + c] = Pa[2 * (r & 1) + (c & 1)] * Pb[2 * (r >> 1) + (c >> 1)];
+        mul4(U.data(), K, M);
+        has[(size_t)a] = has[(size_t)c1] = 0;
+        if (!g.empty() && g.back().k == 2 && ((g.back().q0 == a && g.back().q1 == c1) || (g.back().q0 == c1 && g.back().q1 == a))) {
+            cd L[16], R[16];
+            get(g.back(), L, 16);
+            if (g.back().q0 == c1) {  // re-express the previous 4x4 in this gate's (l0, l1) index order
+                static const int sw[4] = {0, 2, 1, 3};
+                cd T[16];
+                for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) T[4 * r + c] = L[4 * sw[r] + sw[c]];
+                for (int x = 0; x < 16; ++x) L[x] = T[x];
+            }
+            mul4(M, L, R);
+            hyq_gpu_svop &o = g.back();
+            o.q0 = a; o.q1 = c1; put(o, R, 16);
+            continue;
+        }
+        hyq_gpu_svop o; std::memset(&o, 0, sizeof(o));
+        o.k = 2; o.q0 = a; o.q1 = c1; put(o, M, 16);
+        last[(size_t)a] = last[(size_t)c1] = (long)g.size();
+        g.push_back(o);
+    }
+    for (int q = 0; q < n; ++q) flush(q);
+    // pair each diagonal 2Q op with the nearest dense 2Q pass on disjoint qubits it commutes to (every op in between
+    // acts on other qubits): one FP64-bound pass instead of that pass plus a memory-bound one
+    const size_t G = g.size();
+    std::vector<char> dead(G, 0);
+    auto touch = [&](size_t j) {
+        const hyq_gpu_svop &o = g[j];
+        if (o.k == 0) return o.x | o.z;
+        uint64_t m = 1ull << o.q0;
+        if (o.k >= 2) m |= 1ull << o.q1;
+        if (o.k == 3) m |= (1ull << o.p0) | (1ull << o.p1);
+        return m;
+    };
+    auto kind2 = [&](size_t j) {  // 0: other, 1: diagonal 2Q, 2: dense 2Q (unpaired)
+        if (g[j].k != 2) return 0;
+        cd M[16]; get(g[j], M, 16);
+        return diag4(M) ? 1 : 2;
+    };
+    for (size_t i = 0; i < G; ++i) {
+        if (kind2(i) != 1) continue;
+        const uint64_t dm = touch(i);
+        long tgt = -1;
+        for (long j = (long)i - 1, steps = 0; j >= 0 && steps < 64; --j) {
+            if (dead[(size_t)j]) continue;
+            ++steps;
+            if (touch((size_t)j) & dm) break;
+            if (kind2((size_t)j) == 2) { tgt = j; break; }
+        }
+        for (size_t j = i + 1, steps = 0; tgt < 0 && j < G && steps < 64; ++j) {
+            if (dead[j]) continue;
+            ++steps;
+            if (touch(j) & dm) break;
+            if (kind2(j) == 2) { tgt = (long)j; break; }
+        }
+        if (tgt < 0) continue;
+        hyq_gpu_svop &t = g[(size_t)tgt];
+        t.k = 3; t.p0 = g[i].q0; t.p1 = g[i].q1;
+        for (int j = 0; j < 4; ++j) { t.d[2 * j] = g[i].m[10 * j]; t.d[2 * j + 1] = g[i].m[10 * j + 1]; }
+        dead[i] = 1;
+    }
+    std::vector<hyq_gpu_svop> fused;
+    fused.reserve(G);
+    for (size_t j = 0; j < G; ++j) if (!dead[j]) fused.push_back(g[j]);
+    gchk(s->gpu, hyq_gpu_sv_run(s->gpu, n, fused.data(), fused.size()));
+}
+// PTM_PAULI: the fused ptm_build list, run on the device; dbg = {kind 1, kind 2, kind 3, device passes}
+void gpu_ptm(Impl *s, const std::vector<POp> &pops, int n) {
+    std::vector<hyq_gpu_pop> g(pops.size());
+    std::vector<double> md;
+    for (size_t i = 0; i < pops.size(); ++i) {
+        const POp &p = pops[i];
+        g[i].kind = p.kind; g[i].q0 = p.q[0]; g[i].q1 = p.kind == 1 ? -1 : p.q[1]; g[i].pad = 0; g[i].off = (int64_t)md.size();
+        md.insert(md.end(), p.m.begin(), p.m.end());
+    }
+    int32_t passes = 0;
+    gchk(s->gpu, hyq_gpu_ptm_run(s->gpu, n, g.data(), g.size(), md.data(), md.size(), &passes));
+    s->dbg[0] = s->dbg[1] = s->dbg[2] = 0; for (const POp &q : pops) ++s->dbg[q.kind - 1]; s->dbg[3] = passes;
+}
+// SUPEROP_2N: so_build + so_compress on the host (same CSR as the CPU engine), run on the device
+void gpu_so(Impl *s, const std::vector<BOp> &ops, int n, bool noisy, bool twirl_exact) {
+    std::vector<SProto> protos;
+    so_build(s, ops, n, noisy, twirl_exact, protos);
+    std::vector<SOp> sops;
+    sops.reserve(protos.size());
+    for (const SProto &p : protos) sops.push_back(so_compress(p));
+    std::vector<hyq_gpu_sop> g(sops.size());
+    std::vector<uint8_t> src;
+    std::vector<double> re, im;
+    for (size_t i = 0; i < sops.size(); ++i) {
+        const SOp &o = sops[i];
+        hyq_gpu_sop &d = g[i];
+        std::memset(&d, 0, sizeof(d));
+        d.nr = o.nr; d.q0 = o.q[0]; d.q1 = o.nr == 2 ? o.q[1] : -1;
+        d.flags = (o.real ? HYQ_GPU_SOP_REAL : 0) | (o.perm ? HYQ_GPU_SOP_PERM : 0);
+        for (int x = 0; x < 17; ++x) d.rp[x] = o.rp[x];
+        d.off = (int64_t)src.size();
+        src.insert(src.end(), o.src.begin(), o.src.end());
+        re.insert(re.end(), o.re.begin(), o.re.end());
+        im.insert(im.end(), o.im.begin(), o.im.end());
+    }
+    int32_t passes = 0;
+    gchk(s->gpu, hyq_gpu_superop_run(s->gpu, n, g.data(), g.size(), src.data(), re.data(), im.data(), src.size(), &passes));
+    s->dbg[0] = s->dbg[1] = s->dbg[2] = 0;
+    for (const SOp &o : sops) {
+        if (o.nr == 1) ++s->dbg[0];
+        else { ++s->dbg[1]; s->dbg[2] += (int32_t)o.src.size(); }
+    }
+    s->dbg[3] = passes;
+}
+#endif
+
 // simulate one item into State (+ context)
 int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, State &st, Ctx &cx) {
     const hyq_circuit *c = it.circuit;
@@ -1047,7 +1323,15 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
         if (it.tail) bind_logical(it.tail, nullptr, lower, ops);
         const int n = c->nqubits;
         st.kind = s->method; st.n = n;
-        if (s->method == HYQ_SIM_NATIVE_SV) { st.v.assign(1ull << n, cd(0, 0)); st.v[0] = 1; sv_run(ops, n, st.v); }
+        if (s->gpu) {
+#ifdef HYQ_SIM_GPU_GLUE
+            st.g = s->gpu;
+            if (s->method == HYQ_SIM_NATIVE_SV) gpu_sv(s, ops, n);
+            else if (s->method == HYQ_SIM_SUPEROP_2N) gpu_so(s, ops, n, false, false);
+            else { std::vector<POp> pops; ptm_build(s, ops, n, false, false, pops); gpu_ptm(s, pops, n); }
+#endif
+        }
+        else if (s->method == HYQ_SIM_NATIVE_SV) { st.v.assign(1ull << n, cd(0, 0)); st.v[0] = 1; sv_run(ops, n, st.v); }
         else if (s->method == HYQ_SIM_DENSITY_MAT) { st.v.assign(1ull << (2 * n), cd(0, 0)); st.v[0] = 1; dm_run(s, ops, n, false, false, st.v); }
         else if (s->method == HYQ_SIM_SUPEROP_2N) { st.v.assign(1ull << (2 * n), cd(0, 0)); st.v[0] = 1; so_simulate(s, ops, n, false, false, st.v); }
         else {
@@ -1069,18 +1353,30 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
         if (rc < 0) return rc;
         std::vector<BOp> ops; bind_plan(*p, it.theta, ops);
         const int n = (int)p->act.size();
-        State one; one.kind = s->method; one.n = n;
-        if (s->method == HYQ_SIM_DENSITY_MAT) { one.v.assign(1ull << (2 * n), cd(0, 0)); one.v[0] = 1; dm_run(s, ops, n, true, exact, one.v); }
-        else if (s->method == HYQ_SIM_SUPEROP_2N) { one.v.assign(1ull << (2 * n), cd(0, 0)); one.v[0] = 1; so_simulate(s, ops, n, true, exact, one.v); }
-        else {
-            std::vector<POp> pops; ptm_build(s, ops, n, true, exact, pops);
-            one.r.assign(1ull << (2 * n), 0.0);
-            for (uint64_t i = 0; i < one.r.size(); ++i) { bool zi = true; for (int l = 0; l < n; ++l) { const uint64_t dg = (i >> (2 * l)) & 3; if (dg == 1 || dg == 2) { zi = false; break; } } if (zi) one.r[i] = 1.0; }
-            const int passes = ptm_run(one.r.data(), n, pops, s->o.cache_block_qubits, s->nthreads);
-            s->dbg[0] = s->dbg[1] = s->dbg[2] = 0; for (const POp &q : pops) ++s->dbg[q.kind - 1]; s->dbg[3] = passes;
+        if (s->gpu) {
+#ifdef HYQ_SIM_GPU_GLUE
+            // the device keeps the running twirl sum (hyq_gpu_accumulate: same elementwise sum / ns as below)
+            if (s->method == HYQ_SIM_SUPEROP_2N) gpu_so(s, ops, n, true, exact);
+            else { std::vector<POp> pops; ptm_build(s, ops, n, true, exact, pops); gpu_ptm(s, pops, n); }
+            if (ns > 1) gchk(s->gpu, hyq_gpu_accumulate(s->gpu, smp, ns));
+            if (smp == 0) { st.kind = s->method; st.n = n; st.g = s->gpu; }
+#endif
+        } else {
+            State one; one.kind = s->method; one.n = n;
+            if (s->method == HYQ_SIM_DENSITY_MAT) { one.v.assign(1ull << (2 * n), cd(0, 0)); one.v[0] = 1; dm_run(s, ops, n, true, exact, one.v); }
+            else if (s->method == HYQ_SIM_SUPEROP_2N) { one.v.assign(1ull << (2 * n), cd(0, 0)); one.v[0] = 1; so_simulate(s, ops, n, true, exact, one.v); }
+            else {
+                std::vector<POp> pops; ptm_build(s, ops, n, true, exact, pops);
+                one.r.assign(1ull << (2 * n), 0.0);
+                for (uint64_t i = 0; i < one.r.size(); ++i) { bool zi = true; for (int l = 0; l < n; ++l) { const uint64_t dg = (i >> (2 * l)) & 3; if (dg == 1 || dg == 2) { zi = false; break; } } if (zi) one.r[i] = 1.0; }
+                const int passes = ptm_run(one.r.data(), n, pops, s->o.cache_block_qubits, s->nthreads);
+                s->dbg[0] = s->dbg[1] = s->dbg[2] = 0; for (const POp &q : pops) ++s->dbg[q.kind - 1]; s->dbg[3] = passes;
+            }
+            if (smp == 0) st = std::move(one);  // no 1 GiB copy at 13Q
+            else if (is_rho(one.kind)) for (size_t i = 0; i < st.v.size(); ++i) st.v[i] += one.v[i];
+            else for (size_t i = 0; i < st.r.size(); ++i) st.r[i] += one.r[i];
         }
         if (smp == 0) {
-            st = std::move(one);  // no 1 GiB copy at 13Q
             cx.nl = p->nlog; cx.lmap.resize(p->nlog); cx.g.resize(p->nlog); cx.h.resize(p->nlog); cx.ru.resize(p->nlog); cx.rd.resize(p->nlog);
             for (int k = 0; k < p->nlog; ++k) {
                 const int32_t ph = p->layout[k];
@@ -1088,12 +1384,9 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
                 cx.ru[k] = s->qc[ph].ru; cx.rd[k] = s->qc[ph].rd;
                 cx.g[k] = 1 - cx.ru[k] - cx.rd[k]; cx.h[k] = cx.rd[k] - cx.ru[k];
             }
-        } else {
-            if (is_rho(one.kind)) for (size_t i = 0; i < st.v.size(); ++i) st.v[i] += one.v[i];
-            else for (size_t i = 0; i < st.r.size(); ++i) st.r[i] += one.r[i];
         }
     }
-    if (ns > 1) {
+    if (ns > 1 && !s->gpu) {
         if (is_rho(st.kind)) for (cd &x : st.v) x /= (double)ns;
         else for (double &x : st.r) x /= (double)ns;
     }
@@ -1134,6 +1427,218 @@ int cost_of(Impl *s, const hyq_request *req, hyq_cost *cost) {
 // --- statevector quantum trajectories (r014) ---
 #include "trajectories.hpp"
 
+// histogram of `shots` keyed Z-basis outcomes, u = u01(key4(seed, request id, item, shot)) as in the CPU Sampler path
+void z_hist(Impl *s, const State &st, const Ctx &cx, uint64_t req_id, size_t i, uint64_t shots, std::map<uint64_t, uint64_t> &hist) {
+#ifdef HYQ_SIM_GPU_GLUE
+    if (st.g && st.kind == HYQ_SIM_NATIVE_SV) {  // noiseless SV: identity layout, no readout error, device CDF
+        gchk(st.g, hyq_gpu_sv_sample_prepare(st.g));
+        const uint64_t CH = 1ull << 20;
+        std::vector<uint64_t> buf((size_t)std::min(shots, CH));
+        for (uint64_t j0 = 0; j0 < shots; j0 += CH) {
+            const uint64_t cnt = std::min(CH, shots - j0);
+            gchk(st.g, hyq_gpu_sv_sample_chunk(st.g, s->seed, req_id, (uint64_t)i, j0, cnt, buf.data()));
+            for (uint64_t k = 0; k < cnt; ++k) ++hist[buf[(size_t)k]];
+        }
+        return;
+    }
+#endif
+    Sampler sm(probs_ro(st, cx));
+    for (uint64_t j = 0; j < shots; ++j) ++hist[sm.draw(u01(key4(s->seed, req_id, i, j)))];
+}
+
+#ifdef HYQ_SIM_GPU_GLUE
+static_assert(TJ_NOISE == HYQ_GPU_TJ_NOISE && TJ_MEAS == HYQ_GPU_TJ_MEAS, "trajectory key domains must match the device");
+static_assert(TJ_CHUNK <= 4096, "hyq_gpu_traj_chunk takes at most 4096 trajectories");
+hyq_gpu_tchan tchan_pod(const TChan &c) {
+    hyq_gpu_tchan o;
+    std::memset(&o, 0, sizeof(o));
+    o.on = c.on ? 1 : 0; o.w = c.w; o.k10 = c.k10; o.k11 = c.k11; o.u = c.u; o.d = c.d;
+    return o;
+}
+// HYQ_SIM_TRAJECTORIES on the device: the host builds plans, channels, QWC rotations, Pauli expansions and does every
+// keyed post-measurement step (readout flips, Bernoulli draws, Welford / histogram reduction) exactly as traj_item
+int gpu_traj_item(Impl *s, uint64_t req_id, size_t ii, const hyq_item &it, hyq_result &r) {
+    TJob J; J.s = s;
+    J.key0.seed = s->seed; J.key0.req = req_id; J.key0.item = ii; J.key0.t = 0;
+    J.ns = s->o.twirl_samples > 0 ? s->o.twirl_samples : 1;
+    const bool exact = s->o.twirl_samples == 0;
+    std::map<int64_t, TKraus> kc;
+    J.plans.resize((size_t)J.ns);
+    for (int smp = 0; smp < J.ns; ++smp) {
+        const Plan *p = nullptr;
+        const int rc = get_plan(s, it, exact ? 0 : twirl_inst(s, req_id, ii, it, smp), &p);
+        if (rc < 0) return rc;
+        std::vector<BOp> ops; bind_plan(*p, it.theta, ops);
+        const int n = (int)p->act.size();
+        if (smp == 0) {
+            J.n = n;
+            Ctx &cx = J.cx;
+            cx.nl = p->nlog; cx.lmap.resize(p->nlog); cx.g.resize(p->nlog); cx.h.resize(p->nlog); cx.ru.resize(p->nlog); cx.rd.resize(p->nlog);
+            for (int k = 0; k < p->nlog; ++k) {
+                const int32_t ph = p->layout[k];
+                cx.lmap[k] = p->loc[ph];
+                cx.ru[k] = s->qc[ph].ru; cx.rd[k] = s->qc[ph].rd;
+                cx.g[k] = 1 - cx.ru[k] - cx.rd[k]; cx.h[k] = cx.rd[k] - cx.ru[k];
+            }
+        } else if (n != J.n) return fail(s, HYQ_E_BACKEND, "twirl instances disagree on the active qubit count");
+        traj_build(s, ops, exact, kc, J.plans[(size_t)smp]);
+    }
+    if (J.n > MAX_TRAJ_Q) return fail(s, HYQ_E_UNSUPPORTED, "too many active qubits for HYQ_SIM_TRAJECTORIES");
+    for (int q = 0; q < MAX_TRAJ_Q; ++q) J.rot[q] = 0;
+    if (it.kind == HYQ_AVERAGES) {
+        J.nobs = it.nobs;
+        J.cid.assign(J.nobs, 0.0);
+        std::vector<int> letter((size_t)J.cx.nl, 0);
+        bool qwc = true;
+        for (size_t j = 0; j < it.nobs; ++j)
+            for (size_t t = 0; t < it.obs[j].nterms; ++t) {
+                const hyq_pauli &pt = it.obs[j].terms[t];
+                if (!(pt.x | pt.z)) { J.cid[j] += pt.coeff; continue; }
+                J.tx.push_back(pt.x); J.tz.push_back(pt.z); J.tc.push_back(pt.coeff); J.tobs.push_back(j);
+                for (int k = 0; k < J.cx.nl; ++k) {
+                    const int xb = (int)((pt.x >> k) & 1ull), zb = (int)((pt.z >> k) & 1ull);
+                    const int L = xb && zb ? 2 : xb ? 1 : zb ? 3 : 0;
+                    if (!L) continue;
+                    if (letter[(size_t)k] && letter[(size_t)k] != L) qwc = false;
+                    letter[(size_t)k] = L;
+                }
+            }
+        J.mode = s->o.analytic_shots == 1 ? 2 : qwc ? 0 : 1;
+        if (J.mode == 0)
+            for (int k = 0; k < J.cx.nl; ++k) J.rot[J.cx.lmap[k]] = letter[(size_t)k] == 1 ? 1 : letter[(size_t)k] == 2 ? 2 : 0;
+    }
+    const uint64_t shots = it.shots, chunk = std::min<uint64_t>(shots, TJ_CHUNK);
+    const size_t nv = J.mode == 2 ? 2 * J.nobs : J.nobs;
+    const bool skip = it.kind == HYQ_AVERAGES && J.nobs == 0;
+    // readout-dressed <P_a> = sum_w w <P(lx, lz)> (the tj_expect_ro expansion, in its order): unique pairs on the device
+    std::vector<uint64_t> px, pz;
+    std::vector<std::vector<std::pair<double, size_t>>> tw(J.tc.size());
+    if (J.mode != 0) {
+        std::map<std::pair<uint64_t, uint64_t>, size_t> pidx;
+        for (size_t a = 0; a < J.tc.size(); ++a) {
+            const uint64_t x = J.tx[a], z = J.tz[a], S = x | z;
+            std::vector<int> fr;
+            uint64_t must = 0;
+            double wm = 1.0;
+            for (int k = 0; k < J.cx.nl; ++k) {
+                if (!((S >> k) & 1ull)) continue;
+                if (J.cx.h[k] == 0.0) { must |= 1ull << k; wm *= J.cx.g[k]; } else fr.push_back(k);
+            }
+            const int m = (int)fr.size();
+            if (m >= 20) return fail(s, HYQ_E_UNSUPPORTED, "GPU TRAJECTORIES: readout expansion of a Pauli term exceeds 2^20 subsets");
+            for (uint64_t t = 0; t < (1ull << m); ++t) {
+                uint64_t T = must; double w = wm;
+                for (int j = 0; j < m; ++j) {
+                    if ((t >> j) & 1) { T |= 1ull << fr[j]; w *= J.cx.g[fr[j]]; }
+                    else w *= J.cx.h[fr[j]];
+                }
+                if (w == 0.0) continue;
+                uint64_t lx = 0, lz = 0;
+                for (int k = 0; k < J.cx.nl; ++k) if ((T >> k) & 1ull) {
+                    if ((x >> k) & 1ull) lx |= 1ull << J.cx.lmap[k];
+                    if ((z >> k) & 1ull) lz |= 1ull << J.cx.lmap[k];
+                }
+                auto ins = pidx.emplace(std::make_pair(lx, lz), px.size());
+                if (ins.second) { px.push_back(lx); pz.push_back(lz); }
+                tw[a].push_back(std::make_pair(w, ins.first->second));
+            }
+        }
+        if (px.size() > 65535) return fail(s, HYQ_E_UNSUPPORTED, "GPU TRAJECTORIES: more than 65535 distinct Pauli expectations");
+    }
+    std::map<uint64_t, uint64_t> hist;
+    std::vector<double> wmean(J.nobs, 0.0), wm2(J.nobs, 0.0), wsum(J.nobs, 0.0);
+    if (!skip && shots > 0) {
+        std::vector<hyq_gpu_top> tops;
+        std::vector<int64_t> poff(1, 0);
+        std::vector<double> kpool;
+        std::map<const TKraus *, int32_t> koff;
+        for (const std::vector<TOp> &pl : J.plans) {
+            for (const TOp &t : pl) {
+                hyq_gpu_top o;
+                std::memset(&o, 0, sizeof(o));
+                o.two = t.two; o.l0 = t.l0; o.l1 = t.two ? t.l1 : -1; o.pauli_first = t.pauli_first ? 1 : 0;
+                o.pz_on = t.pz.on ? 1 : 0;
+                for (int b = 0; b < 16; ++b) o.pz_cum[b] = t.pz.cum[b];
+                for (size_t x = 0; x < t.U.size() && x < 16; ++x) { o.U[2 * x] = t.U[x].real(); o.U[2 * x + 1] = t.U[x].imag(); }
+                for (int w = 0; w < 2; ++w) { o.idle[w] = tchan_pod(t.idle[w]); o.ch[w] = tchan_pod(t.ch[w]); }
+                if (t.kr) {
+                    auto kit = koff.find(t.kr);
+                    if (kit == koff.end()) {
+                        kit = koff.emplace(t.kr, (int32_t)(kpool.size() / 2)).first;
+                        for (const CM &K : t.kr->K) for (const cd &z : K) { kpool.push_back(z.real()); kpool.push_back(z.imag()); }
+                    }
+                    o.kr_d = t.kr->d; o.kr_m = (int32_t)t.kr->K.size(); o.kr_off = kit->second;
+                    if (o.kr_m < 1) o.kr_d = o.kr_m = 0;  // empty Kraus set: no event possible (tj_kraus returns at once)
+                }
+                tops.push_back(o);
+            }
+            poff.push_back((int64_t)tops.size());
+        }
+        hyq_gpu_traj_desc dsc;
+        std::memset(&dsc, 0, sizeof(dsc));
+        dsc.n = J.n; dsc.nplans = J.ns; dsc.mode = J.mode;
+        dsc.seed = s->seed; dsc.req = req_id; dsc.item = ii;
+        dsc.ops = tops.data(); dsc.plan_off = poff.data(); dsc.kpool = kpool.data(); dsc.nk = kpool.size() / 2;
+        dsc.px = px.data(); dsc.pz = pz.data(); dsc.npairs = px.size(); dsc.rot = J.rot;
+        gchk(s->gpu, hyq_gpu_traj_setup(s->gpu, &dsc));
+        const size_t np = px.size(), nterm = J.tc.size();
+        std::vector<uint64_t> okey(J.mode == 0 ? chunk : 0);
+        std::vector<double> oexp(J.mode == 0 ? 0 : std::max<size_t>(1, chunk * np)), e(nterm), vals(nv > 0 ? nv : 1);
+        for (uint64_t base = 0; base < shots; base += chunk) {
+            const uint64_t cnt = std::min(chunk, shots - base);
+            gchk(s->gpu, hyq_gpu_traj_chunk(s->gpu, base, cnt, J.mode == 0 ? okey.data() : nullptr, J.mode == 0 ? nullptr : oexp.data()));
+            if (J.mode == 0) { for (uint64_t j = 0; j < cnt; ++j) ++hist[tj_logical(J, okey[j], base + j)]; continue; }
+            for (uint64_t j = 0; j < cnt; ++j) {  // sequential Welford in trajectory order
+                const double *E = oexp.data() + (size_t)j * np;
+                for (size_t a = 0; a < nterm; ++a) { double tot = 0.0; for (const auto &wp : tw[a]) tot += wp.first * E[wp.second]; e[a] = tot; }
+                tj_values(J, base + j, e.data(), vals.data());
+                const double cntd = (double)(base + j + 1);
+                for (size_t o = 0; o < J.nobs; ++o) {
+                    const double dlt = vals[o] - wmean[o];
+                    wmean[o] += dlt / cntd;
+                    wm2[o] += dlt * (vals[o] - wmean[o]);
+                    if (J.mode == 2) wsum[o] += vals[J.nobs + o];
+                }
+            }
+        }
+    }
+    const double sh = (double)shots;
+    std::memset(&r, 0, sizeof(r));
+    uint32_t fl = 0;
+    if (it.kind == HYQ_COUNTS) {
+        for (const auto &kv : hist) { s->keys[ii].push_back(kv.first); s->counts[ii].push_back(kv.second); }
+        r.nkeys = s->keys[ii].size(); r.keys = s->keys[ii].data(); r.counts = s->counts[ii].data();
+    } else {
+        s->mean[ii].assign(J.nobs, 0.0); s->var[ii].assign(J.nobs, 0.0);
+        for (size_t j = 0; j < J.nobs && !skip; ++j) {
+            if (J.mode == 0) {  // two-pass weighted mean / variance over the sorted outcome histogram
+                std::vector<double> hv; hv.reserve(hist.size());
+                double sum = 0.0;
+                for (const auto &kv : hist) {
+                    double val = J.cid[j];
+                    for (size_t a = 0; a < J.tc.size(); ++a)
+                        if (J.tobs[a] == j) val += J.tc[a] * ((popc((J.tx[a] | J.tz[a]) & kv.first) & 1) ? -1.0 : 1.0);
+                    hv.push_back(val); sum += (double)kv.second * val;
+                }
+                const double mu = sum / sh;
+                double ss = 0.0; size_t q = 0;
+                for (const auto &kv : hist) { const double dv = hv[q++] - mu; ss += (double)kv.second * dv * dv; }
+                s->mean[ii][j] = mu;
+                s->var[ii][j] = shots > 1 ? ss / (sh - 1) / sh : 0.0;
+            } else {
+                s->mean[ii][j] = wmean[j];
+                const double between = shots > 1 ? wm2[j] / (sh - 1) / sh : 0.0;
+                s->var[ii][j] = between + (J.mode == 2 ? wsum[j] / (sh * sh) : 0.0);
+            }
+        }
+        if (J.mode != 0) fl |= HYQ_FLAG_SYNTHETIC_SHOTS;  // Honesty Rule #1: not one QPU shot per trajectory
+        r.mean = s->mean[ii].data(); r.var = s->var[ii].data();
+    }
+    r.status = HYQ_OK; r.flags = fl;
+    return HYQ_OK;
+}
+#endif
+
 int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!out) return fail(s, HYQ_E_ARG, "NULL out");
@@ -1148,23 +1653,38 @@ int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
         const hyq_item &it = req->items[i];
         hyq_result &r = s->res[i];
         std::memset(&r, 0, sizeof(r));
-        if (s->method == HYQ_SIM_TRAJECTORIES) { if ((st = traj_item(s, req->id, i, it, r)) < 0) return st; continue; }
+        if (s->method == HYQ_SIM_TRAJECTORIES) {
+#ifdef HYQ_SIM_GPU_GLUE
+            if (s->gpu) { if ((st = gpu_traj_item(s, req->id, i, it, r)) < 0) return st; continue; }
+#endif
+            if ((st = traj_item(s, req->id, i, it, r)) < 0) return st;
+            continue;
+        }
         State stt; Ctx cx;
         if ((st = simulate(s, req->id, i, it, stt, cx)) < 0) return st;
         uint32_t fl = s->noisy ? 0u : (uint32_t)HYQ_FLAG_NOISELESS;
         if (it.kind == HYQ_EXACT_STATE) {
-            s->state[i].resize(2 * stt.v.size());
-            for (size_t k = 0; k < stt.v.size(); ++k) { s->state[i][2 * k] = stt.v[k].real(); s->state[i][2 * k + 1] = stt.v[k].imag(); }
+            if (stt.g) {
+#ifdef HYQ_SIM_GPU_GLUE
+                s->state[i].resize(2ull << stt.n);
+                gchk(stt.g, hyq_gpu_state_download(stt.g, s->state[i].data(), s->state[i].size()));
+#endif
+            } else {
+                s->state[i].resize(2 * stt.v.size());
+                for (size_t k = 0; k < stt.v.size(); ++k) { s->state[i][2 * k] = stt.v[k].real(); s->state[i][2 * k + 1] = stt.v[k].imag(); }
+            }
             r.state = s->state[i].data(); fl |= HYQ_FLAG_EXACT;
         } else if (it.kind == HYQ_COUNTS) {
-            Sampler sm(probs_ro(stt, cx));
             std::map<uint64_t, uint64_t> hist;  // memory O(distinct outcomes), not O(shots)
-            for (uint64_t j = 0; j < it.shots; ++j) ++hist[sm.draw(u01(key4(s->seed, req->id, i, j)))];
+            z_hist(s, stt, cx, req->id, i, it.shots, hist);
             for (const auto &kv : hist) { s->keys[i].push_back(kv.first); s->counts[i].push_back(kv.second); }
             r.nkeys = s->keys[i].size(); r.keys = s->keys[i].data(); r.counts = s->counts[i].data();
         } else {
             s->mean[i].assign(it.nobs, 0.0); s->var[i].assign(it.nobs, 0.0);
             std::map<uint64_t, uint64_t> zhist;  // histogram of the shared per-shot Z-basis outcomes, lazily drawn
+#ifdef HYQ_SIM_GPU_GLUE
+            gpu_prefetch_z(stt, cx, it);
+#endif
             for (size_t j = 0; j < it.nobs; ++j) {
                 const hyq_observable &ob = it.obs[j];
                 std::vector<double> ex(ob.nterms);
@@ -1184,10 +1704,7 @@ int do_run(Impl *s, const hyq_request *req, const hyq_reply **out) {
                     s->mean[i][j] = m + std::sqrt(v) * std::sqrt(-2 * std::log(u1)) * std::cos(2 * PI * u2);
                     s->var[i][j] = v; fl |= HYQ_FLAG_SYNTHETIC_SHOTS;
                 } else if (diag) {
-                    if (zhist.empty()) {
-                        Sampler sm(probs_ro(stt, cx));
-                        for (uint64_t k = 0; k < it.shots; ++k) ++zhist[sm.draw(u01(key4(s->seed, req->id, i, k)))];
-                    }
+                    if (zhist.empty()) z_hist(s, stt, cx, req->id, i, it.shots, zhist);
                     // two-pass weighted mean / variance over distinct outcomes (no sum-of-squares cancellation, P10)
                     std::vector<double> vals; vals.reserve(zhist.size());
                     double sum = 0;
@@ -1233,6 +1750,7 @@ int v_run(void *self, const hyq_request *req, const hyq_reply **out) {
     Impl *s = impl_of(self);
     if (!s) return HYQ_E_ARG;
     try { return do_run(s, req, out); }
+    catch (const GpuFail &e) { return fail(s, e.code, e.msg); }
     catch (const std::bad_alloc &) { return fail(s, HYQ_E_MEMORY, "out of memory"); }
     catch (const std::exception &e) { return fail(s, HYQ_E_BACKEND, std::string("exception: ") + e.what()); }
     catch (...) { return fail(s, HYQ_E_BACKEND, "unknown exception"); }
@@ -1242,6 +1760,7 @@ int v_quote(void *self, const hyq_request *req, hyq_cost *out) {
     if (!s) return HYQ_E_ARG;
     if (!out) return fail(s, HYQ_E_ARG, "NULL cost out");
     try { return cost_of(s, req, out); }
+    catch (const GpuFail &e) { return fail(s, e.code, e.msg); }
     catch (const std::bad_alloc &) { return fail(s, HYQ_E_MEMORY, "out of memory"); }
     catch (...) { return fail(s, HYQ_E_BACKEND, "exception in quote"); }
 }
@@ -1460,6 +1979,38 @@ hyq_backend *hyq_sim_noisy_new(const hyq_hardware *hw, const hyq_sim_options *o,
         return make(s);
     } catch (...) { return nullptr; }
 }
+
+#ifdef HYQ_SIM_GPU_GLUE
+/* r021a public GPU constructors (include/hyq/gpu.h): the CPU constructor validates and calibrates exactly as for the
+   CPU engine, then the backend is bound to a device context; NULL on a CPU-only build (no context can be created) */
+static hyq_backend *gpu_attach(hyq_backend *b, int32_t device_id) {
+    if (!b) return nullptr;
+    hyq_gpu_ctx *g = nullptr;
+    if (hyq_gpu_ctx_create(device_id, &g) < 0 || !g) { b->destroy(b->self); return nullptr; }
+    static_cast<Sim *>(b->self)->impl->gpu = g;
+    return b;
+}
+hyq_backend *hyq_sim_gpu_noiseless_new(int32_t method, int32_t device_id, uint64_t seed) {
+    if (method != HYQ_SIM_NATIVE_SV && method != HYQ_SIM_PTM_PAULI && method != HYQ_SIM_SUPEROP_2N) return nullptr;
+    if (device_id < 0 || device_id >= hyq_gpu_dev_count()) return nullptr;
+    return gpu_attach(hyq_sim_noiseless_new(method, 0, seed), device_id);
+}
+hyq_backend *hyq_sim_gpu_noisy_new(const hyq_hardware *hw, const hyq_sim_options *opts, hyq_compile_fn compile_cb, void *compiler,
+                                   int32_t device_id, uint64_t seed) {
+    if (!opts || opts->struct_size != sizeof(hyq_sim_options)) return nullptr;
+    if (opts->method != HYQ_SIM_PTM_PAULI && opts->method != HYQ_SIM_SUPEROP_2N && opts->method != HYQ_SIM_TRAJECTORIES) return nullptr;
+    if (device_id < 0 || device_id >= hyq_gpu_dev_count()) return nullptr;
+    return gpu_attach(hyq_sim_noisy_new(hw, opts, compile_cb, compiler, seed), device_id);
+}
+/* test-only hook (not in any public header): total device bytes this GPU backend may hold (0 = live free memory) */
+int hyq_gpu__set_vram_limit_for_test(hyq_backend *b, uint64_t bytes) {
+    if (!b || !b->self) return HYQ_E_ARG;
+    Impl *s = static_cast<Sim *>(b->self)->impl;
+    if (!s || !s->gpu) return HYQ_E_UNSUPPORTED;
+    hyq_gpu_ctx_set_vram_limit(s->gpu, bytes);
+    return HYQ_OK;
+}
+#endif
 
 /* test-only introspection (not in the frozen headers): last PTM plan op counts {kind1, kind2, kind3, passes};
    after a SUPEROP_2N run: {1-rail ops, 2-rail ops, 2-rail nonzeros, passes} */
