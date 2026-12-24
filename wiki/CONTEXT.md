@@ -35,7 +35,7 @@ flowchart LR
 | [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md) | Pauli twirling's 15 distinct rates, ZNE folding & equal-shot variance penalty, DD $T_2$ vs. $T_2^*$, spectator idles, readout mitigation on `AVERAGES` vs. `COUNTS`, Krylov degradation | [core.h](../include/hyq/core.h), [compile.h](../include/hyq/compile.h), [traps.md](../_shared/traps.md) |
 | [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, `QKernel`, and `QAOA` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h) |
 | [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) | Honesty flags (`EXACT`, `SYNTHETIC_SHOTS`, `MITIGATED`, `ZNE_FALLBACK`), equal-budget classical controls, keyed stateless RNG, record/replay logs | [honesty-rules.md](../_shared/honesty-rules.md), [core.h](../include/hyq/core.h) |
-| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | Roadmap v2 6-notebook hands-on series (`4.1`–`4.6`) in `jupyter_tutorials/` and 8-arm ZNE/DD/Twirl ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
+| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | 8-notebook hands-on series (`4.1`–`4.6` core algorithms + `4.7`–`4.8` QML PQK Kriging & MNIST PCA+SVM) in `jupyter_tutorials/` and ZNE/DD/Twirl/RO ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
 
 ## Suggested Paths by Reader
 

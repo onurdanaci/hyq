@@ -1173,5 +1173,146 @@ def _selftest() -> None:
     print("Self-test PASSED.")
 
 
+# ---------------------------------------------------------------------------
+# 7. Shared 6Q 3-layer Data-Reuploading Ansatz & 1-RDM PQK Helpers (r019)
+# ---------------------------------------------------------------------------
+
+
+def build_pqk_reuploading_ansatz(
+    n_qubits: int = 6,
+    n_features: int = 2,
+    n_layers: int = 3,
+    omega0: float = 0.35,
+) -> hyq.Circuit:
+    """Shared 6Q 3-layer Data-Reuploading Feature Map (75 ops, 15 Clifford CZ gates).
+
+    Gate order per layer: RZ -> RY -> CZ(even) -> RX -> CZ(odd) after initial H^n,
+    with harmonic scales [1.0, 1.5, 2.0] * omega0. Zero RZZ gates (Trap #14 clean).
+    """
+    c = hyq.Circuit(n_qubits, nparams=n_features)
+    for q in range(n_qubits):
+        c.h(q)
+    for l in range(n_layers):
+        w = omega0 * (1.0 + 0.5 * l)
+        for q in range(n_qubits):
+            ia = (q + 2 * l) % n_features
+            ib = (q + 2 * l + 1) % n_features
+            sh_z = 0.15 * math.pi * ((q % 3) - 1.0)
+            sh_y = 0.12 * math.pi * (((q + l) % 3) - 1.0)
+            c.rz(q, hyq.param(ia, scale=w, shift=sh_z))
+            c.ry(q, hyq.param(ib, scale=w, shift=sh_y))
+        for q in range(0, n_qubits - 1, 2):
+            c.cz(q, q + 1)
+        for q in range(n_qubits):
+            ic = (q + 2 * l + 2) % n_features
+            c.rx(q, hyq.param(ic, scale=0.8 * w, shift=0.10 * math.pi * ((q - l) % 3 - 1.0)))
+        for q in range(1, n_qubits - 1, 2):
+            c.cz(q, q + 1)
+    return c
+
+
+def extract_pqk_bloch_features(
+    backend: hyq.Backend,
+    feature_map: hyq.Circuit,
+    X: Sequence[Sequence[float]],
+    *,
+    shots: int = 0,
+    req_id: int = 1,
+) -> Tuple[np.ndarray, int, hyq.Cost]:
+    """Extract stacked 1-RDM Bloch features Phi(u) = (<X_q>, <Y_q>, <Z_q>) from C/C++.
+
+    Submits one HyqRequest matching alg/src/qkernel.c:758-780 item ordering:
+      [3*i + 0 (tail_x: H^n), 3*i + 1 (tail_y: (SDG;H)^n), 3*i + 2 (tail_z: None)]
+    with nq diagonal single-qubit Z_q observables. Returns (Phi[N, 3*nq], flags_or, Cost).
+    """
+    X_arr = np.asarray(X, dtype=np.float64)
+    if X_arr.ndim != 2:
+        raise ValueError(f"extract_pqk_bloch_features: X must be 2D, got shape {X_arr.shape}")
+    n_samples, n_features = X_arr.shape
+    nq = int(feature_map.nqubits)
+    if n_features != int(feature_map.nparams):
+        raise ValueError(
+            f"extract_pqk_bloch_features: X has {n_features} features, feature_map expects {feature_map.nparams}"
+        )
+    if n_samples == 0:
+        return np.zeros((0, 3 * nq), dtype=np.float64), 0, hyq.Cost()
+
+    tail_x = hyq.Circuit(nq, nparams=0)
+    tail_y = hyq.Circuit(nq, nparams=0)
+    for q in range(nq):
+        tail_x.h(q)
+        tail_y.sdg(q)
+        tail_y.h(q)
+
+    c_ptr = feature_map.ptr
+    tx_ptr = tail_x.ptr
+    ty_ptr = tail_y.ptr
+
+    paulis = (_abi.HyqPauli * nq)()
+    obs = (_abi.HyqObservable * nq)()
+    for q in range(nq):
+        paulis[q].x = 0
+        paulis[q].z = 1 << q
+        paulis[q].coeff = 1.0
+        obs[q].nterms = 1
+        obs[q].terms = ctypes.pointer(paulis[q])
+
+    thetas_flat = np.ascontiguousarray(X_arr, dtype=np.float64).ravel()
+    thetas_buf = thetas_flat.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    items = (_abi.HyqItem * (3 * n_samples))()
+    for i in range(n_samples):
+        th_ptr = ctypes.cast(
+            ctypes.addressof(thetas_buf.contents) + i * n_features * ctypes.sizeof(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        )
+        for k in range(3):
+            it = items[3 * i + k]
+            it.circuit = c_ptr
+            it.theta = th_ptr
+            it.tail = tx_ptr if k == 0 else (ty_ptr if k == 1 else None)
+            it.kind = _abi.HYQ_AVERAGES
+            it.fold = 1
+            it.shots = int(shots)
+            it.nobs = nq
+            it.obs = obs
+
+    req = _abi.HyqRequest(id=int(req_id), nitems=3 * n_samples, items=items)
+    rc, rep_p = backend.run_raw(ctypes.pointer(req))
+    if rc < 0:
+        raise hyq.HyqError(rc, backend.error())
+    rep = rep_p.contents
+    if rep.nitems != 3 * n_samples or not rep.results:
+        raise hyq.HyqError(_abi.HYQ_E_BACKEND, "extract_pqk_bloch_features: mismatched reply")
+
+    phi = np.empty((n_samples, 3 * nq), dtype=np.float64)
+    flags_or = 0
+    for i in range(n_samples):
+        for k in range(3):
+            r = rep.results[3 * i + k]
+            if r.status < 0:
+                raise hyq.HyqError(int(r.status), f"extract_pqk_bloch_features: item {3 * i + k} failed")
+            flags_or |= int(r.flags)
+            for q in range(nq):
+                phi[i, k * nq + q] = float(r.mean[q])
+
+    cost = hyq.Cost.from_c(rep.cost)
+    return phi, flags_or, cost
+
+
+def pqk_gram_from_features(
+    Phi_a: np.ndarray,
+    Phi_b: Optional[np.ndarray] = None,
+    *,
+    rbf_gamma: float = 0.25,
+) -> np.ndarray:
+    """Compute K_ij = exp(-rbf_gamma * ||Phi_a[i] - Phi_b[j]||_2^2) (rbf_gamma = gamma_F / 2)."""
+    A = np.asarray(Phi_a, dtype=np.float64)
+    B = A if Phi_b is None else np.asarray(Phi_b, dtype=np.float64)
+    a2 = np.sum(A * A, axis=1, keepdims=True)
+    b2 = np.sum(B * B, axis=1, keepdims=True).T
+    d2 = np.maximum(0.0, a2 + b2 - 2.0 * (A @ B.T))
+    return np.exp(-float(rbf_gamma) * d2)
+
+
 if __name__ == "__main__":
     _selftest()

@@ -2,7 +2,7 @@
 
 This folder holds the **`r018` 6-notebook tutorial series**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
 
-> **Status:** **All 6 of 6 notebooks (`4.1`–`4.6`) + `_tutorial_utils.py` are executed, verified, and Carbon `PASS`.** Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
+> **Status:** **All 8 of 8 tutorials (`4.1`–`4.8`) + `_tutorial_utils.py` are executed, verified, and Carbon `PASS`.** Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
 
 ## Inputs
 
@@ -26,6 +26,8 @@ This folder holds the **`r018` 6-notebook tutorial series**, designed for underg
 | `4.4` | [`04_vqls_8q_linear_system.ipynb`](04_vqls_8q_linear_system.ipynb) (**`PASS`**) | 8Q | $256\times 256$ non-symmetric PDE ($\kappa = 10.99$), answer-blind VQLS fit, 29-layout routed `ReadoutFix`, `purify_state=1 vs 0`, 151-draw random control |
 | `4.5` | [`05_rtqkls_8q_linear_system.ipynb`](05_rtqkls_8q_linear_system.ipynb) (**`PASS`**) | 8Q/9Q (+4Q) | TFIM resolvent ($\kappa = 95.84$), palindromic Strang `U_trot`, Trap #32 plug-in vs true error, 5-seed Trap #9 bias-vs-variance crossover |
 | `4.6` | [`06_qkd_skqd_vqe_h2o_8q.ipynb`](06_qkd_skqd_vqe_h2o_8q.ipynb) (**`PASS`**) | 8Q | $\text{H}_2\text{O}$ CAS(4e, 4o) `HF` vs `VQE` vs `SKQD` vs `QKD`, $C=70$ QWC `qpu_equivalent=True`, Trap #17 saturation, Trap #41 $\sqrt{5}$ check |
+| `4.7` | [`07_qml_pqk_kriging_voronoi_bo.ipynb`](07_qml_pqk_kriging_voronoi_bo.ipynb) (**`PASS`**) | 6Q | 2D trig Kriging + mirror-clipped Voronoi-IVR (`N=9→20`, `sum(areas)=1.0`), 6Q 3-layer data-reuploading PQK (`0.4143→0.0854` = `4.85x`, `2.56x` vs Random Infill, `SUPEROP_2N DD+Twirl+RO 0.1113`, `TRAJECTORIES DD+Twirl+RO 0.1027`), eq-shot vs `2x`-shot ZNE |
+| `4.8` | [`08_qml_pqk_mnist_pca_svm.ipynb`](08_qml_pqk_mnist_pca_svm.ipynb) (**`PASS`**) | 6Q | 10-digit `load_digits` (`250/100`), zero-leakage `X/16→PCA(6)→StandardScaler` (`61.69%`), shared 6Q PQK (`0.0` noisy parity), `SVC` (`93%` ideal, `DD+Twirl+RO 94%`), `C SMO == sklearn` `100%` (`95%`), eq-shot Trap #41 vs `0.0007` exact bias |
 
 ## Unified 8-Arm ZNE / DD / Twirl Ablation Matrix
 
