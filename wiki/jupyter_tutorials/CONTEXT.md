@@ -2,7 +2,7 @@
 
 This folder holds the **`r018` 6-notebook tutorial series**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
 
-> **Status:** Wave 1 (`_tutorial_utils.py` + `4.3`–`4.6`) is **verified & Carbon `PASS`**. Wave 2 (`4.1` using `cal` `CalBundle`, `4.2` after `r016` `qaoa` closes) is next. Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
+> **Status:** **5 of 6 notebooks (`4.1`, `4.3`–`4.6`) + `_tutorial_utils.py` are verified & Carbon `PASS`.** Only `4.2` (`QAOA`, pending `r016` closure) remains. Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
 
 ## Inputs
 
@@ -20,7 +20,7 @@ This folder holds the **`r018` 6-notebook tutorial series**, designed for underg
 | ID | File / Status | Qubits | Primary Concepts Covered |
 |---|---|---|---|
 | Shared | [`_tutorial_utils.py`](_tutorial_utils.py) (**`PASS`**) | — | Pure `numpy`/`scipy`/`matplotlib` STO-3G $\text{H}_2\text{O}$ CAS(4e, 4o) integrals, 4Q QNP GateFabric (`QNP_PX`/`QNP_OR`), per-item `make_routed_readout_fix()`, 8-arm & 4-arm ablation runners |
-| `4.1` | Frozen-oxygen $\text{H}_2\text{O}$ QNP-Fabric `VQE` *(Wave 2 — ready using `cal`)* | 8Q | Real-vector Pauli-Liouville `CalBundle` PTMs, `HYQ_FLAG_SYNTHETIC_SHOTS` vs QWC cliques, 8-arm ablation |
+| `4.1` | [`01_vqe_h2o_8q_np_fabric.ipynb`](01_vqe_h2o_8q_np_fabric.ipynb) (**`PASS`**) | 8Q | 4Q QNP GateFabric (`90.7%` corr, `3.024 mHa`), `CalBundle` cache (`1.21 ms`) + `DIRECT_PTM` (`0.000e+00`), `SYNTHETIC_SHOTS` (`±19.4 mHa`) vs `C=70` QWC (`±187.6 mHa`), Trap #41 `2.280x` vs `sqrt(5)` |
 | `4.2` | `QAOA` Max-Cut / Exact-Cover *(Wave 2 — depends on `r016`)* | 8Q | Combinatorial cost Hamiltonians, `RZZ` decomposition before twirling |
 | `4.3` | [`03_hhl_8q_linear_system.ipynb`](03_hhl_8q_linear_system.ipynb) (**`PASS`**) | 8Q (+15Q) | Signed-QPE Nyquist bound ($t_0 \le \pi / \|A\|_1$, Trap #40), diagonal $Z$-basis `qpu_equivalent=True` 8-arm ablation, 15Q `HYQ_SIM_TRAJECTORIES` showcase |
 | `4.4` | [`04_vqls_8q_linear_system.ipynb`](04_vqls_8q_linear_system.ipynb) (**`PASS`**) | 8Q | $256\times 256$ non-symmetric PDE ($\kappa = 10.99$), answer-blind VQLS fit, 29-layout routed `ReadoutFix`, `purify_state=1 vs 0`, 151-draw random control |
