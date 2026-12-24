@@ -69,3 +69,57 @@
 ## 4. Process notes
 - An early version of the test mock returned `HYQ_OK` from `ask` with points. Since `HYQ_OK == HYQ_DONE == 0`, that means "no more points", and the NaN-point test passed vacuously. The mock now returns `HYQ_NEED_DATA`, as the real optimizers do (`opt/src/hyq_opt.c:64`), and the batch path is exercised.
 - The two Trap #20 cases first went through `hyq_run`, which never feeds a failed item to the alg. They now use the manual driver.
+
+## 5. Re-strike #1 (answers [03_polemos audit](../../03_polemos/output/audit.md) FAIL on `6abb182`)
+
+Code commit `55b23b2`. Only `alg/src/qaoa.c`, `alg/tests/test_qaoa.c` and `py/tests/test_qaoa.py` changed. Frozen headers, `qaoa.h`, `_abi.py` and the core/compile/sim/opt/cal sources have zero diff.
+
+### BLOCKER-01: non-finite gate angles
+- **Construction:** `hyq_qaoa_new` now returns NULL when any kept merged term has a non-finite `2.0 * coeff` (for example, coeff = 1e308). It also records `max_sc = max_t |2 c_t|`.
+- **New check `qa_theta_ok(s, th)`:** for every layer l it requires all of the following:
+  - `gamma_l` and `beta_l` are finite;
+  - `max_sc * gamma_l` is finite, whenever there is at least one cost term;
+  - `2 * beta_l` is finite under MIXER_X.
+  - XY_RING applies `beta_l` at scale 1, so any finite beta is a legal angle there. A test runs beta = 9e307 under XY_RING to completion.
+  - Since |2 c_t γ| ≤ max_sc·|γ|, checking the largest scale covers every emitted RZ/RZZ angle.
+- **Where it runs:** on every asked point, replacing the old per-element `isfinite`, and on `opt->best` before the final sampling batch. A failure returns `HYQ_E_NUMERIC` with "… gate angle(s)" before any request is issued.
+- **Outcome:** a ±Inf angle can no longer reach a backend, so the NaN-CDF |1…1⟩ collapse with HYQ_OK cannot occur.
+
+### MEDIUM-01: heap address in the circuit id
+- The circuit id hash now starts from `qa_h64(0x9A0A, seed)`; the handle address is gone. The rest is unchanged: it covers every circuit-defining op, and the Trap #35 clamp still applies.
+- Identical content plus identical seed means the identical circuit, so the same id is correct. Different content still hashes differently.
+
+### NON-BLOCKING items
+- **NON-BLOCKING-01:** done. Added Python MIXER_X exact cover (z* = 75 decoded), a `run_python_loop` vs `hyq_run` equality check, and a strict-JSON `to_json` check.
+- **NON-BLOCKING-02:** done. `qa_opt_fail` now guards a NULL optimizer error string.
+- **NON-BLOCKING-03:** done. The code was committed before the gates ran, so all three re-strike run records stamp the exact tested commit, `55b23b2`.
+- **NON-BLOCKING-04:** not changed. `qaoa.h` already documents the nq ≤ 53 exactness of `values[1]`. The Python docstring is left for a later touch to avoid scope creep.
+
+### Regressions (C 583 → 591, Py 43 → 59)
+| Case | C (`ref_sim`) | Py (RefStatevector + NoiselessSim, `run` + `run_python_loop`) |
+|---|---|---|
+| coeff 1e308 → NULL / raise; 8e307 accepted | ✓ | ✓ |
+| coeff 8e307, γ = 10 (2cγ overflows) → E_NUMERIC | ✓ | ✓ |
+| H = −Z₀, β = 9e307, 100 shots (Carbon's reproducer) → E_NUMERIC | ✓ | ✓ |
+| `opt->best` with β = 9e307 → E_NUMERIC | ✓ | — |
+| XY_RING β = 9e307 runs (finite angle) | ✓ | — |
+| two live handles, same content and seed → same id; different seed → different id | ✓ | ✓ (in-process) |
+| cross-process Pauli-twirled NoisySim (ourense, `pauli_twirl_2q=1`, `twirl_samples=2`, seed 99) bitwise replay, heap shifted between processes | — | ✓ |
+
+**Old code fails the new tests.** Built `6abb182` in a scratch worktree with the new test files:
+- C: 5 failures (1e308 accepted; 2cγ, β and best "no error"; ids differ across live handles).
+- Py: 8 failures, including the `values=[1.0, 1.0, 1.0, 0.0, 9e+307]` collapse with converged = 1 and error = 0.0 on both simulators, and cross-process twirl values −0.74190… vs −0.74316….
+
+### Gates (records `runs/20261224T154848Z-*-restrike1-*`, all `pass`, commit `55b23b2`)
+| Host | Toolchain | Walltime | test_qaoa | test_qaoa.py | M₈ p=2 / p=3 | Exact cover X / XY |
+|---|---|---|---|---|---|---|
+| laptop-01 | GCC 11.4, OMP + ASan + UBSan + LSan | 347.8 s | 591/0 | 59/0 | 0.9473 / 0.9859 | z = 75 / z = 75 |
+| laptop-02 | Apple clang 21, ASan + UBSan | 194.7 s | 591/0 | 59/0 | 0.9473 / 0.9859 | z = 75 / z = 75 |
+| Air | Apple clang, UBSan (no ASan, Trap #23) | 208.3 s | 591/0 | 59/0 | 0.9473 / 0.9859 | z = 75 / z = 75 |
+
+On every host:
+- sim 48552/0, cal 517/0, test-py 149/0;
+- all alg kill gates R005–R009 pass;
+- boundaries check clean.
+
+On Air only: CMake ctest 16/16, and links.py 0 broken (810 files).

@@ -166,3 +166,6 @@
 - [20261224T150803Z-laptop-01-strike-gcc-omp-asan-lsan](20261224T150803Z-laptop-01-strike-gcc-omp-asan-lsan/CONTEXT.md) - laptop-01 (r016-alg-qaoa): strike-gcc-omp-asan-lsan [319.96s] (pass)
 - [20261224T150803Z-laptop-02-strike-appleclang-asan](20261224T150803Z-laptop-02-strike-appleclang-asan/CONTEXT.md) - laptop-02 (r016-alg-qaoa): strike-appleclang-asan [186.639s] (pass)
 - [20261224T150803Z-local-strike-air-ubsan](20261224T150803Z-local-strike-air-ubsan/CONTEXT.md) - local (r016-alg-qaoa): strike-air-ubsan [212.557s] (pass)
+- [20261224T154848Z-laptop-01-restrike1-gcc-omp-asan-lsan](20261224T154848Z-laptop-01-restrike1-gcc-omp-asan-lsan/CONTEXT.md) - laptop-01 (r016-alg-qaoa): restrike1-gcc-omp-asan-lsan [347.823s] (pass)
+- [20261224T154848Z-laptop-02-restrike1-appleclang-asan](20261224T154848Z-laptop-02-restrike1-appleclang-asan/CONTEXT.md) - laptop-02 (r016-alg-qaoa): restrike1-appleclang-asan [194.721s] (pass)
+- [20261224T154848Z-local-restrike1-air-ubsan](20261224T154848Z-local-restrike1-air-ubsan/CONTEXT.md) - local (r016-alg-qaoa): restrike1-air-ubsan [208.344s] (pass)

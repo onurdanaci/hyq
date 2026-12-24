@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T154848Z-local-restrike1-air-ubsan",
+  "target": "local",
+  "host": "localhost",
+  "round": "r016-alg-qaoa",
+  "commit": "55b23b2",
+  "exit_code": 0,
+  "elapsed_seconds": 208.344,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r016_gates.sh dylib ubsan"
+}
