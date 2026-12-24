@@ -109,6 +109,6 @@ Frozen `include/hyq/{core,device,opt,compile,sim,alg}.h` and every existing `cor
   - First laptop-02 and Air runs: passed on that pre-fix test, with a 1/3-subsampled 2Q prep set, and the 45-line record tail cut off the cal lines.
 
   All three carry a SUPERSEDED banner. Final records run `~/hyq_work/r015_gates.sh`, which prints only the key gate lines and the exit code.
-- **CMake:** wired but not executed. No fleet host reachable today has CMake: Air and both laptops lack it, and ALICE and DelftBlue were unreachable after the morning reboot (campus VPN down).
+- **CMake:** executed on Air after the commit (addendum, 2026-12-24). cmake 4.5.1 from a pip venv in the scratchpad; `cmake -S . -B <scratch> -DCMAKE_BUILD_TYPE=Release` and `cmake --build -j8` gave no errors or warnings; `ctest` passed **15/15**, including `cal_kill_gate` (9.17 s). Not run on Linux CMake (ALICE and DelftBlue were unreachable).
 
 Commit: see `git log` for `r015(strike)` [claude-opus].
