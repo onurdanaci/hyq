@@ -23,10 +23,12 @@ flowchart LR
     C1 --> C6["06 Optimizers & Algorithms"]
     C5 --> C6
     C6 --> C7["07 Honesty & Reproducibility"]
-    C7 --> JT["Jupyter Tutorials (4.1–4.8)"]
+    C4 --> C8["08 GPU Acceleration & Benchmarks"]
+    C7 --> C8
+    C8 --> JT["Jupyter Tutorials (4.1–4.8)"]
 ```
 
-Chapters `01`–`07` map directly to the hands-on notebooks `4.1`–`4.8` in [jupyter_tutorials/](jupyter_tutorials/CONTEXT.md). For quick definitions and runnable domain scripts, see the [ICM Glossary](../glossary/CONTEXT.md) and [Examples](../examples/CONTEXT.md).
+Chapters `01`–`08` map directly to the hands-on notebooks `4.1`–`4.8` in [jupyter_tutorials/](jupyter_tutorials/CONTEXT.md). For quick definitions and runnable domain scripts, see the [ICM Glossary](../glossary/CONTEXT.md) and [Examples](../examples/CONTEXT.md).
 
 | Chapter | What you will learn | Primary sources |
 |---|---|---|
@@ -37,6 +39,7 @@ Chapters `01`–`07` map directly to the hands-on notebooks `4.1`–`4.8` in [ju
 | [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md) | Pauli twirling's 15 distinct rates, ZNE folding & equal-shot variance penalty, DD $T_2$ vs. $T_2^*$, spectator idles, readout mitigation on `AVERAGES` vs. `COUNTS`, Krylov degradation | [core.h](../include/hyq/core.h), [compile.h](../include/hyq/compile.h), [traps.md](../_shared/traps.md) |
 | [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, `QKernel`, and `QAOA` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h) |
 | [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) | Honesty flags (`EXACT`, `SYNTHETIC_SHOTS`, `MITIGATED`, `ZNE_FALLBACK`), equal-budget classical controls, keyed stateless RNG, record/replay logs | [honesty-rules.md](../_shared/honesty-rules.md), [core.h](../include/hyq/core.h) |
+| [08 — GPU Acceleration & Benchmarks](08-gpu-acceleration-and-benchmarks.md) | Additive CUDA FP64 backend (`r021a`), 1:64 consumer-GPU roofline (`RTX 3050 Ti sm_86`), low-bit warp-coalesced padding, 4 GPU engines & `128 MiB` VRAM guard, Python fallback preview | [sim.h](../include/hyq/sim.h), [r021a brief](../agent_notebook/rounds/r021a-sim-gpu-cuda-py/01_brief/output/brief.md) |
 | [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | 8-notebook hands-on series (`4.1`–`4.6` core algorithms + `4.7`–`4.8` QML PQK Kriging & MNIST PCA+SVM) in `jupyter_tutorials/` and ZNE/DD/Twirl/RO ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
 
 ## Suggested Paths by Reader
