@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import ctypes
 import os
-from ctypes import POINTER, byref, c_double, c_int32, c_uint64
+from ctypes import POINTER, byref, c_double, c_int32, c_size_t, c_uint64
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import _abi
+from .draw import CircuitSnapshot, NativeSnapshot
 from .hardware import Hardware
 from .report import Cost, HyqError
 
@@ -83,6 +84,44 @@ class Handle:
             pass
 
 
+_PCIRC = POINTER(_abi.HyqCircuit)
+
+
+def _circuit_ptr(c, pins: list):
+    """POINTER(hyq_circuit) for a hyq Circuit, a raw POINTER(HyqCircuit), or a CircuitSnapshot (rebuilt with its
+    original id, so id-keyed backend randomness and compiler routing replay); None stays None."""
+    if c is None:
+        return None
+    if isinstance(c, CircuitSnapshot):
+        h = c.to_c()
+        pins.append(h)
+        return h.ptr
+    p = c if isinstance(c, _PCIRC) else getattr(c, "ptr", None)
+    if not isinstance(p, _PCIRC):
+        raise TypeError("expected a hyq Circuit, POINTER(HyqCircuit) or CircuitSnapshot, got %s" % type(c).__name__)
+    if not p:
+        raise ValueError("NULL hyq_circuit pointer")
+    pins.append(c)
+    return p
+
+
+def _theta_values(theta, nparams: int) -> Optional[Tuple[float, ...]]:
+    if nparams == 0:
+        if theta is not None and len(theta) != 0:
+            raise ValueError("theta has %d values but the circuit has no parameters" % len(theta))
+        return None
+    if theta is None:
+        raise ValueError("theta is required: the circuit has nparams = %d" % nparams)
+    vals = tuple(_abi.check_float("theta[%d]" % i, v) for i, v in enumerate(theta))
+    if len(vals) != nparams:
+        raise ValueError("theta has %d values, the circuit needs nparams = %d" % (len(vals), nparams))
+    return vals
+
+
+def _check_fold(fold) -> int:
+    return _abi.check_int("fold", fold, 1, 2 ** 31 - 1)
+
+
 class Backend(Handle):
     """Owns one `hyq_backend *`."""
 
@@ -107,6 +146,58 @@ class Backend(Handle):
         out = POINTER(_abi.HyqReply)()
         b = self.ptr.contents
         return b.run(b.self, request_ptr, byref(out)), out
+
+    def _eval_one(self, circ, kind: int, theta, tail, fold, shots, req_id, observables=()):
+        """Run a one-item request; every ctypes buffer stays pinned in `pins` until the reply is copied."""
+        pins: list = []
+        bp = _circuit_ptr(circ, pins)
+        tp = _circuit_ptr(tail, pins)
+        th = _theta_values(theta, int(bp.contents.nparams))
+        tharr = _abi.doubles(th) if th is not None else None
+        item = _abi.HyqItem(circuit=bp, theta=ctypes.cast(tharr, POINTER(c_double)) if tharr is not None else None,
+                            tail=tp, kind=kind, fold=_check_fold(fold), shots=_abi.check_int("shots", shots, 0, U64))
+        if kind == _abi.HYQ_AVERAGES:
+            obs = list(observables)
+            if not obs:
+                raise ValueError("eval_averages needs at least one observable")
+            for i, o in enumerate(obs):
+                if not isinstance(getattr(o, "_obs", None), _abi.HyqObservable):
+                    raise TypeError("observables[%d] must be a hyq Observable" % i)
+            oarr = (_abi.HyqObservable * len(obs))(*[o._obs for o in obs])
+            pins += [obs, oarr]
+            item.nobs, item.obs = len(obs), ctypes.cast(oarr, POINTER(_abi.HyqObservable))
+        rid = _abi.check_int("req_id", req_id, 0, U64)
+        req = _abi.HyqRequest(id=rid, nitems=1, items=ctypes.pointer(item))
+        pins += [tharr, item, req]
+        rc, rep = self.run_raw(ctypes.pointer(req))
+        if rc < 0:
+            raise HyqError(rc, self.error())
+        if not rep or rep.contents.request_id != rid or rep.contents.nitems != 1 or not rep.contents.results:
+            raise HyqError(_abi.HYQ_E_BACKEND, "reply does not match request %d" % rid)
+        r = rep.contents.results[0]
+        if r.status < 0:  # Trap #20: a failed item's payload pointers are never read
+            raise HyqError(int(r.status), "item failed: %s" % self.error())
+        return r, Cost.from_c(rep.contents.cost), len(observables) if kind == _abi.HYQ_AVERAGES else 0
+
+    def eval_averages(self, circ, observables, *, theta=None, tail=None, fold: int = 1, shots: int = 0,
+                      req_id: int = 1) -> Tuple[List[float], List[float], int, Cost]:
+        """One AVERAGES item: returns (means, variances, flags, cost). `circ` may be a Circuit, a raw pointer, or a
+        CircuitSnapshot (keeps its original id). theta needs exactly nparams values when nparams > 0.
+        The request holds one item (position 0): seeded simulators key shot noise on request id and item position,
+        so a captured item replays bit-identically only if it was also at position 0 (exact shots = 0 always agree)."""
+        r, cost, n = self._eval_one(circ, _abi.HYQ_AVERAGES, theta, tail, fold, shots, req_id, list(observables))
+        if not (r.mean and r.var):
+            raise HyqError(_abi.HYQ_E_BACKEND, "AVERAGES reply without mean / var arrays")
+        return list(r.mean[:n]), list(r.var[:n]), int(r.flags), cost
+
+    def eval_counts(self, circ, *, theta=None, tail=None, fold: int = 1, shots: int = 1024,
+                    req_id: int = 1) -> Tuple[Dict[int, int], int, Cost]:
+        """One COUNTS item (position 0, see eval_averages): returns ({bitstring: count}, flags, cost)."""
+        r, cost, _ = self._eval_one(circ, _abi.HYQ_COUNTS, theta, tail, fold, shots, req_id)
+        n = int(r.nkeys)
+        if n and not (r.keys and r.counts):
+            raise HyqError(_abi.HYQ_E_BACKEND, "COUNTS reply with nkeys = %d but NULL keys / counts" % n)
+        return {int(r.keys[i]): int(r.counts[i]) for i in range(n)}, int(r.flags), cost
 
     def _free(self, raw) -> None:
         b = raw.contents
@@ -145,6 +236,60 @@ class Compiler(Handle):
     def error(self) -> str:
         return _abi.c_string(lib.hyq_compiler_error(self._raw)) if not self.closed and self._raw else \
             "Compiler is closed"
+
+    def _compile(self, circ, tail, fold, twirl_instance, pins: list):
+        bp, tp = _circuit_ptr(circ, pins), _circuit_ptr(tail, pins)
+        out = POINTER(_abi.HyqNative)()
+        rc = lib.hyq_compiler_run(self.handle, bp, tp, _check_fold(fold),
+                                  _abi.check_int("twirl_instance", twirl_instance, 0, U64), byref(out))
+        if rc < 0:
+            raise HyqError(rc, self.error())
+        if not out:
+            raise HyqError(_abi.HYQ_E_BACKEND, "hyq_compiler_run returned no native circuit")
+        return out, bp, tp
+
+    def _qasm3(self, nat, theta: Optional[Tuple[float, ...]]) -> str:
+        """Two-pass export: size query (buf NULL, cap 0), then a written + 1 buffer (NUL included)."""
+        arr = _abi.doubles(theta) if theta is not None else None
+        need, got = c_size_t(0), c_size_t(0)
+        rc = lib.hyq_compiler_export_qasm3(self.handle, nat, arr, None, 0, byref(need))
+        if rc < 0:
+            raise HyqError(rc, self.error())
+        buf = ctypes.create_string_buffer(need.value + 1)
+        rc = lib.hyq_compiler_export_qasm3(self.handle, nat, arr, buf, need.value + 1, byref(got))
+        if rc < 0:
+            raise HyqError(rc, self.error())
+        if got.value != need.value:
+            raise HyqError(_abi.HYQ_E_BACKEND, "QASM3 size changed between passes (%d -> %d)" % (need.value, got.value))
+        return buf.raw[:got.value].decode("utf-8")
+
+    def compile_snapshot(self, circ, *, tail=None, fold: int = 1, twirl_instance: int = 0, theta=None,
+                         include_qasm3: bool = False) -> NativeSnapshot:
+        """Compile and deep-copy the result at once (the next compile call reuses the compiler's buffer).
+        include_qasm3 binds `theta`, which is then required when nparams > 0."""
+        pins: list = []
+        nat, bp, tp = self._compile(circ, tail, fold, twirl_instance, pins)
+        npar = int(bp.contents.nparams)
+        th = _theta_values(theta, npar) if theta is not None or (include_qasm3 and npar > 0) else None
+        qasm = self._qasm3(nat, th) if include_qasm3 else None
+        return NativeSnapshot.from_native_ptr(nat, fold=fold, twirl_instance=twirl_instance, body_id=int(bp.contents.id),
+                                              tail_id=int(tp.contents.id) if tp else None, theta=th, qasm3=qasm)
+
+    def layout(self, circ, *, tail=None) -> List[int]:
+        """Final physical qubit of each logical qubit (fold 1, twirl instance 0)."""
+        return list(self.compile_snapshot(circ, tail=tail).layout)
+
+    def to_qasm3(self, circ, *, tail=None, fold: int = 1, twirl_instance: int = 0, theta=None) -> str:
+        """OpenQASM 3 of the compiled circuit with theta bound (required when nparams > 0)."""
+        pins: list = []
+        npar = int(_circuit_ptr(circ, pins).contents.nparams)
+        th = _theta_values(theta, npar)  # raises before compiling when theta is missing or the wrong length
+        nat, _, _ = self._compile(circ, tail, fold, twirl_instance, pins)
+        return self._qasm3(nat, th)
+
+    def draw(self, circ, *, tail=None, fold: int = 1, twirl_instance: int = 0, theta=None, output: str = "auto", **kw):
+        return self.compile_snapshot(circ, tail=tail, fold=fold, twirl_instance=twirl_instance,
+                                     theta=theta).draw(output, **kw)
 
     def _free(self, raw) -> None:
         lib.hyq_compiler_destroy(raw)

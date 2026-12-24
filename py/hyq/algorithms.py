@@ -16,6 +16,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from . import _abi
 from .backends import Backend, Handle, _fill
+from .draw import CircuitSnapshot
 from .report import Cost, HyqError, Report
 
 lib = _abi.lib
@@ -98,13 +99,18 @@ class Circuit:
     def nops(self) -> int:
         return len(self._ops)
 
+    def _content_id(self) -> int:
+        """The id `.ptr` assigns (63-bit content hash, != 0), computed without freezing the circuit."""
+        ops = (_abi.HyqOp * max(1, len(self._ops)))(*self._ops)
+        h = hashlib.blake2b(struct.pack("<ii", self.nqubits, self.nparams), digest_size=8)
+        h.update(bytes(ops)[:ctypes.sizeof(_abi.HyqOp) * len(self._ops)])
+        return (int.from_bytes(h.digest(), "little") & ((1 << 63) - 1)) or 1
+
     @property
     def ptr(self):
         if self._frozen is None:
             ops = (_abi.HyqOp * max(1, len(self._ops)))(*self._ops)
-            h = hashlib.blake2b(struct.pack("<ii", self.nqubits, self.nparams), digest_size=8)
-            h.update(bytes(ops)[:ctypes.sizeof(_abi.HyqOp) * len(self._ops)])
-            cid = (int.from_bytes(h.digest(), "little") & ((1 << 63) - 1)) or 1
+            cid = self._content_id()
             c = _abi.HyqCircuit(id=cid, nqubits=self.nqubits, nparams=self.nparams, nops=len(self._ops),
                                 ops=ctypes.cast(ops, POINTER(_abi.HyqOp)))
             self._frozen = (ops, c, ctypes.pointer(c))
@@ -113,6 +119,18 @@ class Circuit:
     @property
     def id(self) -> int:
         return int(self.ptr.contents.id)
+
+    def snapshot(self, theta: Optional[Sequence[float]] = None, tail: Optional["Circuit"] = None) -> CircuitSnapshot:
+        """Immutable deep copy (does not freeze this circuit); `theta` must have exactly nparams values."""
+        return CircuitSnapshot.from_circuit(self, theta=theta, tail=tail)
+
+    def draw(self, output: str = "auto", theta: Optional[Sequence[float]] = None, tail: Optional["Circuit"] = None,
+             **kw):
+        """See hyq.draw.draw: 'text', 'svg', 'mpl' or 'auto'."""
+        return self.snapshot(theta, tail).draw(output, **kw)
+
+    def _repr_svg_(self) -> str:
+        return self.snapshot()._repr_svg_()
 
 
 def pauli_label(label: str) -> Tuple[int, int]:

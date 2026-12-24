@@ -37,7 +37,7 @@ UNIFIED_C_SRCS := $(CORE_SRCS) opt/src/hyq_opt.c opt/src/cmaes_cobyla.c \
 UNIFIED_C_OBJS := $(patsubst %.c,build/shlib_%.o,$(subst /,_,$(UNIFIED_C_SRCS)))
 UNIFIED_ALL_OBJS := $(UNIFIED_C_OBJS) build/shlib_compile_src_hyq_compile.o build/shlib_sim_src_hyq_sim.o
 
-.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-acceptance test-examples check-icm clean
+.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-draw test-acceptance test-examples check-icm clean
 
 all: build/libhyq_core.a build/libhyq_core.$(SHLIB_EXT) build/libhyq.$(SHLIB_EXT)
 
@@ -77,6 +77,10 @@ test-cal: build/libhyq.$(SHLIB_EXT)
 test-qaoa: build/libhyq.$(SHLIB_EXT)
 	$(MAKE) -C alg test-qaoa
 	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) py/tests/test_qaoa.py
+
+# r020a circuit snapshots, text / SVG / mpl drawing, CircuitTap, Compiler.to_qasm3, Backend.eval_* (pure Python)
+test-draw: build/libhyq.$(SHLIB_EXT)
+	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) py/tests/test_draw.py
 
 test-acceptance: build/libhyq.$(SHLIB_EXT)
 	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) acceptance/run_acceptance.py
