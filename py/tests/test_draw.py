@@ -27,6 +27,7 @@ from hyq import (COBYLA, HHL, QAOA, SKQD, VQE, ZNE, AngleExpr, Circuit, CircuitS
                  Hardware, HyqError, NativeSnapshot, NoiselessSim, Observable, QKernel, RefStatevector, draw,
                  draw_svg, draw_text, param, peek_circuits, run, run_python_loop)
 from hyq import _abi
+from hyq.backends import PythonQpuBackend, forward_to
 from hyq.draw import NANGLES, TWO_QUBIT_GATES, AffineAngle, SvgDrawing, _Grid, draw_mpl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -496,6 +497,168 @@ def k6_eval() -> None:
         check(isinstance(raises(TypeError, be.eval_counts, "not a circuit"), TypeError), "eval: bad circuit type")
 
 
+# ------------------------------------------------------------------ re-strike #1 (03_polemos FAIL on e74f761)
+def restrike1() -> None:
+    hw = Hardware.from_json(HW)
+    c = Circuit(2, 1).ry(0, param(0)).cx(0, 1)
+    H = Observable([("ZZ", 1.0)])
+    closed = Compiler(hw)
+    closed.close()
+
+    def b1():
+        # BLOCKER-01: closed compiler refused; compiled captures survive closing compiler + tap (Carbon's reproducer)
+        with RefStatevector(1) as be:
+            check(isinstance(raises(ValueError, CircuitTap, be, compiler=closed), ValueError), "B1: closed Compiler refused")
+        with Compiler(hw) as comp, RefStatevector(1) as be, CircuitTap(be, compiler=comp, sample="first", max_circuits=3) as tap:
+            with COBYLA([0.2], max_evals=5) as opt:
+                alg = VQE(c, H, opt)
+                run(alg, tap)
+                alg.close()
+        nat = tap.native
+        check(comp.closed and tap.closed and len(nat) == 3 and all(isinstance(n, NativeSnapshot) for n in nat)
+              and [n.body_id for n in nat] == [s.circuit_id for s in tap.circuits] and len(tap.show("text", native=True)) == 3,
+              "B1: tap.native / show(native=True) readable after the with-block closed compiler and tap")
+        comp, be = Compiler(hw), RefStatevector(1)
+        tap = CircuitTap(be, compiler=comp)
+        comp.close()
+        check(comp._raw is not None and isinstance(raises(ValueError, lambda: tap.ptr), ValueError),
+              "B1: compiler borrowed (Trap #38): close defers its destroy and disables the tap")
+        tap.close()
+        check(comp._raw is None, "B1: compiler destroyed when the tap (last borrower) closes")
+        be.close()
+        for samp in ("random", "unique"):
+            with Compiler(hw) as comp, RefStatevector(3) as be, CircuitTap(be, compiler=comp, sample=samp, max_circuits=3,
+                                                                           seed=4) as tap:
+                a = mk("VQE")
+                run(a, tap)
+                a.close()
+                check(all(n is not None and n.body_id == s.circuit_id and n.fold == s.fold for n, s in zip(tap.native, tap.circuits))
+                      and len(tap.native) == len(tap.circuits), "B1: %s captures compiled in step (aligned)" % samp)
+        wide = Circuit(6, 1).ry(0, param(0)).cx(0, 5)
+        with Compiler(hw) as comp, RefStatevector(3) as be, CircuitTap(be, compiler=comp) as tap:
+            with COBYLA([0.2], max_evals=4) as opt:
+                a = VQE(wide, Observable([(0, 0b100001, 1.0)]), opt)
+                rep = run(a, tap)
+                a.close()
+            with RefStatevector(3) as be2, COBYLA([0.2], max_evals=4) as opt2:
+                a = VQE(wide, Observable([(0, 0b100001, 1.0)]), opt2)
+                ref = run(a, be2)
+                a.close()
+            check(rep.values == ref.values and tap.native == [None] and 0 in tap.compile_errors,
+                  "B1: a failed compile (6 qubits on a 5-qubit device) never fails the run (%s)" % tap.compile_errors)
+
+    def b2():
+        # BLOCKER-02: non-finite theta and overflowing bound angles (Trap #48) are rejected, never sampled
+        with RefStatevector(1) as be:
+            for bad in (float("nan"), float("inf")):
+                e1 = raises(HyqError, be.eval_counts, c, theta=[bad], shots=50)
+                e2 = raises(HyqError, be.eval_averages, c, [H], theta=[bad], shots=100)
+                check(e1 is not None and e2 is not None and e1.rc == e2.rc == _abi.HYQ_E_ARG, "B2: theta %r -> E_ARG" % bad)
+        c_rx2 = Circuit(1, 1).h(0).rx(0, param(0, 2.0, 0.0))
+        for mkb in (lambda: RefStatevector(7), lambda: NoiselessSim(seed=7)):
+            with mkb() as be:
+                e1 = raises(HyqError, be.eval_counts, c_rx2, theta=[9e307], shots=100)
+                e2 = raises(HyqError, be.eval_averages, c_rx2, [Observable([("Z", 1.0)])], theta=[9e307])
+                check(e1 is not None and e2 is not None and e1.rc == e2.rc == _abi.HYQ_E_NUMERIC and "overflows" in e1.message,
+                      "B2: 2 * 9e307 bound angle -> E_NUMERIC, no |1> collapse (%s)" % e1)
+                d, _, _ = be.eval_counts(c_rx2, theta=[4e307], shots=100)
+                check(sum(d.values()) == 100, "B2: large finite bound angle still evaluates")
+        with RefStatevector(1) as be:
+            e = raises(HyqError, be.eval_counts, Circuit(1).rx(0, float("inf")), shots=10)
+            check(e is not None and e.rc == _abi.HYQ_E_NUMERIC, "B2: non-finite constant angle -> E_NUMERIC")
+            e = raises(ValueError, be.eval_counts, c, theta=[0.1], tail=Circuit(2, 1).ry(0, param(0)), shots=10)
+            check(e is not None and "parameter-free" in str(e), "B2: parametrized tail rejected")
+        with Compiler(hw) as comp:
+            e = raises(HyqError, comp.compile_snapshot, c, theta=[float("nan")])
+            check(e is not None and e.rc == _abi.HYQ_E_ARG, "B2: compile_snapshot NaN theta -> E_ARG (never stored)")
+            e = raises(HyqError, comp.to_qasm3, c_rx2, theta=[9e307])
+            check(e is not None and e.rc == _abi.HYQ_E_NUMERIC, "B2: to_qasm3 overflowing angle -> E_NUMERIC")
+            check(comp.compile_snapshot(c).theta is None, "B2: symbolic compile still needs no theta")
+        check(isinstance(raises(ValueError, c.snapshot, None, Circuit(2, 1).ry(0, param(0))), ValueError),
+              "NB3: from_circuit rejects a parametrized tail")
+
+    def m1():
+        # MEDIUM-01: a HyqError keeps its status through PythonQpuBackend / CircuitTap (run and the Python loop)
+        def failing(rc):
+            def ex(req):
+                raise HyqError(rc, "injected %d" % rc)
+            return ex
+        for rc, want in ((_abi.HYQ_E_CALIBRATION, -7), (_abi.HYQ_E_UNSUPPORTED, -2), (5, _abi.HYQ_E_BACKEND)):
+            for loop in (run, run_python_loop):
+                with PythonQpuBackend(failing(rc)) as inner, CircuitTap(inner) as tap, COBYLA([0.2], max_evals=3) as opt:
+                    a = VQE(c, H, opt)
+                    e = raises(HyqError, loop, a, tap)
+                    a.close()
+                    check(e is not None and e.rc == want and "injected" in tap.error(),
+                          "M1: executor HyqError(%d) -> %d through the tap (%s, %s)" % (rc, want, loop.__name__, e))
+        def bad_quote(req):
+            raise HyqError(_abi.HYQ_E_CALIBRATION, "quote cal")
+        with RefStatevector(1) as be2, PythonQpuBackend(forward_to(be2), quote=bad_quote) as inner, CircuitTap(inner) as tap, \
+                COBYLA([0.2], max_evals=3) as opt:
+            a = VQE(c, H, opt)
+            e = raises(HyqError, run, a, tap)
+            a.close()
+            check(e is not None and e.rc == _abi.HYQ_E_CALIBRATION, "M1: quote HyqError(-7) passes through (%s)" % e)
+
+    def m2():
+        # MEDIUM-02: 1Q native gates with a non-negative q1 stay 1Q; malformed CSR rejected
+        P = ctypes.POINTER
+        I32, F64 = ctypes.c_int32, ctypes.c_double
+
+        def native(gates, q0s, q1s, ab, ptr, idx, coef, off):
+            arrs = [(I32 * len(gates))(*gates), (I32 * len(q0s))(*q0s), (I32 * len(q1s))(*q1s), (I32 * len(ab))(*ab),
+                    (I32 * len(ptr))(*ptr)]
+            ia = (I32 * max(1, len(idx)))(*idx) if idx is not None else None
+            ca = (F64 * max(1, len(coef)))(*coef) if coef is not None else None
+            oa = (F64 * len(off))(*off)
+            lay = (I32 * 1)(0)
+            n = _abi.HyqNative(3, 1, 1, len(off), len(gates), *[ctypes.cast(a, P(I32)) for a in arrs[:4]], None, None,
+                               ctypes.cast(arrs[4], P(I32)), ctypes.cast(ia, P(I32)) if ia else None,
+                               ctypes.cast(ca, P(F64)) if ca else None, ctypes.cast(oa, P(F64)), ctypes.cast(lay, P(I32)))
+            return ctypes.pointer(n), (arrs, ia, ca, oa, lay)
+
+        p, keep = native([_abi.HYQ_H, _abi.HYQ_RZ], [2, 2], [0, 1], [-1, 0], [0, 1], [0], [1.0], [0.0])
+        hn = NativeSnapshot.from_native_ptr(p)
+        check(hn.ops[0].qubits == (2,) and hn.ops[1].qubits == (2,) and hn.two_qubit_count == 0,
+              "M2: H / RZ with q1 >= 0 decode as 1Q gates")
+        p, keep = native([_abi.HYQ_RZ], [0], [-1], [0], [0, 1], None, None, [0.0])
+        check(isinstance(raises(ValueError, NativeSnapshot.from_native_ptr, p), ValueError), "M2: NULL idx / coef with terms rejected")
+        p, keep = native([_abi.HYQ_RZ], [0], [-1], [0], [1, 0], [0], [1.0], [0.0])
+        check(isinstance(raises(ValueError, NativeSnapshot.from_native_ptr, p), ValueError), "M2: decreasing CSR range rejected")
+        p, keep = native([_abi.HYQ_RZ], [0], [-1], [0], [-1, 0], [0], [1.0], [0.0])
+        check(isinstance(raises(ValueError, NativeSnapshot.from_native_ptr, p), ValueError), "M2: negative CSR start rejected")
+
+    def m3():
+        # MEDIUM-03: hyq.draw is the submodule and callable
+        import hyq.draw as hd
+        s = c.snapshot()
+        check(hd is hyq.draw and hd.CircuitSnapshot is CircuitSnapshot and hyq.draw(s, "text") == hd.draw(s, "text")
+              and callable(hyq.draw) and hyq.AffineAngle is AffineAngle and "AffineAngle" in hyq.__all__,
+              "M3: import hyq.draw as hd works; hyq.draw(snap) still draws; AffineAngle exported")
+
+    def nb():
+        # NON-BLOCKING-01 / 02: arguments validated before next() / compile
+        with Compiler(hw) as comp:
+            for bad in ({"include_qasm3": 1}, {"compiler": "x"}, {"compiler": closed}):
+                a = mk("QKernel")
+                e = raises(Exception, peek_circuits, a, **bad)
+                first = peek_circuits(a, max_circuits=1)
+                fresh = mk("QKernel")
+                ref = peek_circuits(fresh, max_circuits=1)
+                check(isinstance(e, (TypeError, ValueError)) and first[0].req_id == ref[0].req_id,
+                      "NB1: peek_circuits(%s) rejected before advancing the algorithm" % list(bad))
+                a.close()
+                fresh.close()
+            check(isinstance(raises(TypeError, peek_circuits, "alg"), TypeError), "NB1: non-algorithm rejected")
+            check(isinstance(raises(TypeError, comp.compile_snapshot, c, theta=[0.1], include_qasm3=1), TypeError),
+                  "NB2: include_qasm3 must be bool")
+
+    for part in (b1, b2, m1, m2, m3, nb):  # an unexpected exception is one FAIL, not an abort
+        try:
+            part()
+        except Exception as exc:  # noqa: BLE001
+            check(False, "re-strike section %s raised %s: %s" % (part.__name__, type(exc).__name__, exc))
+
 def main() -> int:
     k1_render()
     k2_no_matplotlib()
@@ -503,6 +666,7 @@ def main() -> int:
     k4_qasm3()
     k5_tap()
     k6_eval()
+    restrike1()
     print("test_draw.py: %d checks, %d failures" % (CHECKS, FAILS))
     return 1 if FAILS else 0
 

@@ -14,6 +14,7 @@ import ctypes
 import dataclasses
 import math
 import sys
+import types
 from ctypes import POINTER
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple, Union
@@ -309,8 +310,11 @@ class CircuitSnapshot(_Drawable):
 
     @classmethod
     def from_circuit(cls, circ, *, theta=None, tail=None, **meta) -> "CircuitSnapshot":
-        """From a hyq `Circuit` (not frozen by this call), a POINTER(hyq_circuit), or another snapshot."""
+        """From a hyq `Circuit` (not frozen by this call), a POINTER(hyq_circuit), or another snapshot.
+        A tail must be parameter-free (core.h)."""
         tail_snap = None if tail is None else cls.from_circuit(tail)
+        if tail_snap is not None and tail_snap.nparams != 0:
+            raise ValueError("tail must be parameter-free (core.h), it has nparams = %d" % tail_snap.nparams)
         if isinstance(circ, CircuitSnapshot):
             upd = dict(meta)
             if theta is not None:
@@ -372,10 +376,12 @@ class NativeSnapshot(_Drawable):
                 lst = []
                 for j in range(base, base + cnt):
                     lo, hi = int(nat.ptr[j]), int(nat.ptr[j + 1])
+                    if lo < 0 or hi < lo or (hi > lo and not (nat.idx and nat.coef)):
+                        raise ValueError("hyq_native angle %d: CSR range [%d, %d) invalid or idx / coef NULL" % (j, lo, hi))
                     terms = tuple((int(nat.idx[k]), float(nat.coef[k])) for k in range(lo, hi)) if hi > lo else ()
                     lst.append(AffineAngle(terms, float(nat.off[j])))
                 angles = tuple(lst)
-            ops.append(OpRecord(g, _gate_name(g), (q0,) if q1 < 0 else (q0, q1), angles, 0, 0,
+            ops.append(OpRecord(g, _gate_name(g), (q0, q1) if g in TWO_QUBIT_GATES else (q0,), angles, 0, 0,
                                 int(fl[i]) if fl is not None else 0,
                                 (float(idle[2 * i]), float(idle[2 * i + 1])) if idle is not None else (0.0, 0.0),
                                 (q0, q1)))
@@ -781,3 +787,14 @@ def draw(snap: Snapshot, output: str = "auto", **kw):
     if _in_ipython():
         return SvgDrawing(draw_svg(snap, **{k: v for k, v in kw.items() if k in _SVG_KW}), text)
     return text
+
+
+class _DrawModule(types.ModuleType):
+    """`hyq.draw` is this module AND callable: `hyq.draw(snap, ...)` is `hyq.draw.draw(snap, ...)`, while
+    `import hyq.draw as hd; hd.CircuitSnapshot` keeps working (no function shadows the submodule)."""
+
+    def __call__(self, snap: Snapshot, output: str = "auto", **kw):
+        return draw(snap, output, **kw)
+
+
+sys.modules[__name__].__class__ = _DrawModule

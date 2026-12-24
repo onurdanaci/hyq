@@ -8,13 +8,14 @@ last borrower is destroyed, so no close()/GC order can leave a C wrapper holding
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 from ctypes import POINTER, byref, c_double, c_int32, c_size_t, c_uint64
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import _abi
-from .draw import CircuitSnapshot, NativeSnapshot
+from .draw import NANGLES, CircuitSnapshot, NativeSnapshot
 from .hardware import Hardware
 from .report import Cost, HyqError
 
@@ -106,6 +107,7 @@ def _circuit_ptr(c, pins: list):
 
 
 def _theta_values(theta, nparams: int) -> Optional[Tuple[float, ...]]:
+    """Exactly nparams finite floats (None for a parameter-free circuit). Non-finite -> HyqError(HYQ_E_ARG)."""
     if nparams == 0:
         if theta is not None and len(theta) != 0:
             raise ValueError("theta has %d values but the circuit has no parameters" % len(theta))
@@ -115,7 +117,36 @@ def _theta_values(theta, nparams: int) -> Optional[Tuple[float, ...]]:
     vals = tuple(_abi.check_float("theta[%d]" % i, v) for i, v in enumerate(theta))
     if len(vals) != nparams:
         raise ValueError("theta has %d values, the circuit needs nparams = %d" % (len(vals), nparams))
+    for i, v in enumerate(vals):
+        if not math.isfinite(v):
+            raise HyqError(_abi.HYQ_E_ARG, "theta[%d] must be finite, got %r" % (i, v))
     return vals
+
+
+def _check_angles(cp, theta: Optional[Tuple[float, ...]], what: str) -> None:
+    """Trap #48: every gate angle the backend will evaluate, `scale * theta[param] + shift` (or the constant
+    `shift`), must be finite. A +-Inf angle makes cos / sin NaN and silently collapses sampled histograms."""
+    c = cp.contents
+    for i in range(int(c.nops)):
+        op = c.ops[i]
+        g = int(op.gate)
+        for k in range(NANGLES[g] if 0 <= g < len(NANGLES) else 0):
+            a = op.a[k]
+            if a.param >= 0:
+                if theta is None or a.param >= len(theta):
+                    raise HyqError(_abi.HYQ_E_ARG, "%s op %d angle %d refers to theta[%d] outside nparams"
+                                   % (what, i, k, a.param))
+                v = a.scale * theta[a.param] + a.shift
+            else:
+                v = a.shift
+            if not math.isfinite(v):
+                raise HyqError(_abi.HYQ_E_NUMERIC, "%s op %d (%s) angle %d is not finite (%r): bound gate angle "
+                               "overflows binary64" % (what, i, _abi.GATES[g], k, v))
+
+
+def _check_tail(tp) -> None:
+    if tp is not None and int(tp.contents.nparams) != 0:
+        raise ValueError("tail must be parameter-free (core.h), it has nparams = %d" % int(tp.contents.nparams))
 
 
 def _check_fold(fold) -> int:
@@ -152,7 +183,11 @@ class Backend(Handle):
         pins: list = []
         bp = _circuit_ptr(circ, pins)
         tp = _circuit_ptr(tail, pins)
+        _check_tail(tp)
         th = _theta_values(theta, int(bp.contents.nparams))
+        _check_angles(bp, th, "circuit")
+        if tp is not None:
+            _check_angles(tp, None, "tail")
         tharr = _abi.doubles(th) if th is not None else None
         item = _abi.HyqItem(circuit=bp, theta=ctypes.cast(tharr, POINTER(c_double)) if tharr is not None else None,
                             tail=tp, kind=kind, fold=_check_fold(fold), shots=_abi.check_int("shots", shots, 0, U64))
@@ -263,14 +298,27 @@ class Compiler(Handle):
             raise HyqError(_abi.HYQ_E_BACKEND, "QASM3 size changed between passes (%d -> %d)" % (need.value, got.value))
         return buf.raw[:got.value].decode("utf-8")
 
+    def _prepare(self, circ, tail, theta, need_theta: bool, pins: list):
+        """Validate everything before any C call: circuit, parameter-free tail, finite theta, finite angles."""
+        bp, tp = _circuit_ptr(circ, pins), _circuit_ptr(tail, pins)
+        _check_tail(tp)
+        npar = int(bp.contents.nparams)
+        th = _theta_values(theta, npar) if theta is not None or (need_theta and npar > 0) else None
+        if th is not None or npar == 0:
+            _check_angles(bp, th, "circuit")
+        if tp is not None:
+            _check_angles(tp, None, "tail")
+        return th
+
     def compile_snapshot(self, circ, *, tail=None, fold: int = 1, twirl_instance: int = 0, theta=None,
                          include_qasm3: bool = False) -> NativeSnapshot:
         """Compile and deep-copy the result at once (the next compile call reuses the compiler's buffer).
         include_qasm3 binds `theta`, which is then required when nparams > 0."""
+        if not isinstance(include_qasm3, bool):
+            raise TypeError("include_qasm3 must be a bool")
         pins: list = []
+        th = self._prepare(circ, tail, theta, include_qasm3, pins)
         nat, bp, tp = self._compile(circ, tail, fold, twirl_instance, pins)
-        npar = int(bp.contents.nparams)
-        th = _theta_values(theta, npar) if theta is not None or (include_qasm3 and npar > 0) else None
         qasm = self._qasm3(nat, th) if include_qasm3 else None
         return NativeSnapshot.from_native_ptr(nat, fold=fold, twirl_instance=twirl_instance, body_id=int(bp.contents.id),
                                               tail_id=int(tp.contents.id) if tp else None, theta=th, qasm3=qasm)
@@ -282,8 +330,7 @@ class Compiler(Handle):
     def to_qasm3(self, circ, *, tail=None, fold: int = 1, twirl_instance: int = 0, theta=None) -> str:
         """OpenQASM 3 of the compiled circuit with theta bound (required when nparams > 0)."""
         pins: list = []
-        npar = int(_circuit_ptr(circ, pins).contents.nparams)
-        th = _theta_values(theta, npar)  # raises before compiling when theta is missing or the wrong length
+        th = self._prepare(circ, tail, theta, True, pins)  # raises before compiling
         nat, _, _ = self._compile(circ, tail, fold, twirl_instance, pins)
         return self._qasm3(nat, th)
 
@@ -439,11 +486,18 @@ def _cost_c(c: Cost) -> _abi.HyqCost:
                         _abi.check_float("cost.seconds", c.seconds))
 
 
+def _status_of(exc: HyqError) -> int:
+    """A HyqError's own negative int32 status; anything else maps to HYQ_E_BACKEND."""
+    rc = exc.rc
+    return rc if isinstance(rc, int) and -2 ** 31 <= rc < 0 else _abi.HYQ_E_BACKEND
+
+
 class PythonQpuBackend(Backend):
     """`hyq_backend` implemented in Python around `executor(request) -> (list[ItemResult], Cost)`.
 
     Exceptions never cross into C: run/quote catch every Exception, store its text in a persistent 512-byte buffer
-    that error() returns by address, and return HYQ_E_BACKEND (a successful call resets the text). Payloads are
+    that error() returns by address, and return HYQ_E_BACKEND, except that a HyqError keeps its own negative status
+    (a wrapped C backend's E_CALIBRATION, E_UNSUPPORTED, ... pass through). A successful call resets the text. Payloads are
     validated against the request before any pointer reaches C (exact AVERAGES nobs, COUNTS keys/counts pairs, EXACT_STATE
     2 * 2^n doubles, uint64 ranges). TransientBackendError (or `transient` types) is retried up to `max_retries` times.
     Callbacks, reply, results, and payload arrays stay pinned until the next run()/close(). A closed adapter refuses
@@ -499,6 +553,9 @@ class PythonQpuBackend(Backend):
             out_p[0] = _cost_c(c)
             self._set_error_text("no error")
             return _abi.HYQ_OK
+        except HyqError as exc:  # keep the original status (e.g. E_CALIBRATION from a wrapped C backend)
+            self._set_error_text("%s quote: %s" % (self._name, exc.message))
+            return _status_of(exc)
         except Exception as exc:  # noqa: BLE001 - nothing may escape into C
             self._set_error_text("%s quote: %s: %s" % (self._name, type(exc).__name__, exc))
             return _abi.HYQ_E_BACKEND
@@ -525,6 +582,9 @@ class PythonQpuBackend(Backend):
             out_pp[0] = ctypes.pointer(self._reply)
             self._set_error_text("no error")
             return _abi.HYQ_OK
+        except HyqError as exc:  # keep the original status (e.g. E_CALIBRATION from a wrapped C backend)
+            self._set_error_text("%s: %s" % (self._name, exc.message))
+            return _status_of(exc)
         except Exception as exc:  # noqa: BLE001 - nothing may escape into C
             self._set_error_text("%s: %s: %s" % (self._name, type(exc).__name__, exc))
             return _abi.HYQ_E_BACKEND

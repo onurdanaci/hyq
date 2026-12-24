@@ -2,8 +2,10 @@
 
 The tap is a `PythonQpuBackend` that deep-copies (a sample of) the request items an algorithm sends, then forwards
 the request unchanged to the inner backend and returns its reply bit-for-bit. It borrows `inner` like the C wrappers
-do (closing `inner` makes the tap unusable), forwards the inner quote, and works with `hyq.run()`,
-`hyq.run_python_loop()`, and outside or inside `ZNE(...)`. Captures stay readable after `close()`.
+do (closing `inner` or the optional `compiler` makes the tap unusable; their C destroy waits for the tap), forwards
+the inner quote, and works with `hyq.run()`, `hyq.run_python_loop()`, and outside or inside `ZNE(...)`. Captured
+items are compiled as they are captured, so `.circuits`, `.native` and `.results` stay readable after the tap, the
+inner backend and the compiler are all closed.
 """
 from __future__ import annotations
 
@@ -48,7 +50,9 @@ class CircuitTap(PythonQpuBackend):
 
     sample: 'unique' first item of each distinct (circuit_id, tail_id, fold); 'first' the first items in order;
     'random' a seed-deterministic uniform reservoir (Algorithm R) over the whole item stream.
-    compiler: when given, `.native` compiles the captured items only (lazily, on first access after a change).
+    compiler: when given (borrowed), each captured item is compiled at the end of the request that captured it
+    (random-reservoir items evicted within the same request are never compiled). A failed compile never fails the
+    run: its `.native` entry is None and `.compile_errors` holds the message.
     """
 
     def __init__(self, inner: Backend, *, compiler: Optional[Compiler] = None, sample: str = "unique",
@@ -59,6 +63,8 @@ class CircuitTap(PythonQpuBackend):
             raise ValueError("sample must be one of %s, got %r" % (", ".join(SAMPLES), sample))
         if compiler is not None and not isinstance(compiler, Compiler):
             raise TypeError("compiler must be a hyq Compiler or None")
+        if compiler is not None:
+            compiler._check_usable()  # a closed compiler is refused here, not at first use
         if not isinstance(include_qasm3, bool):
             raise TypeError("include_qasm3 must be a bool")
         self._max = _abi.check_int("max_circuits", max_circuits, 1, 2 ** 31 - 1)
@@ -72,15 +78,21 @@ class CircuitTap(PythonQpuBackend):
         self._tokens: List[Tuple[int, int]] = []
         self._captured_keys: set = set()
         self._hits: Dict[Tuple[int, Optional[int], int], int] = {}
-        self._version, self._native_cache = 0, (-1, [])
+        self._nat: List[Optional[NativeSnapshot]] = []
+        self._compile_errors: Dict[int, str] = {}
         self.seen_items = self.seen_requests = 0
-        inner._retain()  # validates inner is usable; released by _destroy_now
-        try:
+        deps = (inner,) if compiler is None else (inner, compiler)
+        held = []
+        try:  # Trap #38: borrow-count every dependency (validates each is usable)
+            for d in deps:
+                d._retain()
+                held.append(d)
             super().__init__(self._execute, quote=self._quote_inner, name="CircuitTap")
         except BaseException:
-            inner._release()
+            for d in held:
+                d._release()
             raise
-        self._deps = (inner,)
+        self._deps = deps
 
     # ------------------------------------------------------------ backend plumbing
     def _quote_inner(self, req: Request) -> Cost:
@@ -104,9 +116,21 @@ class CircuitTap(PythonQpuBackend):
                 pending.append((slot, i))
         results, cost = self._forward(req)
         for slot, i in pending:
-            if self._tokens[slot] == (step, i):
+            if self._tokens[slot] == (step, i):  # still holds this request's item (not evicted meanwhile)
                 self._res[slot] = _copy_result(results[i])
+                if self._compiler is not None:
+                    self._compile_slot(slot)
         return results, cost
+
+    def _compile_slot(self, slot: int) -> None:
+        s = self._caps[slot]
+        try:
+            self._nat[slot] = self._compiler.compile_snapshot(s, tail=s.tail, fold=s.fold, theta=s.theta,
+                                                              include_qasm3=self._include_qasm3)
+            self._compile_errors.pop(slot, None)
+        except (HyqError, ValueError, TypeError) as exc:  # inspection never fails the algorithm's run
+            self._nat[slot] = None
+            self._compile_errors[slot] = "%s: %s" % (type(exc).__name__, exc)
 
     def _observe(self, req: Request, i: int, step: int) -> Optional[int]:
         it = req.item(i)
@@ -138,11 +162,13 @@ class CircuitTap(PythonQpuBackend):
             self._caps.append(snap)
             self._obs.append(obs)
             self._res.append(None)
+            self._nat.append(None)
             self._tokens.append((step, i))
         else:
             self._caps[slot], self._obs[slot], self._res[slot], self._tokens[slot] = snap, obs, None, (step, i)
+            self._nat[slot] = None
+            self._compile_errors.pop(slot, None)
         self._captured_keys.add(key)
-        self._version += 1
         return slot
 
     # ------------------------------------------------------------ inspection
@@ -161,15 +187,15 @@ class CircuitTap(PythonQpuBackend):
         return list(self._obs)
 
     @property
-    def native(self) -> List[NativeSnapshot]:
-        """Compiled captured items (same fold, twirl instance 0); [] without a compiler."""
-        if self._compiler is None:
-            return []
-        if self._native_cache[0] != self._version:
-            nat = [self._compiler.compile_snapshot(s, tail=s.tail, fold=s.fold, theta=s.theta,
-                                                   include_qasm3=self._include_qasm3) for s in self._caps]
-            self._native_cache = (self._version, nat)
-        return list(self._native_cache[1])
+    def native(self) -> List[Optional[NativeSnapshot]]:
+        """Compiled captured items (same fold, twirl instance 0), aligned with `.circuits`; None where the compile
+        failed (see `.compile_errors`); [] without a compiler. Readable after every handle is closed."""
+        return list(self._nat) if self._compiler is not None else []
+
+    @property
+    def compile_errors(self) -> Dict[int, str]:
+        """Capture slot -> error text of a failed compile."""
+        return dict(self._compile_errors)
 
     def summary(self) -> dict:
         hits = [{"circuit_id": s.circuit_id, "tail_id": s.tail.circuit_id if s.tail is not None else None,
@@ -181,7 +207,7 @@ class CircuitTap(PythonQpuBackend):
 
     def show(self, output: str = "auto", native: bool = False, **kw) -> list:
         """One drawing per captured item (compiled ones when native=True)."""
-        return [s.draw(output, **kw) for s in (self.native if native else self._caps)]
+        return [s.draw(output, **kw) for s in (self.native if native else self._caps) if s is not None]
 
     def __repr__(self) -> str:
         return "CircuitTap(sample=%r, captured=%d, seen_items=%d)" % (self._sample, len(self._caps), self.seen_items)
@@ -196,7 +222,16 @@ def peek_circuits(alg, *, compiler: Optional[Compiler] = None, max_circuits: int
     compiler is given; [] when the algorithm is already done.
     """
     n = _abi.check_int("max_circuits", max_circuits, 1, 2 ** 31 - 1)
-    a = alg.ptr.contents
+    if not isinstance(include_qasm3, bool):
+        raise TypeError("include_qasm3 must be a bool")
+    if compiler is not None:
+        if not isinstance(compiler, Compiler):
+            raise TypeError("compiler must be a hyq Compiler or None")
+        compiler._check_usable()
+    ptr = getattr(alg, "ptr", None)  # validates every argument before next() advances the algorithm
+    if not isinstance(ptr, POINTER(_abi.HyqAlg)) or not ptr:
+        raise TypeError("alg must be an open hyq Algorithm")
+    a = ptr.contents
     req = POINTER(_abi.HyqRequest)()
     rc = a.next(a.self, byref(req))
     if rc < 0:
