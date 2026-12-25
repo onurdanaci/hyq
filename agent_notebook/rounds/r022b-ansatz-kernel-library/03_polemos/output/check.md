@@ -1,0 +1,3 @@
+fail: Carbon-High (1fb95869) 03_polemos audit of r022b (a1eca57/f3c14d4/744c55e) found 4 BLOCKERs (BLOCKER-01 Trap #38 sample_weights len OOB read; BLOCKER-02 Trap #48 bound-angle +Inf NaN-CDF shot collapse; BLOCKER-03 Trap #47 bool/truthy/c_int32 mod-2^32 wrap & prep_amplitudes imag drop; BLOCKER-04 Trap #34 dup-row snap & SWAP_TEST >1.0 overshoot corrupting SMO), 2 MEDIUMs (fmap_expand overflow/aliasing; _pairs_array iterator & *_nparams -1), and 3 NON-BLOCKINGs. Ansatz algebra/ABI/banned-word firewalls verified clean.
+
+See [audit.md](audit.md) for exact live reproducers, citations, and minimal fix prescriptions for Re-Strike #1.
