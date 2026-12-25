@@ -7,6 +7,15 @@ Usage from workspace root:
     python3 _tools/fetch_ibm_cal.py --preset heron-14q
     python3 _tools/fetch_ibm_cal.py --preset eagle-14q
     python3 _tools/fetch_ibm_cal.py --offline-json /path/to/backend_properties.json --device ibm_torino
+    python3 _tools/fetch_ibm_cal.py --offline-json /path/to/target.json --device ibm_torino --out-dir /tmp/cal
+
+Large chips: a connected low-error subgraph of --max-qubits qubits is selected greedily by 2Q error (never the
+first n qubit indices); faulty / uncalibrated qubits and edges are excluded; the chosen device qubits are recorded
+as fetch_meta.json "physical_qubit_map" (compiled wire i -> device qubit) next to hardware.json, whose schema is
+strict. T2star is written only when the device reports it (never copied from T2); fetch_meta.json records
+"t2star_measured". Offline JSON is auto-detected: IBM BackendProperties.to_dict() ("qubits" + "gates") or the
+hyq Qiskit-Target dump ("schema": "hyq-qiskit-target-v1", see target_to_dict). On Heron targets rzz / rx entries
+with "error": null are skipped when cz / ecr / cx and sx calibrate the same pair / wire (Trap #47).
 
 Never reads or writes credentials on disk; live mode uses IBM_QUANTUM_TOKEN / QISKIT_IBM_TOKEN from env.
 """
@@ -115,80 +124,266 @@ def build_preset(preset: str, date_str: str):
     }
 
 
-def extract_from_qiskit_props(props_dict: dict, device_name: str, max_qubits: int):
-    qubits_raw = props_dict["qubits"][:max_qubits]
-    n = len(qubits_raw)
+TARGET_SCHEMA = "hyq-qiskit-target-v1"
+TWO_Q_PREFERENCE = ("CZ", "ECR", "CX", "RZZ")  # calibrated entangler kept per directed pair, best first
 
-    def qmetric(qlist, name, scale=1.0, default=100.0):
-        for item in qlist:
-            if item.get("name") == name:
-                return float(item["value"]) * scale
-        return default
 
-    # IBM backend properties store T1/T2 in seconds or microseconds depending on unit field
-    def unit_us(item_list, name, fallback_us):
-        for item in item_list:
-            if item.get("name") == name:
-                val = float(item["value"])
-                unit = item.get("unit", "s")
-                if unit == "s":
-                    return val * 1e6
-                if unit == "ns":
-                    return val * 1e-3
-                if unit == "ms":
-                    return val * 1e3
-                return val
-        return fallback_us
+def _num(v):
+    """float or None (null / NaN / non-numeric -> None)."""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
 
-    T1 = [round(unit_us(q, "T1", 150.0), 4) for q in qubits_raw]
-    T2 = [round(unit_us(q, "T2", 100.0), 4) for q in qubits_raw]
-    ro_d = [round(qmetric(q, "prob_meas0_prep1", 1.0, 0.015), 6) for q in qubits_raw]
-    ro_u = [round(qmetric(q, "prob_meas1_prep0", 1.0, 0.010), 6) for q in qubits_raw]
 
-    eps1 = [0.00035] * n
-    t1_dur = [0.036] * n
-    pairs, eps2, t2_dur = [], [], []
-    seen_2q = set()
+def _us(value, unit):
+    v = _num(value)
+    if v is None:
+        return None
+    return {"s": v * 1e6, "ms": v * 1e3, "us": v, "µs": v, "ns": v * 1e-3}.get(unit or "s", v)
 
+
+def _ghz(value, unit):
+    v = _num(value)
+    if v is None:
+        return None
+    return {"Hz": v * 1e-9, "kHz": v * 1e-6, "MHz": v * 1e-3, "GHz": v}.get(unit or "GHz", v)
+
+
+def normalize_props(props_dict):
+    """IBM BackendProperties dict -> {"n", "qubits": {q: {...}}, "gates": [(NAME, qubits, error, length_us)], "date"}."""
+    qubits = {}
+    for q, items in enumerate(props_dict["qubits"]):
+        d = {"T1": None, "T2": None, "T2star": None, "ro_u": None, "ro_d": None, "ro": None, "freq": None, "operational": True}
+        for it in items:
+            name, unit, val = it.get("name"), it.get("unit"), it.get("value")
+            if name == "T1":
+                d["T1"] = _us(val, unit)
+            elif name == "T2":
+                d["T2"] = _us(val, unit)
+            elif name in ("T2star", "T2*", "t2star"):
+                d["T2star"] = _us(val, unit)
+            elif name == "prob_meas1_prep0":
+                d["ro_u"] = _num(val)
+            elif name == "prob_meas0_prep1":
+                d["ro_d"] = _num(val)
+            elif name == "readout_error":
+                d["ro"] = _num(val)
+            elif name == "frequency":
+                d["freq"] = _ghz(val, unit)
+            elif name == "operational":
+                d["operational"] = bool(_num(val)) if _num(val) is not None else True
+        qubits[q] = d
+    gates = []
     for g in props_dict.get("gates", []):
-        gname = g.get("gate", "").upper()
-        qs = g.get("qubits", [])
-        params = g.get("parameters", [])
-        if len(qs) == 1 and qs[0] < n and gname in {"SX", "X"}:
-            if gname == "SX":
-                eps1[qs[0]] = qmetric(params, "gate_error", 1.0, eps1[qs[0]])
-                t1_dur[qs[0]] = unit_us(params, "gate_length", t1_dur[qs[0]])
-        elif len(qs) == 2 and qs[0] < n and qs[1] < n and gname in {"CZ", "ECR", "CX", "RZZ"}:
-            seen_2q.add(gname)
-            pairs.extend([int(qs[0]), int(qs[1])])
-            eps2.append(qmetric(params, "gate_error", 1.0, 0.005))
-            t2_dur.append(unit_us(params, "gate_length", 0.080))
+        err = length = None
+        for prm in g.get("parameters", []):
+            if prm.get("name") == "gate_error":
+                err = _num(prm.get("value"))
+            elif prm.get("name") == "gate_length":
+                length = _us(prm.get("value"), prm.get("unit", "ns"))
+            elif prm.get("name") == "operational" and _num(prm.get("value")) == 0:
+                err = None
+        gates.append((str(g.get("gate", "")).upper(), tuple(int(q) for q in g.get("qubits", [])), err, length))
+    return {"n": len(qubits), "qubits": qubits, "gates": gates, "date": props_dict.get("last_update_date")}
 
-    native_gates = sorted({"RZ", "SX", "X"} | (seen_2q or {"CZ"}))
-    return {
+
+def target_to_dict(target, backend_name=""):
+    """Live qiskit Target -> the hyq-qiskit-target-v1 JSON dump read by normalize_target (durations s, freq Hz)."""
+    qp = []
+    for p in (target.qubit_properties or [None] * target.num_qubits):
+        qp.append({"t1": getattr(p, "t1", None), "t2": getattr(p, "t2", None), "frequency": getattr(p, "frequency", None)})
+    ops = {}
+    for name in target.operation_names:
+        entry = {}
+        for qargs, props in (target[name] or {}).items():
+            if qargs is None:
+                continue
+            entry[",".join(str(q) for q in qargs)] = {"error": getattr(props, "error", None) if props else None,
+                                                      "duration": getattr(props, "duration", None) if props else None}
+        ops[name] = entry
+    return {"schema": TARGET_SCHEMA, "backend_name": backend_name, "num_qubits": target.num_qubits,
+            "qubit_properties": qp, "operations": ops}
+
+
+def normalize_target(td):
+    """hyq-qiskit-target-v1 dict -> the normalize_props form. Target readout is symmetric (measure error)."""
+    n = int(td["num_qubits"])
+    qps = td.get("qubit_properties") or [{}] * n
+    qubits = {}
+    for q in range(n):
+        p = qps[q] or {}
+        qubits[q] = {"T1": _us(p.get("t1"), "s"), "T2": _us(p.get("t2"), "s"),
+                     "T2star": _us(p.get("t2star"), "s") if p.get("t2star") is not None else None,
+                     "ro_u": None, "ro_d": None, "ro": None, "freq": _ghz(p.get("frequency"), "Hz"), "operational": True}
+    gates = []
+    for name, entries in td.get("operations", {}).items():
+        for key, props in (entries or {}).items():
+            qs = tuple(int(x) for x in str(key).strip("()[] ").replace(" ", "").split(",") if x != "")
+            props = props or {}
+            if name == "measure" and len(qs) == 1:
+                qubits[qs[0]]["ro"] = _num(props.get("error"))
+                continue
+            gates.append((name.upper(), qs, _num(props.get("error")), _us(props.get("duration"), "s")))
+    return {"n": n, "qubits": qubits, "gates": gates, "date": td.get("last_update_date")}
+
+
+def detect_schema(data):
+    if isinstance(data, dict) and (data.get("schema") == TARGET_SCHEMA or ("operations" in data and "num_qubits" in data)):
+        return "target"
+    if isinstance(data, dict) and "qubits" in data and "gates" in data:
+        return "properties"
+    raise SystemExit("offline JSON is neither IBM BackendProperties (qubits + gates) nor %s" % TARGET_SCHEMA)
+
+
+def calibrated_tables(norm, max_readout_error=0.2, max_1q_error=0.05, max_2q_error=0.1):
+    """Per-qubit 1Q data and per-directed-pair best calibrated entangler; faulty / uncalibrated entries excluded."""
+    q1 = {}
+    for name, qs, err, length in norm["gates"]:
+        if len(qs) == 1 and name in ("SX", "X", "RX"):
+            cur = q1.get(qs[0])
+            rank = {"SX": 0, "X": 1, "RX": 2}[name]
+            if err is None:  # Trap #47: null error (e.g. Heron rx) never overrides / never counts as calibrated
+                continue
+            if cur is None or rank < cur[0]:
+                q1[qs[0]] = (rank, err, length)
+    edges, offered = {}, set()
+    for name, qs, err, length in norm["gates"]:
+        if len(qs) != 2 or name not in TWO_Q_PREFERENCE:
+            continue
+        offered.add(name)
+        if err is None or qs[0] == qs[1]:  # rzz "error": null on Heron: the pair's cz carries the calibration
+            continue
+        cur = edges.get(qs)
+        rank = TWO_Q_PREFERENCE.index(name)
+        if cur is None or rank < cur[0]:
+            edges[qs] = (rank, name, err, length)
+    bad_q, why = set(), {}
+    for q, d in norm["qubits"].items():
+        ro_u = d["ro_u"] if d["ro_u"] is not None else d["ro"]
+        ro_d = d["ro_d"] if d["ro_d"] is not None else d["ro"]
+        reason = None
+        if not d["operational"]:
+            reason = "not operational"
+        elif d["T1"] is None or d["T2"] is None or d["T1"] <= 0 or d["T2"] <= 0:
+            reason = "T1/T2 missing"
+        elif ro_u is None or ro_d is None or max(ro_u, ro_d) > max_readout_error:
+            reason = "readout error %s > %g" % (max(ro_u or 1, ro_d or 1), max_readout_error)
+        elif q not in q1 or q1[q][1] >= max_1q_error:
+            reason = "1Q gate uncalibrated or error >= %g" % max_1q_error
+        if reason:
+            bad_q.add(q)
+            why[q] = reason
+    good_edges = {e: v for e, v in edges.items() if e[0] not in bad_q and e[1] not in bad_q and v[2] < max_2q_error}
+    bad_edges = sorted(set(edges) - set(good_edges))
+    return q1, good_edges, bad_q, why, bad_edges, offered
+
+
+def select_connected_subgraph(n, good_edges, bad_qubits, k):
+    """Greedy best-fidelity growth: seed on the lowest-error edge, then repeatedly add the frontier qubit joined by
+    the lowest-error edge (ties: lower qubit index). Seeds are tried in error order until one component reaches k.
+    Returns the sorted device qubits (wire i -> device qubit map[i]); asserts the induced subgraph is connected."""
+    if k < 1:
+        raise SystemExit("--max-qubits must be >= 1")
+    und = {}
+    for (u, v), val in good_edges.items():
+        key = (min(u, v), max(u, v))
+        und[key] = min(und.get(key, 1.0), val[2])
+    adj = {}
+    for (u, v), e in und.items():
+        adj.setdefault(u, []).append((e, v))
+        adj.setdefault(v, []).append((e, u))
+    if k == 1:
+        cands = sorted(q for q in range(n) if q not in bad_qubits)
+        if not cands:
+            raise SystemExit("no usable qubit")
+        return [cands[0]]
+    for e0, (u0, v0) in sorted((e, key) for key, e in und.items()):
+        chosen = {u0, v0}
+        while len(chosen) < k:
+            best = None
+            for q in chosen:
+                for e, w in adj.get(q, ()):
+                    if w not in chosen and (best is None or (e, w) < best):
+                        best = (e, w)
+            if best is None:
+                break
+            chosen.add(best[1])
+        if len(chosen) == k:
+            sub = sorted(chosen)
+            visited, stack = {sub[0]}, [sub[0]]
+            while stack:
+                q = stack.pop()
+                for _e, w in adj.get(q, ()):
+                    if w in chosen and w not in visited:
+                        visited.add(w)
+                        stack.append(w)
+            assert len(visited) == k, "selected subgraph is not connected"
+            return sub
+    raise SystemExit("no connected %d-qubit subgraph of calibrated, non-faulty qubits exists" % k)
+
+
+def build_hardware(norm, device_name, max_qubits, max_readout_error=0.2, max_1q_error=0.05, max_2q_error=0.1):
+    """(hardware.json dict, fetch_meta dict) for the selected connected subgraph."""
+    q1, good_edges, bad_q, why, bad_edges, offered = calibrated_tables(norm, max_readout_error, max_1q_error, max_2q_error)
+    k = min(max_qubits, norm["n"] - len(bad_q))
+    sub = select_connected_subgraph(norm["n"], good_edges, bad_q, k)
+    idx = {q: i for i, q in enumerate(sub)}
+    Q = norm["qubits"]
+    T2s = [Q[q]["T2star"] for q in sub]
+    measured = all(v is not None and v > 0 for v in T2s)
+    pairs, eps2, t2 = [], [], []
+    for (u, v) in sorted(good_edges):
+        if u in idx and v in idx:
+            _rank, _name, err, length = good_edges[(u, v)]
+            pairs += [idx[u], idx[v]]
+            eps2.append(err)
+            t2.append(length if length is not None else 0.08)
+    used2q = sorted({good_edges[e][1] for e in good_edges if e[0] in idx and e[1] in idx} - {"RZZ"})
+    native = sorted({"RZ", "SX", "X"} | set(used2q or ["CZ"]) | ({"RZZ"} if "RZZ" in offered else set()))
+    hw = {
         "device_name": device_name,
-        "calibration_timestamp": props_dict.get("last_update_date", dt.datetime.now(dt.timezone.utc).isoformat()),
-        "native_gates": native_gates,
-        "native_mask": mask_for(native_gates),
+        "calibration_timestamp": norm["date"] or dt.datetime.now(dt.timezone.utc).isoformat(),
+        "native_gates": native,
+        "native_mask": mask_for(native),
         "virtual_rz": 1,
         "temperature_k": 0.0,
-        "freq_ghz": [round(4.75 + 0.04 * (q % 6), 4) for q in range(n)],
-        "nqubits": n,
+        "freq_ghz": [Q[q]["freq"] for q in sub] if all(Q[q]["freq"] is not None for q in sub) else None,
+        "nqubits": len(sub),
         "npairs": len(eps2),
-        "T1": T1,
-        "T2": T2,
-        "T2star": T2,
-        "eps1": eps1,
-        "t1": t1_dur,
-        "ro_u": ro_u,
-        "ro_d": ro_d,
+        "T1": [round(Q[q]["T1"], 4) for q in sub],
+        "T2": [round(Q[q]["T2"], 4) for q in sub],
+        "eps1": [q1[q][1] for q in sub],
+        "t1": [q1[q][2] if q1[q][2] is not None else 0.036 for q in sub],
+        "ro_u": [Q[q]["ro_u"] if Q[q]["ro_u"] is not None else Q[q]["ro"] for q in sub],
+        "ro_d": [Q[q]["ro_d"] if Q[q]["ro_d"] is not None else Q[q]["ro"] for q in sub],
         "pairs": pairs,
         "eps2": eps2,
-        "t2": t2_dur,
+        "t2": t2,
     }
+    if measured:
+        hw["T2star"] = [round(v, 4) for v in T2s]
+    if hw["freq_ghz"] is None:
+        del hw["freq_ghz"]
+    meta = {"physical_qubit_map": sub, "t2star_measured": measured, "device_nqubits": norm["n"],
+            "excluded_qubits": {str(q): why[q] for q in sorted(why)},
+            "excluded_edges": [list(e) for e in bad_edges],
+            "selection": "greedy lowest-eps2 connected growth, k = %d" % len(sub)}
+    return hw, meta
 
 
-def fetch_live_ibm(device_name: str, max_qubits: int):
+def extract_from_qiskit_props(props_dict, device_name, max_qubits, **thresholds):
+    return build_hardware(normalize_props(props_dict), device_name, max_qubits, **thresholds)
+
+
+def extract_from_qiskit_target(target_dict, device_name, max_qubits, **thresholds):
+    return build_hardware(normalize_target(target_dict), device_name, max_qubits, **thresholds)
+
+
+def fetch_live_ibm(device_name, max_qubits, **thresholds):
     token = os.environ.get("IBM_QUANTUM_TOKEN") or os.environ.get("QISKIT_IBM_TOKEN")
     try:
         from qiskit_ibm_runtime import QiskitRuntimeService
@@ -197,23 +392,38 @@ def fetch_live_ibm(device_name: str, max_qubits: int):
 
     svc = QiskitRuntimeService(token=token) if token else QiskitRuntimeService()
     backend = svc.backend(device_name)
+    target = getattr(backend, "target", None)
+    if target is not None:
+        raw = target_to_dict(target, device_name)
+        hw, meta = extract_from_qiskit_target(raw, device_name, max_qubits, **thresholds)
+        meta["source_schema"] = "target"
+        return raw, hw, meta
     props = backend.properties()
     if props is None:
-        sys.exit(f"Backend {device_name} returned no calibration properties.")
-    return props.to_dict(), extract_from_qiskit_props(props.to_dict(), device_name, max_qubits)
+        sys.exit(f"Backend {device_name} returned neither a Target nor calibration properties.")
+    raw = props.to_dict()
+    hw, meta = extract_from_qiskit_props(raw, device_name, max_qubits, **thresholds)
+    meta["source_schema"] = "properties"
+    return raw, hw, meta
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default="ibm_torino", help="IBM Quantum backend name (default: ibm_torino Heron CZ)")
     ap.add_argument("--preset", choices=["heron-14q", "eagle-14q", "ourense-5q"], default=None, help="Stamp deterministic reference profile")
     ap.add_argument("--allow-cp-clip", action="store_true", help="Exit 0 even when snapshot needs HYQ_CP_CLIP_AER (e.g. ibmq_ourense Q1/Q4)")
-    ap.add_argument("--offline-json", type=Path, default=None, help="Parse saved IBM backend_properties.json offline")
-    ap.add_argument("--max-qubits", type=int, default=14, help="Subgraph size to extract for noisy 4^n simulation")
-    args = ap.parse_args()
+    ap.add_argument("--offline-json", type=Path, default=None, help="Parse a saved BackendProperties or hyq Target JSON offline")
+    ap.add_argument("--max-qubits", type=int, default=14, help="Connected subgraph size to select for noisy 4^n simulation")
+    ap.add_argument("--max-readout-error", type=float, default=0.2, help="Exclude qubits with a larger readout error")
+    ap.add_argument("--max-1q-error", type=float, default=0.05, help="Exclude qubits whose sx error is at least this")
+    ap.add_argument("--max-2q-error", type=float, default=0.1, help="Exclude couplers whose 2Q error is at least this")
+    ap.add_argument("--out-dir", type=Path, default=None, help="Parent folder for the record (default: hardware_configs/)")
+    ap.add_argument("--slug", default=None, help="Record folder name (default: <device>-<UTC date>)")
+    args = ap.parse_args(argv)
+    th = {"max_readout_error": args.max_readout_error, "max_1q_error": args.max_1q_error, "max_2q_error": args.max_2q_error}
 
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    raw_props = None
+    raw_props = meta = None
     if args.preset == "ourense-5q":
         slug = "ibmq-ourense-2019-09-29"
         hw = build_ourense_2019()
@@ -223,16 +433,25 @@ def main():
     elif args.offline_json:
         raw_props = json.loads(args.offline_json.read_text(encoding="utf-8"))
         slug = f"{args.device.replace('_', '-')}-{today}"
-        hw = extract_from_qiskit_props(raw_props, args.device, args.max_qubits)
+        schema = detect_schema(raw_props)
+        if schema == "target":
+            hw, meta = extract_from_qiskit_target(raw_props, args.device, args.max_qubits, **th)
+        else:
+            hw, meta = extract_from_qiskit_props(raw_props, args.device, args.max_qubits, **th)
+        meta["source_schema"] = schema
     else:
-        raw_props, hw = fetch_live_ibm(args.device, args.max_qubits)
+        raw_props, hw, meta = fetch_live_ibm(args.device, args.max_qubits, **th)
         slug = f"{args.device.replace('_', '-')}-{today}"
+    slug = args.slug or slug
 
-    rec_dir = ROOT / "hardware_configs" / slug
+    parent = args.out_dir if args.out_dir is not None else ROOT / "hardware_configs"
+    rec_dir = parent / slug
     rec_dir.mkdir(parents=True, exist_ok=True)
     if raw_props is not None:
         (rec_dir / "raw_props.json").write_text(json.dumps(raw_props, indent=2) + "\n", encoding="utf-8")
     (rec_dir / "hardware.json").write_text(json.dumps(hw, indent=2) + "\n", encoding="utf-8")
+    if meta is not None:
+        (rec_dir / "fetch_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
     cp_proc = subprocess.run([sys.executable, str(ROOT / "_tools" / "verify_cal_cp.py"), str(rec_dir)])
     status = "verified" if cp_proc.returncode == 0 else "cp-warning"
@@ -252,10 +471,14 @@ def main():
         f"- **Native Basis:** `{', '.join(hw['native_gates'])}` (`virtual_rz = {hw['virtual_rz']}`)",
         "- **Artifacts:** `hardware.json`, [report_cp.md](report_cp.md), [check.md](check.md)",
     ]
+    if meta is not None:
+        ctx.append(f"- **Subgraph:** device qubits `{meta['physical_qubit_map']}` (`fetch_meta.json`; "
+                   f"T2star measured: `{str(meta['t2star_measured']).lower()}`)")
     (rec_dir / "CONTEXT.md").write_text("\n".join(ctx) + "\n", encoding="utf-8")
-    subprocess.run([sys.executable, "-I", str(ROOT / "_tools" / "index.py"), "hardware_configs"], check=True)
-    sys.exit(0 if args.allow_cp_clip else cp_proc.returncode)
+    if args.out_dir is None:
+        subprocess.run([sys.executable, "-I", str(ROOT / "_tools" / "index.py"), "hardware_configs"], check=True)
+    return 0 if args.allow_cp_clip else cp_proc.returncode
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
