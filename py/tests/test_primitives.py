@@ -2,14 +2,14 @@
 
 Oracle: a pure-Python statevector (_pysv.PySV) fed by the SAME builder functions as the hyq circuits.
   * import-time layout checks; OwnedCircuit inspection / to_circuit / draw / Compiler.to_qasm3; content-hashed ids;
-  * Hadamard tests (unitary, Pauli, Pauli-rotation) REAL / IMAG on RefStatevector: |err| <= 1e-12 vs the oracle;
+  * Hadamard tests (unitary, Pauli, Pauli-rotation) REAL / IMAG on RefStatevector: |err| < 1e-13 vs the oracle;
   * overlap CTRL_BOTH / UDAG_U with Im<a|b> != 0, matrix element of a 5-term Pauli sum, ancilla SWAP,
     destructive SWAP (AVERAGES exact + COUNTS shots within 5 sigma), multi-copy SWAP (n_c = 2), Helstrom (n_c = 1, 2);
   * 18-qubit Helstrom (n = 8, n_c = 1) run on NoiselessSim against the product-state formula;
   * noisy ibmq-ourense SUPEROP_2N destructive SWAP: the COUNTS parity routine applied to the exact noisy output
     distribution equals the AVERAGES-mode value to < 1e-13; SUPEROP_2N == PTM_PAULI to < 1e-13; shots within 5 sigma;
   * argument validation (ValueError before C, HyqError(E_ARG / E_NUMERIC) from C);
-  * CUDA build only: GpuNoiselessSim / GpuNoisySim values == CPU (<= 1e-12), shot results bitwise identical.
+  * CUDA build only: GpuNoiselessSim / GpuNoisySim values == CPU (< 1e-13), shot results bitwise identical.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from _pysv import PySV, expect, inner, label_xz, pauli_apply  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 OURENSE = ROOT / "hardware_configs" / "ibmq-ourense-2019-09-29"
 CHECKS = FAILS = 0
-TOL = 1e-12
+TOL = 1e-13
 
 
 def check(ok: bool, msg: str) -> None:
@@ -135,10 +135,10 @@ def gate_hadamard() -> None:
     for part, w in (("real", want.real), ("imag", want.imag)):
         got = zanc(rb, hyq.hadamard_unitary(P, U, part), TH_A + TH_U, 1 << 3)
         worst = max(worst, abs(got - w))
-    check(worst <= TOL and abs(want.imag) > 1e-2, "hadamard_unitary Re/Im vs oracle |err| %.2e (<psi|U|psi> = %s)"
+    check(worst < TOL and abs(want.imag) > 1e-2, "hadamard_unitary Re/Im vs oracle |err| %.2e (<psi|U|psi> = %s)"
           % (worst, want))
     v = hyq.eval_hadamard_unitary(P, U, rb, theta=TH_A + TH_U)
-    check(abs(v.value - want) <= TOL and v.flags & _abi.HYQ_FLAG_EXACT and v.cost.circuits >= 1,
+    check(abs(v.value - want) < TOL and v.flags & _abi.HYQ_FLAG_EXACT and v.cost.circuits >= 1,
           "eval_hadamard_unitary %s vs %s" % (v.value, want))
     # Pauli and Pauli-rotation tests
     for lab in ("XYZ", "ZIY", "YYX", "IXI"):
@@ -146,14 +146,14 @@ def gate_hadamard() -> None:
         w = inner(psi, pauli_apply(psi, x, z))
         g = complex(zanc(rb, hyq.hadamard_pauli(P, lab, "real"), TH_A, 8),
                     zanc(rb, hyq.hadamard_pauli(P, lab, "imag"), TH_A, 8))
-        check(abs(g - w) <= TOL, "hadamard_pauli %s %s vs %s" % (lab, g, w))
+        check(abs(g - w) < TOL, "hadamard_pauli %s %s vs %s" % (lab, g, w))
         t = 0.77
         Pp = pauli_apply(psi, x, z)
         rot = [math.cos(t / 2) * a - 1j * math.sin(t / 2) * b for a, b in zip(psi, Pp)]
         w = inner(psi, rot)
         g = complex(zanc(rb, hyq.hadamard_pauli_rot(P, lab, t, "real"), TH_A, 8),
                     zanc(rb, hyq.hadamard_pauli_rot(P, lab, t, "imag"), TH_A, 8))
-        check(abs(g - w) <= TOL, "hadamard_pauli_rot %s %s vs %s" % (lab, g, w))
+        check(abs(g - w) < TOL, "hadamard_pauli_rot %s %s vs %s" % (lab, g, w))
     # a parametric rotation angle: param(6, 2.0, -0.1) -> nparams grows to 7
     oc = hyq.hadamard_pauli_rot(P, "XZY", param(6, 2.0, -0.1), "imag")
     check(oc.nparams == 7, "pauli_rot param extends nparams")
@@ -161,7 +161,7 @@ def gate_hadamard() -> None:
     t = 2.0 * 0.4 - 0.1
     Pp = pauli_apply(psi, x, z)
     w = inner(psi, [math.cos(t / 2) * a - 1j * math.sin(t / 2) * b for a, b in zip(psi, Pp)])
-    check(abs(zanc(rb, oc, TH_A + [0.4], 8) - w.imag) <= TOL, "parametric pauli_rot Im")
+    check(abs(zanc(rb, oc, TH_A + [0.4], 8) - w.imag) < TOL, "parametric pauli_rot Im")
     body = hyq.hadamard_unitary(P, U, "body")
     check(body.nqubits == 4 and body.nops < hyq.hadamard_unitary(P, U, "real").nops, "body-only has no H / SDG tail")
 
@@ -179,22 +179,22 @@ def gate_overlap_matrix_swap() -> None:
     want = inner(pa, pb)
     for mode in ("ctrl_both", "udag_u"):
         v = hyq.eval_overlap(A, B, rb, mode=mode, theta=TH_A + TH_B)
-        check(abs(v.value - want) <= TOL and abs(want.imag) > 1e-2, "overlap %s %s vs %s" % (mode, v.value, want))
+        check(abs(v.value - want) < TOL and abs(want.imag) > 1e-2, "overlap %s %s vs %s" % (mode, v.value, want))
     O = Observable([("XYZ", 0.7), ("ZZI", -0.4), ("IIY", 1.3), ("III", 0.25), ("YXI", -0.9)])
     w = sum(cf * inner(pa, pauli_apply(pb, x, z)) for x, z, cf in O.terms)
     v = hyq.eval_matrix_element(A, B, O, rb, theta=TH_A + TH_B)
-    check(abs(v.value - w) <= TOL, "matrix element 5 terms %s vs %s" % (v.value, w))
+    check(abs(v.value - w) < TOL, "matrix element 5 terms %s vs %s" % (v.value, w))
     x, z = label_xz("XYZ")
     supp = x | z
     w1 = inner(pa, pauli_apply(pb, x, z))
     g = complex(zanc(rb, hyq.matrix_element_pauli(A, B, "XYZ", "real"), TH_A + TH_B, 8, supp),
                 zanc(rb, hyq.matrix_element_pauli(A, B, "XYZ", "imag"), TH_A + TH_B, 8, supp))
-    check(abs(g - w1) <= TOL, "matrix_element_pauli builder %s vs %s" % (g, w1))
+    check(abs(g - w1) < TOL, "matrix_element_pauli builder %s vs %s" % (g, w1))
     F = abs(want) ** 2
     v = hyq.eval_swap_test(A, B, rb, theta=TH_A + TH_B)
-    check(abs(v.value.real - F) <= TOL, "ancilla SWAP %.15f vs %.15f" % (v.value.real, F))
+    check(abs(v.value.real - F) < TOL, "ancilla SWAP %.15f vs %.15f" % (v.value.real, F))
     v = hyq.eval_destructive_swap(A, B, rb, theta=TH_A + TH_B)
-    check(abs(v.value.real - F) <= TOL and v.flags & _abi.HYQ_FLAG_EXACT, "destructive SWAP AVERAGES exact")
+    check(abs(v.value.real - F) < TOL and v.flags & _abi.HYQ_FLAG_EXACT, "destructive SWAP AVERAGES exact")
     ns = NoiselessSim(seed=11)
     v = hyq.eval_destructive_swap(A, B, ns, theta=TH_A + TH_B, shots=40000, use_averages=False)
     z = abs(v.value.real - F) / math.sqrt(v.var_re)
@@ -203,7 +203,7 @@ def gate_overlap_matrix_swap() -> None:
     v2 = hyq.eval_destructive_swap(A, B, ns, theta=TH_A + TH_B, shots=40000, use_averages=False)
     check(v2.value == v.value, "destructive SWAP COUNTS deterministic per seed")
     v = hyq.eval_multicopy_swap(A, B, rb, n_copies=2, theta=TH_A + TH_B)
-    check(abs(v.value.real - F ** 2) <= TOL, "multi-copy SWAP n_c = 2 %.15f vs %.15f" % (v.value.real, F ** 2))
+    check(abs(v.value.real - F ** 2) < TOL, "multi-copy SWAP n_c = 2 %.15f vs %.15f" % (v.value.real, F ** 2))
     # Helstrom on 1-qubit-per-copy states (2 n_c n + 2 <= 16 for the ref simulator)
     def p1(c, A):
         c.ry(0, A[0]); c.rz(0, A[1])
@@ -215,7 +215,7 @@ def gate_overlap_matrix_swap() -> None:
         for w in (0.5, 0.3):
             v = hyq.eval_helstrom(hy(p1, 1, 2), hy(p1, 1, 2), hy(p1, 1, 2), rb, n_copies=nc, weight_plus=w, theta=th)
             want_h = w * Fp ** nc - (1 - w) * Fm ** nc
-            check(abs(v.value.real - want_h) <= TOL, "Helstrom n_c=%d w=%.1f %.15f vs %.15f" % (nc, w, v.value.real, want_h))
+            check(abs(v.value.real - want_h) < TOL, "Helstrom n_c=%d w=%.1f %.15f vs %.15f" % (nc, w, v.value.real, want_h))
     m, var = hyq.destructive_swap_parity(1, {0b00: 3, 0b11: 1, 0b01: 4})
     check(abs(m - (3 - 1 + 4) / 8) <= 1e-15 and var > 0, "destructive_swap_parity (%r, %r)" % (m, var))
 
@@ -337,14 +337,14 @@ def gate_gpu() -> None:
             a = hyq.eval_destructive_swap(A, B, bc, theta=th, shots=5000, use_averages=False)
             g = hyq.eval_destructive_swap(A, B, bg, theta=th, shots=5000, use_averages=False)
             check(a.value == g.value and a.var_re == g.var_re, "GPU method %d destructive COUNTS bitwise identical" % method)
-    check(worst <= TOL, "GpuNoiselessSim exact values == CPU (worst %.2e)" % worst)
+    check(worst < TOL, "GpuNoiselessSim exact values == CPU (worst %.2e)" % worst)
     hw = Hardware.from_json(OURENSE)
     A2, B2 = hy(prep2, 2, 2), hy(prep2, 2, 2)
     th2 = [0.4, -0.7, 1.1, 0.25]
     with Compiler(hw) as comp, NoisySim(hw, comp, seed=5, method=_abi.HYQ_SIM_SUPEROP_2N, cp_policy=_abi.HYQ_CP_CLIP_AER) as nc, \
             GpuNoisySim(hw, comp, seed=5, method=_abi.HYQ_SIM_SUPEROP_2N, cp_policy=_abi.HYQ_CP_CLIP_AER) as ng:
         a, g = hyq.eval_destructive_swap(A2, B2, nc, theta=th2), hyq.eval_destructive_swap(A2, B2, ng, theta=th2)
-        check(abs(a.value - g.value) <= TOL, "GpuNoisySim SUPEROP_2N destructive SWAP == CPU |d| %.1e" % abs(a.value - g.value))
+        check(abs(a.value - g.value) < TOL, "GpuNoisySim SUPEROP_2N destructive SWAP == CPU |d| %.1e" % abs(a.value - g.value))
         a = hyq.eval_destructive_swap(A2, B2, nc, theta=th2, shots=4000, use_averages=False)
         g = hyq.eval_destructive_swap(A2, B2, ng, theta=th2, shots=4000, use_averages=False)
         check(a.value == g.value, "GpuNoisySim SUPEROP_2N COUNTS bitwise identical")
