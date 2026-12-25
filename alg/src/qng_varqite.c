@@ -544,7 +544,7 @@ static int qn_feed(void *self, const hyq_reply *rep) {
         return HYQ_OK;
     }
     gu = (double *)calloc(U ? U : 1, sizeof(double));
-    gt = (double *)calloc(U * U ? U * U : 1, sizeof(double));
+    gt = (double *)calloc(U > 0 ? U * U : 1, sizeof(double));
     if (!gu || !gt) { free(gu); free(gt); return qn_fail(s, HYQ_E_MEMORY, "out of memory"); }
     for (u = 0; u < U; ++u) {
         double Ep, Em;

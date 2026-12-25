@@ -467,7 +467,8 @@ static void build_A2(const double *scale) {
 /* dense real-symmetric Jacobi: eigenvalues ascending into ev, eigenvectors (columns) into V */
 static void jacobi_sym(size_t n, double *a, double *V) {
     size_t p, q, k; int sweep;
-    for (p = 0; p < n * n; ++p) V[p] = 0; for (p = 0; p < n; ++p) V[p * n + p] = 1;
+    for (p = 0; p < n * n; ++p) V[p] = 0;
+    for (p = 0; p < n; ++p) V[p * n + p] = 1;
     for (sweep = 0; sweep < 200; ++sweep) {
         double off = 0; for (p = 0; p < n; ++p) for (q = p + 1; q < n; ++q) off += a[p * n + q] * a[p * n + q];
         if (off < 1e-30) break;

@@ -78,7 +78,7 @@ static int sa_pcmp(const void *a, const void *b) {
 static int sa_commutator(const hyq_pauli *A, size_t na, const hyq_observable *H, hyq_pauli **out, size_t *nout, int *zero) {
     size_t i, j, n = 0, w = 0;
     double scale = 0.0;
-    hyq_pauli *t = (hyq_pauli *)malloc((na * H->nterms ? na * H->nterms : 1) * sizeof(hyq_pauli));
+    hyq_pauli *t = (hyq_pauli *)malloc((na > 0 && H->nterms > 0 ? na * H->nterms : 1) * sizeof(hyq_pauli));
     if (!t) return HYQ_E_MEMORY;
     for (i = 0; i < na; ++i)
         for (j = 0; j < H->nterms; ++j) {
