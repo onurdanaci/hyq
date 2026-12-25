@@ -8,6 +8,7 @@ Oracle: a pure-Python statevector (_pysv) written from the header formulas, neve
   * noisy ibmq-ourense DESTRUCTIVE_SWAP: normalize_diagonal gives K_ii = 1 (raw purities < 1);
   * VQLSAnsatz on an RY + CX HEA solves a 3Q system; argument validation (ValueError / HyqError);
   * CUDA build only: GpuNoiselessSim / GpuNoisySim kernels == CPU (< 1e-13), PQK_SHADOW bitwise identical.
+  * Re-Strike #1 (Carbon FAIL 501490a): every audit reproducer refused or exact (gate_restrike1).
 """
 from __future__ import annotations
 
@@ -273,6 +274,96 @@ def gate_vqls_and_errors() -> None:
     check(raises(ValueError, ha.trotter_circuit, 2, Observable([("XX", 1.0)]), float("nan"), 1) is not None, "trotter NaN dt")
 
 
+def gate_restrike1() -> None:
+    """Re-Strike #1 (Carbon r022b FAIL 501490a): each reproducer from the audit, now refused or exact."""
+    fm = ha.FeatureMap("zz", 3)
+    Xe = fm.expand([[0.1, 0.2, 0.3], [0.4, -0.5, 0.6], [0.7, 0.8, -0.9], [-0.2, 0.3, 0.1], [0.5, 0.5, 0.5]])
+    y = [1.0, -1.0, 1.0, -1.0, 1.0]
+    # BLOCKER-01 (Trap #38): sample_weights length must equal n_train before C reads it
+    check(isinstance(raises(ValueError, ha.QKernelExt, fm.circuit, Xe, y, mode="helstrom", n_train=4, sample_weights=[1.0]), ValueError),
+          "BLOCKER-01: sample_weights shorter than n_train -> ValueError (no C over-read)")
+    check(isinstance(raises(ValueError, ha.QKernelExt, fm.circuit, Xe, y, mode="helstrom", n_train=2, sample_weights=[0.2, 0.3, 0.5]), ValueError),
+          "BLOCKER-01: sample_weights longer than n_train -> ValueError")
+    check(isinstance(raises(ValueError, ha.QKernelExt, fm.circuit, Xe, sample_weights=[1.0]), ValueError),
+          "BLOCKER-01: sample_weights with n_train = 0 -> ValueError")
+    check(ha.QKernelExt(fm.circuit, Xe, y, mode="helstrom", n_train=2, sample_weights=iter([0.25, 0.75])) is not None,
+          "BLOCKER-01: an iterator of exactly n_train weights is accepted")
+    # BLOCKER-02 (Trap #48): finite expanded rows whose bound angle overflows -> HyqError(E_NUMERIC), never HYQ_OK
+    f2 = ha.FeatureMap("zz", 2)
+    Xb = f2.expand([[1e154, 1e154], [0.2, 0.7]])
+    with NoiselessSim() as be:
+        for kw in ({"mode": "destructive_swap", "shots_per_entry": 100}, {"mode": "pqk_shadow", "n_snapshots": 50},
+                   {"mode": "adjoint"}, {"mode": "swap_test"}, {"mode": "pqk_exact"}):
+            e = raises(HyqError, hyq.run, ha.QKernelExt(f2.circuit, Xb, **kw), be)
+            check(e is not None and e.rc == _abi.HYQ_E_NUMERIC, "BLOCKER-02: %s overflowing angle -> E_NUMERIC" % kw["mode"])
+        e = raises(HyqError, hyq.run, ha.QKernelExt(f2.circuit, Xb[:1]), be)
+        check(e is not None and e.rc == _abi.HYQ_E_NUMERIC, "BLOCKER-02: N = 1 (no items) still E_NUMERIC")
+        # BLOCKER-04 (Trap #34): identical rows -> K_01 == 1 exactly on the exact noiseless backend, entries in [0, 1]
+        fa = ha.FeatureMap("angle", 3)
+        XA = [[-2.6812384378543301, 2.4255749822713319, 2.638727034273896]] * 2 + [[2.6012224180629584, 2.7451803841372859, -1.7532838046333212]]
+        Xd = [Xe[0], Xe[0], Xe[2]]
+        for circ, X, mode, nd in ((fa.circuit, XA, "adjoint", 0), (fm.circuit, Xd, "swap_test", 0),
+                                  (fm.circuit, Xd, "destructive_swap", 0), (fm.circuit, Xd, "destructive_swap", 1)):
+            K = hyq.run(ha.QKernelExt(circ, X, mode=mode, clip_psd=False, normalize_diagonal=nd), be).values
+            check(K[1] == 1.0 and K[3] == 1.0 and all(0.0 <= v <= 1.0 for v in K),
+                  "BLOCKER-04: %s (normalize %d) identical rows K_01 == 1 exactly (%r)" % (mode, nd, K[1]))
+        for mode in ("adjoint", "swap_test", "destructive_swap"):
+            rep = hyq.run(ha.QKernelExt(fa.circuit if mode == "adjoint" else fm.circuit, XA if mode == "adjoint" else Xd,
+                                        [1.0, -1.0, 1.0], mode=mode, task="svm", n_train=3), be)
+            check(abs(rep.error - 1.0 / 3.0) < 1e-12, "BLOCKER-04: %s SVM duplicate rows, opposite labels: error 1/3 (%.4f)" % (mode, rep.error))
+        p = hyq.run(ha.QKernelExt(fm.circuit, Xd, [0.4, -0.4, 0.9], mode="swap_test", task="krr", n_train=3), be).values
+        check(max(abs(v) for v in p) <= 1.0, "BLOCKER-04: swap_test KRR duplicate rows bounded (%s)" % [round(v, 4) for v in p])
+    # noisy backend: identical rows keep the measured (sub-unit) overlap, no snap (Honesty Rule #1)
+    hw = Hardware.from_json(OURENSE)
+    fn = ha.FeatureMap("angle", 2, rot_gate="ry")
+    with Compiler(hw) as comp, NoisySim(hw, comp, seed=9, method=_abi.HYQ_SIM_SUPEROP_2N, cp_policy=_abi.HYQ_CP_CLIP_AER) as ns:
+        K = hyq.run(ha.QKernelExt(fn.circuit, [[0.3, -0.8], [0.3, -0.8]], mode="destructive_swap", clip_psd=False), ns).values
+    check(K[1] < 1.0 - 1e-6, "BLOCKER-04: noisy identical rows are NOT snapped (K_01 = %.6f)" % K[1])
+    # BLOCKER-03 (Trap #47 / #38): strict flags, int32 range (no mod 2^32 wrap), numbers-only amplitudes
+    for k, v in (("fidelity_copies", 2 ** 32 + 2), ("rdm_order", 2 ** 32 + 1), ("mom_k", 2 ** 32 + 1), ("clip_psd", 2 ** 32),
+                 ("clip_psd", 2), ("normalize_diagonal", -1), ("clip_psd", "false"), ("fidelity_copies", True), ("mom_k", 1.0),
+                 ("n_snapshots", -1), ("seed", 2 ** 64)):
+        check(isinstance(raises(ValueError, ha.QKernelExt, fm.circuit, Xe, **{k: v}), ValueError), "BLOCKER-03: %s = %r -> ValueError" % (k, v))
+    check(ha.QKernelExt(fm.circuit, Xe, clip_psd=True, normalize_diagonal=False) is not None and
+          ha.QKernelExt(fm.circuit, Xe, clip_psd=0) is not None, "BLOCKER-03: clip_psd / normalize_diagonal accept bool or 0 / 1")
+    for v in ("false", 1, 0.0, None):
+        check(isinstance(raises(TypeError, ha.hea, 3, final_rot_layer=v), TypeError), "BLOCKER-03: final_rot_layer = %r -> TypeError" % (v,))
+        check(isinstance(raises(TypeError, ha.FeatureMap, "reupload", 2, trainable=v), TypeError), "BLOCKER-03: trainable = %r -> TypeError" % (v,))
+    for bad in (["1j", "1"], [True, 1.0], [None, 1.0]):
+        check(isinstance(raises(TypeError, ha.prep_amplitudes, bad), TypeError), "BLOCKER-03: prep_amplitudes(%r) -> TypeError" % (bad,))
+    with NoiselessSim() as be:
+        sv = PySV(1); sv.a = [1j / math.sqrt(2), 1 / math.sqrt(2)]
+        check(tomography_err(be, ha.prep_amplitudes([1j, 1]), [], sv) < TOL, "BLOCKER-03: prep_amplitudes([1j, 1]) keeps the imaginary part")
+        sv.a = [1 / math.sqrt(2), 1 / math.sqrt(2)]
+        check(tomography_err(be, ha.prep_amplitudes([1, 1.0]), [], sv) < TOL, "prep_amplitudes int / float mix still real")
+    # MEDIUM-02: single-pass iterators, paulis type, *_nparams raise instead of -1
+    lst = ha.hea(3, topology="custom", pairs=[(0, 1), (1, 2)])
+    gen = ha.hea(3, topology="custom", pairs=((q, q + 1) for q in range(2)))
+    check(gen.id == lst.id and gen.nparams == lst.nparams, "MEDIUM-02: generator pairs == list pairs (not exhausted)")
+    check(ha.hea_nparams(3, topology="custom", pairs=iter([(0, 1), (1, 2)])) == lst.nparams, "MEDIUM-02: hea_nparams with an iterator")
+    check(isinstance(raises(ValueError, ha.hea, 3, topology="custom", pairs=[(0, 1, 2)]), ValueError), "MEDIUM-02: 3-tuple pair -> ValueError")
+    check(isinstance(raises(ValueError, ha.hea, 3, topology="custom", pairs=((0, 1, 2) for _ in range(1))), ValueError),
+          "MEDIUM-02: generator yielding a 3-tuple -> ValueError (shape checked before the generator is consumed)")
+    check(isinstance(raises(TypeError, ha.FeatureMap, "pauli", 2, paulis=b"Z,ZZ"), TypeError), "MEDIUM-02: bytes paulis -> TypeError")
+    for fn_, a, kw in ((ha.hea_nparams, (3,), {"topology": "custom"}), (ha.uccsd_nparams, (5, 1, 1), {}),
+                       (ha.np_fabric_nparams, (3, "qnp"), {})):
+        e = raises(HyqError, fn_, *a, **kw)
+        check(e is not None and e.rc < 0, "MEDIUM-02: %s invalid -> HyqError (not -1)" % fn_.__name__)
+    # NB-03: HEA u3 + ECR on a linear chain == oracle (ECR = (X_a - Y_a X_b) / sqrt(2))
+    with NoiselessSim() as be:
+        oc = ha.hea(3, layers=2, rot="u3", entangler="ecr")
+        th = [RNG.uniform(-math.pi, math.pi) for _ in range(oc.nparams)]
+        sv, k = PySV(3), 0
+        for layer in range(3):
+            for q in range(3):
+                sv.u3(q, th[k], th[k + 1], th[k + 2]); k += 3
+            if layer < 2:
+                for a, b in ((0, 1), (1, 2)):
+                    p1, p2 = pauli_apply(sv.a, 1 << a, 0), pauli_apply(sv.a, (1 << a) | (1 << b), 1 << a)
+                    sv.a = [(u - v) / math.sqrt(2) for u, v in zip(p1, p2)]
+        check(tomography_err(be, oc, th, sv) < TOL, "NB-03: hea u3 / ecr / linear == oracle (4^3 Paulis)")
+
+
 def gate_gpu() -> None:
     if not hyq.gpu_available():
         print("  GPU: CPU-only build or no device -> GPU parity skipped")
@@ -307,7 +398,7 @@ def gate_gpu() -> None:
 def main() -> int:
     t0 = time.perf_counter()
     print("hyq ansatz (r022b) — lib %s" % _abi.lib._name)
-    for g in (gate_layout, gate_states, gate_kernels, gate_noisy, gate_vqls_and_errors, gate_gpu):
+    for g in (gate_layout, gate_states, gate_kernels, gate_noisy, gate_vqls_and_errors, gate_restrike1, gate_gpu):
         g()
     print("test_ansatz.py: %d checks, %d failures (%.2f s)" % (CHECKS, FAILS, time.perf_counter() - t0))
     return 1 if FAILS else 0

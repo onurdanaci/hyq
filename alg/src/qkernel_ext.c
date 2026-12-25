@@ -33,6 +33,8 @@ typedef struct {
     size_t N, nf, M, nout, nq, width;
     double *X, *y, *w;
     hyq_owned_circuit *oc;           /* the circuit every item runs (except tails) */
+    hyq_owned_circuit *fmc;          /* owned copy of the feature map: bound-angle check (Trap #48) */
+    int angles_ok;
     hyq_op *tops; hyq_circuit *tails; size_t ntails;
     hyq_pauli *oterms; hyq_observable *obs; size_t nobs;
     hyq_item *items; size_t nitems; hyq_request req; double *thetas;
@@ -119,12 +121,34 @@ static int qx_finish(qx_t *s) {
 }
 
 /* ------------------------------------------------------------------ vtable */
+/* Trap #48: every bound angle scale * theta[param] + shift of the feature map must be finite for every row
+   (finite X can still overflow, e.g. 2 * 1e308 -> +Inf). Every item circuit (adjoint, SWAP, multicopy) is
+   built from the feature-map ops with params re-indexed and the angle negated at most, so checking the
+   feature map against all N rows covers every item. */
+static int qx_angles_ok(const qx_t *s) {
+    const hyq_circuit *c = hyq_owned_circuit_get(s->fmc);
+    size_t i, g;
+    int a;
+    for (i = 0; i < s->N; ++i) {
+        const double *th = s->X + i * s->nf;
+        for (g = 0; g < c->nops; ++g) for (a = 0; a < 3; ++a) {
+            const hyq_angle *an = &c->ops[g].a[a];
+            const double v = (an->param >= 0 ? an->scale * th[an->param] : 0.0) + an->shift;
+            if (!isfinite(v)) return 0;
+        }
+    }
+    return 1;
+}
 static int qx_next(void *self, const hyq_request **out) {
     qx_t *s = (qx_t *)self;
     if (!s || !out) return HYQ_E_ARG;
     *out = NULL;
     if (s->phase == QX_FAILED) return s->status;
     if (s->phase == QX_DONE) return HYQ_DONE;
+    if (!s->angles_ok) {
+        if (!qx_angles_ok(s)) return qx_fail(s, HYQ_E_NUMERIC, "non-finite bound gate angle (scale * theta + shift overflows)");
+        s->angles_ok = 1;
+    }
     if (s->nitems == 0) { const int rc = qx_finish(s); return rc < 0 ? rc : HYQ_DONE; }
     if (!s->awaiting) { s->req.id = qx_clamp(qx_h64(s->tag ^ 0x0E77ULL, ++s->req_counter)); s->awaiting = 1; }
     *out = &s->req;
@@ -153,6 +177,24 @@ static int qx_check_item(qx_t *s, const hyq_result *r, const hyq_item *it) {
         for (i = 0; i < 2 * D; ++i) if (!isfinite(r->state[i])) return qx_fail(s, HYQ_E_NUMERIC, "non-finite state amplitude");
     }
     return 0;
+}
+
+/* Trap #34 (port of qkernel.c fidelity guard): only for an exact noiseless reply (shots_per_entry == 0 and
+   HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS on the item) is the overlap clamped to [0, 1] and snapped to 1 for
+   identical rows, so SMO / ridge never fit an O(eps) residue along a null direction. Sampled or noisy
+   replies are the measurement and pass through untouched (Honesty Rule #1). */
+static int qx_exact(const qx_t *s, uint32_t flags) {
+    return s->o.shots_per_entry == 0 && (flags & (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS)) == (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS);
+}
+static int qx_same_rows(const qx_t *s, size_t i, size_t j) {
+    const double *xi = s->X + i * s->nf, *xj = s->X + j * s->nf;
+    size_t f;
+    for (f = 0; f < s->nf && xi[f] == xj[f]; ++f) {}
+    return f == s->nf;
+}
+static double qx_exact_fix(const qx_t *s, double v, size_t i, size_t j) {
+    v = v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
+    return qx_same_rows(s, i, j) ? 1.0 : v;
 }
 
 static double qx_p0(const qx_t *s, const hyq_result *r, uint64_t shots) {
@@ -228,6 +270,7 @@ static int qx_feed(void *self, const hyq_reply *rep) {
             for (i = 0; i < D; ++i) { re += a[2 * i] * b[2 * i] + a[2 * i + 1] * b[2 * i + 1]; im += a[2 * i] * b[2 * i + 1] - a[2 * i + 1] * b[2 * i]; }
             p = re * re + im * im; p = p > 1.0 ? 1.0 : p;
             p = pow(p, (double)s->o.fidelity_copies);
+            if (qx_exact(s, rep->results[s->pi[k]].flags & rep->results[s->pj[k]].flags)) p = qx_exact_fix(s, p, s->pi[k], s->pj[k]);
             s->K[s->pi[k] * s->N + s->pj[k]] = s->K[s->pj[k] * s->N + s->pi[k]] = p;
         }
     } else if (mode == HYQ_QKERNEL_EXT_ADJOINT || mode == HYQ_QKERNEL_EXT_SWAP_TEST || mode == HYQ_QKERNEL_EXT_DESTRUCTIVE_SWAP) {
@@ -245,13 +288,18 @@ static int qx_feed(void *self, const hyq_reply *rep) {
                 if (rc < 0) { free(diag); return qx_fail(s, HYQ_E_BACKEND, "destructive SWAP histogram rejected"); }
             } else v = qx_p0(s, r, s->items[k].shots);
             if (mode == HYQ_QKERNEL_EXT_ADJOINT) { v = v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v; v = pow(v, (double)s->o.fidelity_copies); }
+            if (k < s->npair && !s->ndiag && qx_exact(s, r->flags)) v = qx_exact_fix(s, v, s->pi[k], s->pj[k]);
             if (k < s->npair) s->K[s->pi[k] * s->N + s->pj[k]] = s->K[s->pj[k] * s->N + s->pi[k]] = v;
             else diag[k - s->npair] = v;
         }
         if (s->ndiag) {
             for (i = 0; i < s->N; ++i) if (!(diag[i] > 0.0)) { free(diag); return qx_fail(s, HYQ_E_NUMERIC, "non-positive purity estimate on the diagonal"); }
             for (i = 0; i < s->N; ++i) for (j = 0; j < s->N; ++j)
-                s->K[i * s->N + j] = i == j ? 1.0 : s->K[i * s->N + j] / sqrt(diag[i] * diag[j]);
+                s->K[i * s->N + j] = i == j ? 1.0 : s->K[i * s->N + j] / (sqrt(diag[i]) * sqrt(diag[j])); /* NB-01: no diag product underflow */
+            for (k = 0; k < s->npair; ++k) if (qx_exact(s, rep->results[k].flags & rep->results[s->npair + s->pi[k]].flags & rep->results[s->npair + s->pj[k]].flags)) {
+                const double v = qx_exact_fix(s, s->K[s->pi[k] * s->N + s->pj[k]], s->pi[k], s->pj[k]); /* Cauchy-Schwarz: <= 1 */
+                s->K[s->pi[k] * s->N + s->pj[k]] = s->K[s->pj[k] * s->N + s->pi[k]] = v;
+            }
             free(diag);
         }
     } else if (mode == HYQ_QKERNEL_EXT_PQK_EXACT || mode == HYQ_QKERNEL_EXT_PQK_SHADOW) {
@@ -308,7 +356,7 @@ static const char *qx_error(void *self) { const qx_t *s = (const qx_t *)self; if
 static void qx_destroy(void *self) {
     qx_t *s = (qx_t *)self;
     if (!s) return;
-    hyq_owned_circuit_destroy(s->oc);
+    hyq_owned_circuit_destroy(s->oc); hyq_owned_circuit_destroy(s->fmc);
     free(s->X); free(s->y); free(s->w); free(s->tops); free(s->tails); free(s->oterms); free(s->obs); free(s->items);
     free(s->thetas); free(s->pi); free(s->pj); free(s->bases); free(s->K); free(s->vals);
     free(s);
@@ -422,10 +470,8 @@ hyq_alg *hyq_qkernel_ext_new(const hyq_circuit *fm, const double *X, size_t N, s
     }
     /* content tag: feature-map id-free content (via the owned copy's hash), mode, sizes, seed */
     {
-        hyq_owned_circuit *cp = NULL;
-        if (hyq_owned_circuit_new(fm, &cp) < 0) goto fail;
-        h = qx_h64(0x9E7E47ULL, hyq_owned_circuit_get(cp)->id);
-        hyq_owned_circuit_destroy(cp);
+        if (hyq_owned_circuit_new(fm, &s->fmc) < 0) goto fail;
+        h = qx_h64(0x9E7E47ULL, hyq_owned_circuit_get(s->fmc)->id);
         h = qx_h64(h, (uint64_t)(uint32_t)mode); h = qx_h64(h, (uint64_t)(uint32_t)task); h = qx_h64(h, (uint64_t)N);
         h = qx_h64(h, (uint64_t)M); h = qx_h64(h, opts->seed); h = qx_h64(h, opts->shots_per_entry);
         s->tag = qx_clamp(h);

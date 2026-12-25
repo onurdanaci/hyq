@@ -10,6 +10,7 @@
 #include "hyq/ansatz.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -494,17 +495,22 @@ int hyq_fmap_expand_features(const hyq_fmap_spec *s, const double *X, size_t N, 
     size_t i, w;
     int64_t k;
     if (np < 0 || !X || !Y || N == 0 || d != (size_t)s->nfeatures) return HYQ_E_ARG;
+    w = d + (size_t)np;
+    if (w == 0 || N > SIZE_MAX / sizeof(double) / w) return HYQ_E_ARG; /* N * w (>= N * d) doubles: no size_t wrap */
+    {   /* aliasing: Y may equal X only when no pair features are appended or N == 1; no other overlap */
+        const uintptr_t x0 = (uintptr_t)X, x1 = x0 + N * d * sizeof(double), y0 = (uintptr_t)Y, y1 = y0 + N * w * sizeof(double);
+        if (x0 < y1 && y0 < x1 && !(X == Y && (np == 0 || N == 1))) return HYQ_E_ARG;
+    }
     for (i = 0; i < N * d; ++i) if (!isfinite(X[i])) return HYQ_E_NUMERIC;
     if (np > 0) {
         pr = (int32_t *)malloc(2 * (size_t)np * sizeof(int32_t));
         if (!pr) return HYQ_E_MEMORY;
         an_pairs(s->nqubits, an_fm_topo(s), pr);
     }
-    w = d + (size_t)np;
     for (i = 0; i < N; ++i) {
         const double *x = X + i * d;
         double *y = Y + i * w;
-        memmove(y, x, d * sizeof(double)); /* X and Y may alias only when np == 0 */
+        memmove(y, x, d * sizeof(double)); /* X == Y only when np == 0 or N == 1 (checked above) */
         for (k = 0; k < np; ++k) {
             const double a = x[pr[2 * k]], b = x[pr[2 * k + 1]];
             y[d + (size_t)k] = s->kind == HYQ_FMAP_IQP ? a * b : (AN_PI - a) * (AN_PI - b);

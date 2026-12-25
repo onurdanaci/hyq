@@ -4,12 +4,15 @@
    (HYQ_EXACT_STATE) and compared with an oracle written here from the header's stated formulas - a small
    statevector (H / RX / RY / RZ / CX / CZ / exp(-i a P)), a Jordan-Wigner fermion algebra acting on occupation
    bitstrings (sign = parity of the occupied modes below), and a Taylor-series exp(t A) psi for generators that do
-   not commute. Exact gates are compared amplitude-wise after aligning the global phase (|err| < 1e-13). */
+   not commute. Exact gates are compared amplitude-wise after aligning the global phase (|err| < 1e-13).
+   test_restrike1: Carbon's r022b FAIL (501490a) reproducers - bound-angle overflow, duplicate-row snap (and its
+   absence on non-exact replies, via a fake backend), fmap_expand size / aliasing guards. */
 #include "hyq/core.h"
 #include "hyq/alg.h"
 #include "hyq/ansatz.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -909,6 +912,123 @@ static void test_vqls_ansatz(void) {
     CHECK(hyq_vqls_ansatz_new(&csr, b, NULL, &vo) == NULL, "vqls NULL ansatz");
 }
 
+/* ================================================================== Re-Strike #1 (Carbon r022b FAIL 501490a) */
+/* fake AVERAGES backend: every item's one observable reads fb_val with flags fb_flags */
+static double fb_val; static uint32_t fb_flags;
+static hyq_result fb_res[64]; static hyq_reply fb_rep;
+static int fb_run(void *self, const hyq_request *req, const hyq_reply **out) {
+    size_t k; (void)self;
+    if (req->nitems > 64) return HYQ_E_ARG;
+    for (k = 0; k < req->nitems; ++k) { memset(&fb_res[k], 0, sizeof(hyq_result)); fb_res[k].flags = fb_flags; fb_res[k].mean = &fb_val; }
+    fb_rep.request_id = req->id; fb_rep.nitems = req->nitems; fb_rep.results = fb_res; memset(&fb_rep.cost, 0, sizeof(fb_rep.cost));
+    *out = &fb_rep; return HYQ_OK;
+}
+static const char *fb_err(void *self) { (void)self; return "fake"; }
+static void fb_destroy(void *self) { (void)self; }
+
+static void test_restrike1(void) {
+    hyq_fmap_spec s; hyq_owned_circuit *oc = NULL; hyq_qkernel_ext_options o; double Xr[16], Xe[32], vals[256], err = 0.0; size_t nv = 0; int mode, nd, i, j, rc;
+    hyq_backend fb; memset(&fb, 0, sizeof(fb)); fb.abi = HYQ_ABI; fb.self = &fb; fb.run = fb_run; fb.error = fb_err; fb.destroy = fb_destroy;
+    /* BLOCKER-02 (Trap #48): finite rows whose bound angle 2 * (pi - 1e154)^2 overflows -> HYQ_E_NUMERIC, every mode */
+    hyq_fmap_spec_init(&s); s.kind = HYQ_FMAP_ZZ; s.nqubits = 2; s.nfeatures = 2;
+    Xr[0] = 1e154; Xr[1] = 1e154; Xr[2] = 0.2; Xr[3] = 0.7;
+    CHECK(hyq_fmap_expand_features(&s, Xr, 2, 2, Xe) == HYQ_OK && isfinite(Xe[2]), "expanded pair feature 1e308 is itself finite");
+    if (hyq_fmap_new(&s, &oc) != HYQ_OK) { CHECK(0, "fm build"); return; }
+    for (mode = HYQ_QKERNEL_EXT_ADJOINT; mode <= HYQ_QKERNEL_EXT_HELSTROM; ++mode) {
+        double y[2] = {1.0, -1.0};
+        hyq_qkernel_ext_options_init(&o); o.mode = mode; o.rbf_gamma = 0.5; o.n_snapshots = 50;
+        if (mode == HYQ_QKERNEL_EXT_DESTRUCTIVE_SWAP) o.shots_per_entry = 100;
+        if (mode == HYQ_QKERNEL_EXT_HELSTROM) { o.task_kind = HYQ_KERNEL_TASK_HELSTROM; o.n_train = 1; }
+        rc = run_kernel(hyq_owned_circuit_get(oc), Xe, 2, 3, mode == HYQ_QKERNEL_EXT_HELSTROM ? y : NULL, &o, g_be, vals, &nv, NULL);
+        CHECK(rc == HYQ_E_NUMERIC, "mode %d: overflowing bound angle -> HYQ_E_NUMERIC (got %d)", mode, rc);
+    }
+    hyq_qkernel_ext_options_init(&o);
+    rc = run_kernel(hyq_owned_circuit_get(oc), Xe, 1, 3, NULL, &o, g_be, vals, &nv, NULL);
+    CHECK(rc == HYQ_E_NUMERIC, "N == 1 (no items) still checks the bound angles (got %d)", rc);
+    rc = run_kernel(hyq_owned_circuit_get(oc), Xe + 3, 1, 3, NULL, &o, g_be, vals, &nv, NULL);
+    CHECK(rc == HYQ_OK && nv == 1 && vals[0] == 1.0, "finite-angle row still runs");
+    hyq_owned_circuit_destroy(oc); oc = NULL;
+
+    /* BLOCKER-04 (Trap #34): identical rows on an exact noiseless backend -> K_01 == 1 exactly, all entries in [0, 1] */
+    hyq_fmap_spec_init(&s); s.kind = HYQ_FMAP_ZZ; s.nqubits = 3; s.nfeatures = 3; s.entanglement = HYQ_TOPO_LINEAR;
+    for (i = 0; i < 9; ++i) Xr[i] = srnd(1.5);
+    for (i = 0; i < 3; ++i) Xr[3 + i] = Xr[i];
+    hyq_fmap_expand_features(&s, Xr, 3, 3, Xe);
+    if (hyq_fmap_new(&s, &oc) != HYQ_OK) { CHECK(0, "fm build"); return; }
+    for (mode = HYQ_QKERNEL_EXT_ADJOINT; mode <= HYQ_QKERNEL_EXT_SWAP_TEST; ++mode) for (nd = 0; nd <= (mode == HYQ_QKERNEL_EXT_DESTRUCTIVE_SWAP); ++nd) {
+        int ok = 1;
+        hyq_qkernel_ext_options_init(&o); o.mode = mode; o.clip_psd = 0; o.normalize_diagonal = nd;
+        if (run_kernel(hyq_owned_circuit_get(oc), Xe, 3, 5, NULL, &o, g_be, vals, &nv, NULL) != HYQ_OK) { CHECK(0, "dup run mode %d", mode); continue; }
+        for (i = 0; i < 9; ++i) if (!(vals[i] >= 0.0 && vals[i] <= 1.0)) ok = 0;
+        CHECK(vals[1] == 1.0 && vals[3] == 1.0 && ok, "mode %d normalize %d: identical rows K_01 == 1 exactly (%.17g), entries in [0, 1]", mode, nd, vals[1]);
+    }
+    { /* ADJOINT on an ANGLE map: these rows gave K_01 = 1 - 2.2e-16 before the snap (found by search on 744c55e) */
+      hyq_fmap_spec a; hyq_owned_circuit *ao = NULL;
+      const double XA[9] = {-2.6812384378543301, 2.4255749822713319, 2.638727034273896, -2.6812384378543301, 2.4255749822713319, 2.638727034273896,
+                            2.6012224180629584, 2.7451803841372859, -1.7532838046333212};
+      hyq_fmap_spec_init(&a); a.kind = HYQ_FMAP_ANGLE; a.nqubits = 3; a.nfeatures = 3;
+      hyq_qkernel_ext_options_init(&o); o.mode = HYQ_QKERNEL_EXT_ADJOINT; o.clip_psd = 0;
+      CHECK(hyq_fmap_new(&a, &ao) == HYQ_OK && run_kernel(hyq_owned_circuit_get(ao), XA, 3, 3, NULL, &o, g_be, vals, &nv, NULL) == HYQ_OK && vals[1] == 1.0 && vals[3] == 1.0,
+            "adjoint ANGLE identical rows: K_01 == 1 exactly (%.17g)", vals[1]);
+      hyq_owned_circuit_destroy(ao); }
+    /* SVM on identical rows with opposite labels: training error 1/3 (one duplicate must be wrong), not 0 */
+    for (mode = HYQ_QKERNEL_EXT_ADJOINT; mode <= HYQ_QKERNEL_EXT_SWAP_TEST; ++mode) {
+        double y[3] = {1.0, -1.0, 1.0};
+        hyq_qkernel_ext_options_init(&o); o.mode = mode; o.task_kind = HYQ_KERNEL_TASK_SVM; o.n_train = 3;
+        rc = run_kernel(hyq_owned_circuit_get(oc), Xe, 3, 5, y, &o, g_be, vals, &nv, &err);
+        CHECK(rc == HYQ_OK && fabs(err - 1.0 / 3.0) < 1e-12 && fabs(vals[0] - vals[1]) < 1e-9, "mode %d SVM duplicate rows, opposite labels: error 1/3 (%.4f), equal decisions", mode, err);
+    }
+    { double y[3] = {0.4, -0.4, 0.9}, ymax = 0.0;
+      hyq_qkernel_ext_options_init(&o); o.mode = HYQ_QKERNEL_EXT_SWAP_TEST; o.task_kind = HYQ_KERNEL_TASK_KRR; o.n_train = 3;
+      rc = run_kernel(hyq_owned_circuit_get(oc), Xe, 3, 5, y, &o, g_be, vals, &nv, NULL);
+      for (i = 0; i < 3 && rc == HYQ_OK; ++i) if (fabs(vals[i]) > ymax) ymax = fabs(vals[i]);
+      CHECK(rc == HYQ_OK && ymax <= 1.0 && fabs(vals[0] - vals[1]) < 1e-9, "swap_test KRR duplicate rows: bounded predictions (max %.3g)", ymax); }
+    /* the snap / clamp never touches a non-exact or noisy reply (Honesty Rule #1): fake backend reads 1 + 6.4e-15 */
+    fb_val = 1.0000000000000064;
+    for (j = 0; j < 2; ++j) {
+        fb_flags = j ? (HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS) : HYQ_FLAG_EXACT;
+        hyq_qkernel_ext_options_init(&o); o.mode = HYQ_QKERNEL_EXT_SWAP_TEST; o.clip_psd = 0;
+        rc = run_kernel(hyq_owned_circuit_get(oc), Xe, 3, 5, NULL, &o, &fb, vals, &nv, NULL);
+        if (j) CHECK(rc == HYQ_OK && vals[1] == 1.0 && vals[2] == 1.0, "exact noiseless: clamp to 1 (dup %.17g, distinct %.17g)", vals[1], vals[2]);
+        else CHECK(rc == HYQ_OK && vals[1] == fb_val && vals[2] == fb_val, "noisy (no NOISELESS flag): raw overlap passed through (%.17g)", vals[1]);
+    }
+    /* NB-03: DESTRUCTIVE_SWAP normalize_diagonal with a non-positive purity -> HYQ_E_NUMERIC (deterministic) */
+    fb_val = 0.0; fb_flags = HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS;
+    hyq_qkernel_ext_options_init(&o); o.mode = HYQ_QKERNEL_EXT_DESTRUCTIVE_SWAP; o.normalize_diagonal = 1;
+    rc = run_kernel(hyq_owned_circuit_get(oc), Xe, 3, 5, NULL, &o, &fb, vals, &nv, NULL);
+    CHECK(rc == HYQ_E_NUMERIC, "P_i <= 0 on the diagonal -> HYQ_E_NUMERIC (got %d)", rc);
+    /* NB-03: PQK_SHADOW median-of-means mom_k = 5 still converges; SVM held-out test predictions */
+    { double e = 0.0; kset ks = kset_make(&s, Xr, 3);
+      hyq_qkernel_ext_options_init(&o); o.mode = HYQ_QKERNEL_EXT_PQK_SHADOW; o.clip_psd = 0; o.rbf_gamma = 0.3; o.n_snapshots = 6400; o.mom_k = 5; o.seed = 4;
+      rc = run_kernel(hyq_owned_circuit_get(oc), Xe, 3, 5, NULL, &o, g_be, vals, &nv, NULL);
+      for (i = 0; i < 3 && rc == HYQ_OK; ++i) for (j = 0; j < 3; ++j) { const double d = fabs(vals[i * 3 + j] - kexact(&ks, 5, i, j, 0.3, 1)); if (d > e) e = d; }
+      CHECK(rc == HYQ_OK && e < 0.06, "pqk_shadow mom_k 5 (S 6400) within 0.06 of pqk_exact (%.3g)", e);
+      kset_free(&ks); }
+    hyq_owned_circuit_destroy(oc); oc = NULL;
+    { double X4[20], X4e[40], y[5] = {1, 1, -1, -1, 0}; hyq_fmap_spec a;
+      hyq_fmap_spec_init(&a); a.kind = HYQ_FMAP_ANGLE; a.nqubits = 2; a.nfeatures = 2; a.rot_gate = HYQ_RY;
+      X4[0] = 0.1; X4[1] = 0.2; X4[2] = 0.3; X4[3] = -0.1; X4[4] = 2.9; X4[5] = 3.0; X4[6] = 2.7; X4[7] = 3.1; X4[8] = 0.2; X4[9] = 0.05;
+      if (hyq_fmap_new(&a, &oc) == HYQ_OK && hyq_fmap_expand_features(&a, X4, 5, 2, X4e) == HYQ_OK) {
+          hyq_qkernel_ext_options_init(&o); o.mode = HYQ_QKERNEL_EXT_ADJOINT; o.task_kind = HYQ_KERNEL_TASK_SVM; o.n_train = 4; o.reg_lambda = 1e-2;
+          rc = run_kernel(hyq_owned_circuit_get(oc), X4e, 5, 2, y, &o, g_be, vals, &nv, &err);
+          CHECK(rc == HYQ_OK && nv == 1 && vals[0] > 0.0 && err == 0.0, "SVM held-out test row near class +1 decides +1 (%.3g), training error 0", vals[0]);
+      } else CHECK(0, "angle fm");
+      hyq_owned_circuit_destroy(oc); oc = NULL; }
+
+    /* MEDIUM-01: hyq_fmap_expand_features size_t wrap and aliasing */
+    hyq_fmap_spec_init(&s); s.kind = HYQ_FMAP_ZZ; s.nqubits = 3; s.nfeatures = 3;
+    for (i = 0; i < 6; ++i) Xr[i] = 0.1 * (i + 1);
+    CHECK(hyq_fmap_expand_features(&s, Xr, SIZE_MAX / 8, 3, Xe) == HYQ_E_ARG, "N * w * 8 wrapping size_t -> HYQ_E_ARG");
+    CHECK(hyq_fmap_expand_features(&s, Xr, (SIZE_MAX / 3) + 2, 3, Xe) == HYQ_E_ARG, "N * d wrapping size_t -> HYQ_E_ARG");
+    { double buf[32], ref[10]; memcpy(buf, Xr, 6 * sizeof(double));
+      CHECK(hyq_fmap_expand_features(&s, buf, 2, 3, buf) == HYQ_E_ARG, "in-place expand with pair features and N > 1 -> HYQ_E_ARG");
+      CHECK(hyq_fmap_expand_features(&s, buf, 2, 3, buf + 1) == HYQ_E_ARG && hyq_fmap_expand_features(&s, buf + 4, 2, 3, buf) == HYQ_E_ARG, "partial overlap -> HYQ_E_ARG");
+      CHECK(hyq_fmap_expand_features(&s, Xr, 1, 3, ref) == HYQ_OK && hyq_fmap_expand_features(&s, buf, 1, 3, buf) == HYQ_OK && memcmp(buf, ref, 5 * sizeof(double)) == 0, "in-place N == 1 == out-of-place");
+      CHECK(hyq_fmap_expand_features(&s, buf, 2, 3, buf + 6) == HYQ_OK, "adjacent, non-overlapping buffers accepted");
+      s.kind = HYQ_FMAP_ANGLE; memcpy(buf, Xr, 6 * sizeof(double));
+      CHECK(hyq_fmap_expand_features(&s, buf, 2, 3, buf) == HYQ_OK && memcmp(buf, Xr, 6 * sizeof(double)) == 0, "ANGLE (no pairs) in place: identity copy"); }
+}
+
 int main(void) {
     g_be = hyq_ref_statevector_new(7);
     if (!g_be) { printf("no reference backend\n"); return 1; }
@@ -922,6 +1042,7 @@ int main(void) {
     test_trotter();
     test_qaoa_ansatz();
     test_vqls_ansatz();
+    test_restrike1();
     g_be->destroy(g_be->self);
     printf("test_ansatz: %ld checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

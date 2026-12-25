@@ -14,6 +14,7 @@ from __future__ import annotations
 import cmath
 import ctypes
 import math
+import numbers
 from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_int, c_int32, c_size_t, c_uint64, c_void_p
 from typing import Optional, Sequence, Tuple, Union
 
@@ -48,6 +49,28 @@ _FMAP = {"angle": 1, "reupload": 2, "zz": 3, "iqp": 4, "pauli": 5}
 _MODE = {"adjoint": 1, "destructive_swap": 2, "swap_test": 3, "pqk_exact": 4, "pqk_shadow": 5, "helstrom": 6}
 _TASK = {"gram": 0, "gram_only": 0, "krr": 1, "svm": 2, "helstrom": 3}
 _MIXER = {"x": 1, "xy_ring": 2, "xy_custom": 3, "warm_start": 4}
+
+
+def _flag(name: str, v) -> int:
+    """Strict bool flag (Trap #47): "false" / 1.0 / 2 / None are refused instead of coerced truthy."""
+    if not isinstance(v, bool):
+        raise TypeError("%s must be a bool, got %r" % (name, type(v).__name__))
+    return 1 if v else 0
+
+
+def _flag01(name: str, v) -> int:
+    """C int32 0/1 switch: a bool or the exact int 0 or 1 (Trap #47); anything else is refused."""
+    if isinstance(v, bool):
+        return 1 if v else 0
+    if not isinstance(v, int) or v not in (0, 1):
+        raise ValueError("%s must be a bool or 0 / 1, got %r" % (name, v))
+    return v
+
+
+def _nparams(fn: str, n: int) -> int:
+    if n < 0:
+        raise HyqError(n, "%s: invalid arguments (status %d)" % (fn, n))
+    return n
 
 
 def _enum(name: str, v, table: dict) -> int:
@@ -150,9 +173,10 @@ def _require() -> None:
 def _pairs_array(pairs) -> Tuple[Optional[ctypes.Array], int]:
     if pairs is None:
         return None, 0
-    flat = [_abi.check_int("pair qubit", q, 0, 61) for p in pairs for q in p]
-    if any(len(p) != 2 for p in pairs):
+    ps = [tuple(p) for p in pairs]  # materialize once: single-pass iterators are consumed here only
+    if any(len(p) != 2 for p in ps):
         raise ValueError("pairs must be (a, b) tuples")
+    flat = [_abi.check_int("pair qubit", q, 0, 61) for p in ps for q in p]
     return (c_int32 * max(1, len(flat)))(*flat), len(flat) // 2
 
 
@@ -164,7 +188,7 @@ def _hea_opts(layers, rot, entangler, topology, pairs, final_rot_layer):
     o.rot_kind = _enum("rot", rot, _ROT)
     o.entangler_gate = _enum("entangler", entangler, _GATE)
     o.topology = _enum("topology", topology, _TOPO)
-    o.final_rot_layer = 1 if final_rot_layer else 0
+    o.final_rot_layer = _flag("final_rot_layer", final_rot_layer)
     arr, n = _pairs_array(pairs)
     if arr is not None:
         o.npairs, o.pairs = n, ctypes.cast(arr, POINTER(c_int32))
@@ -175,7 +199,7 @@ def hea_nparams(nqubits: int, layers: int = 1, rot="ry_rz", entangler="cx", topo
                 final_rot_layer: bool = True) -> int:
     _require()
     o, _arr = _hea_opts(layers, rot, entangler, topology, pairs, final_rot_layer)
-    return int(lib.hyq_ansatz_hea_nparams(_abi.check_int("nqubits", nqubits, 1, 62), byref(o)))
+    return _nparams("hyq_ansatz_hea_nparams", int(lib.hyq_ansatz_hea_nparams(_abi.check_int("nqubits", nqubits, 1, 62), byref(o))))
 
 
 def hea(nqubits: int, layers: int = 1, rot="ry_rz", entangler="cx", topology="linear", pairs=None,
@@ -197,8 +221,8 @@ def ry_cz(nqubits: int, nbonds: int = 0, init_bitstring: int = 0) -> OwnedCircui
 
 def np_fabric_nparams(nqubits: int, kind="givens", layers: int = 1) -> int:
     _require()
-    return int(lib.hyq_ansatz_np_fabric_nparams(_abi.check_int("nqubits", nqubits, 1, 62), _enum("kind", kind, _NP),
-                                                _abi.check_int("layers", layers, 1, 1000000)))
+    return _nparams("hyq_ansatz_np_fabric_nparams", int(lib.hyq_ansatz_np_fabric_nparams(
+        _abi.check_int("nqubits", nqubits, 1, 62), _enum("kind", kind, _NP), _abi.check_int("layers", layers, 1, 1000000))))
 
 
 def np_fabric(nqubits: int, kind="givens", layers: int = 1, init_bitstring: int = 0) -> OwnedCircuit:
@@ -225,7 +249,8 @@ def _ucc_opts(n_modes, n_alpha, n_beta, spin_order, variant, trotter_steps, trot
 
 def uccsd_nparams(n_modes: int, n_alpha: int, n_beta: int, spin_order="interleaved", variant="spin_conserving") -> int:
     _require()
-    return int(lib.hyq_ansatz_uccsd_nparams(byref(_ucc_opts(n_modes, n_alpha, n_beta, spin_order, variant, 1, 1, 0))))
+    return _nparams("hyq_ansatz_uccsd_nparams",
+                    int(lib.hyq_ansatz_uccsd_nparams(byref(_ucc_opts(n_modes, n_alpha, n_beta, spin_order, variant, 1, 1, 0)))))
 
 
 def uccsd(n_modes: int, n_alpha: int, n_beta: int, spin_order="interleaved", variant="spin_conserving",
@@ -253,13 +278,15 @@ class FeatureMap:
         s.reps = _abi.check_int("reps", reps, 1, 2 ** 31 - 1)
         s.rot_gate = _enum("rot_gate", rot_gate, _GATE)
         s.entanglement = 0 if entanglement is None else _enum("entanglement", entanglement, _TOPO)
-        s.trainable = 1 if trainable else 0
+        s.trainable = _flag("trainable", trainable)
         self._w = None
         if weights is not None:
             if len(weights) != s.reps * s.nqubits:
                 raise ValueError("weights needs reps * nqubits = %d values, got %d" % (s.reps * s.nqubits, len(weights)))
             self._w = _abi.doubles([_abi.check_float("weights", v) for v in weights])
             s.weights = ctypes.cast(self._w, POINTER(c_double))
+        if paulis is not None and not isinstance(paulis, str):
+            raise TypeError("paulis must be a str such as \"Z,ZZ\", got %r" % type(paulis).__name__)
         self._p = paulis.encode("ascii") if paulis is not None else None
         s.paulis = self._p
         self.spec = s
@@ -301,10 +328,20 @@ class QKernelExt(Algorithm):
         lib.hyq_qkernel_ext_options_init(byref(o))
         o.mode = _enum("mode", mode, _MODE)
         o.task_kind = _enum("task", task if task is not None else ("helstrom" if o.mode == 6 else "gram"), _TASK)
+        types = {f[0]: f[1] for f in HyqQkernelExtOptions._fields_}
         for k, v in options.items():
-            if k in ("struct_size", "reserved", "sample_weights", "mode", "task_kind") or not hasattr(o, k):
+            if k in ("struct_size", "reserved", "sample_weights", "mode", "task_kind") or k not in types:
                 raise ValueError("unknown QKernelExt option %r" % k)
-            setattr(o, k, _abi.check_float(k, v) if k in ("rbf_gamma", "reg_lambda") else _abi.check_int(k, int(v) if isinstance(v, bool) else v, 0, U64))
+            t = types[k]
+            if k in ("clip_psd", "normalize_diagonal"):
+                v = _flag01(k, v)
+            elif t is c_double:
+                v = _abi.check_float(k, v)
+            elif t is c_int32:  # Trap #38: range-check, never wrap mod 2^32 (bool rejected by check_int)
+                v = _abi.check_int(k, v, -2 ** 31, 2 ** 31 - 1)
+            else:  # c_uint64 / c_size_t
+                v = _abi.check_int(k, v, 0, (1 << (8 * ctypes.sizeof(t))) - 1)
+            setattr(o, k, v)
         pins: list = []
         fp = _cp(feature_map, pins)
         ns, nf = len(X), (len(X[0]) if X else 0)
@@ -318,7 +355,10 @@ class QKernelExt(Algorithm):
         ys = _abi.doubles([_abi.check_float("y", v) for v in y]) if y is not None else None
         sw = None
         if sample_weights is not None:
-            sw = _abi.doubles([_abi.check_float("sample_weights", v) for v in sample_weights])
+            sw_list = list(sample_weights)  # Trap #38: C reads exactly n_train weights, so the length is enforced here
+            if int(o.n_train) == 0 or len(sw_list) != int(o.n_train):
+                raise ValueError("sample_weights needs exactly n_train = %d values, got %d" % (int(o.n_train), len(sw_list)))
+            sw = _abi.doubles([_abi.check_float("sample_weights", v) for v in sw_list])
             o.sample_weights = ctypes.cast(sw, POINTER(c_double))
         self.nsamples, self.mode = ns, int(o.mode)
         super().__init__(lib.hyq_qkernel_ext_new(fp, xs, ns, nf, ys, byref(o)), "hyq_qkernel_ext_new",
@@ -339,12 +379,15 @@ def prep_amplitudes(vec: Sequence[Union[float, complex]]) -> OwnedCircuit:
     n = len(v).bit_length() - 1
     if len(v) < 2 or (1 << n) != len(v) or n > 16:
         raise ValueError("prep_amplitudes needs 2^n amplitudes, n = 1..16 (got %d)" % len(v))
-    cx = any(isinstance(a, complex) and a.imag != 0.0 for a in v)
+    for a in v:  # Trap #47: numbers only (bool / str refused) BEFORE the complex conversion
+        if isinstance(a, bool) or not isinstance(a, numbers.Complex):
+            raise TypeError("amplitudes must be numbers (bool / str rejected), got %r" % type(a).__name__)
+    c = [complex(a) for a in v]
+    if not all(cmath.isfinite(a) for a in c):
+        raise ValueError("non-finite amplitude")
+    cx = any(a.imag != 0.0 for a in c)
     flat = []
-    for a in v:
-        a = complex(a)
-        if not (cmath.isfinite(a)):
-            raise ValueError("non-finite amplitude")
+    for a in c:
         flat.extend((a.real, a.imag) if cx else (a.real,))
     return _build("hyq_prep_amplitudes_new", n, _abi.doubles(flat), 1 if cx else 0)
 

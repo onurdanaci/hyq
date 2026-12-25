@@ -134,7 +134,9 @@ typedef struct {
              entanglement pairs (nqubits >= 2). Weights multiply data only (affine hyq_angle); trainable parameters
              are additive offsets / extra rotations at params d + 2 (l nqubits + q) + {0, 1}.
    The pair features are bilinear, so circuits take the EXPANDED row: hyq_fmap_expand_features writes
-   [x, f_pairs] (pair k in topology order; ZZ / PAULI: (pi - x_j)(pi - x_k), IQP: x_j x_k). */
+   [x, f_pairs] (pair k in topology order; ZZ / PAULI: (pi - x_j)(pi - x_k), IQP: x_j x_k). X_raw and X_exp_out
+   must not overlap, except X_exp_out == X_raw when npairs == 0 or nsamples == 1 (else HYQ_E_ARG); a size that
+   would wrap size_t is HYQ_E_ARG; a non-finite input or pair feature is HYQ_E_NUMERIC. */
 void    hyq_fmap_spec_init(hyq_fmap_spec *spec);
 int32_t hyq_fmap_npairs(const hyq_fmap_spec *spec);  /* pair features appended by the expander (0 if none) */
 int32_t hyq_fmap_nfeatures_expanded(const hyq_fmap_spec *spec); /* d + npairs                             */
@@ -182,7 +184,12 @@ void hyq_qkernel_ext_options_init(hyq_qkernel_ext_options *opts);
    (row-major), error = max(0, -lambda_min); KRR / SVM values =
    predictions for the test rows (or the training rows when n_train == nsamples), error = training RMSE / error rate;
    HELSTROM values = decision values for the test rows (or all rows when n_train == nsamples), error = max SE. */
-/* feature_map, X, y and sample_weights are deep-copied: nothing is borrowed after the call returns. */
+/* feature_map, X, y and sample_weights are deep-copied: nothing is borrowed after the call returns.
+   sample_weights, when non-NULL, must hold exactly n_train values (the caller guarantees the length; C cannot).
+   The first next() fails HYQ_E_NUMERIC if any bound angle scale * X[i][param] + shift of the feature map is
+   non-finite for any row (finite rows can overflow). Exact noiseless replies only (shots_per_entry == 0 and
+   HYQ_FLAG_EXACT | HYQ_FLAG_NOISELESS on the items): ADJOINT, SWAP_TEST and DESTRUCTIVE_SWAP entries are
+   clamped to [0, 1] and set to exactly 1 for identical rows (as hyq_qkernel); sampled / noisy entries are raw. */
 hyq_alg *hyq_qkernel_ext_new(const hyq_circuit *feature_map, const double *X_row_major, size_t nsamples,
                              size_t nfeatures, const double *y_optional, const hyq_qkernel_ext_options *opts);
 
