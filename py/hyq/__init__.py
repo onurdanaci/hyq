@@ -31,6 +31,8 @@ from .ansatz import (FeatureMap, QKernelExt, VQLSAnsatz, hea, hea_nparams, np_fa
                      prep_amplitudes, prep_bitstring, qaoa_ansatz, ry_cz, trotter_circuit, uccsd, uccsd_nparams)
 from . import excited  # r023b GEVP / QSE / NO-QKD / VQD / SSVQE (also re-exported below)
 from .excited import NOQKD, QSE, SSVQE, VQD, gevp_solve, subspace_split
+from . import adaptive  # r023c QNG / VarQITE / shadow-pool ADAPT-VQE (also re-exported below)
+from .adaptive import QNG, ShadowAdapt, VarQITE
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
@@ -50,4 +52,6 @@ __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapsh
            "FeatureMap", "QKernelExt", "VQLSAnsatz", "ansatz", "hea", "hea_nparams", "np_fabric", "np_fabric_nparams",
            "prep_amplitudes", "prep_bitstring", "qaoa_ansatz", "ry_cz", "trotter_circuit", "uccsd", "uccsd_nparams",
            # r023b excited states
-           "NOQKD", "QSE", "SSVQE", "VQD", "excited", "gevp_solve", "subspace_split"]
+           "NOQKD", "QSE", "SSVQE", "VQD", "excited", "gevp_solve", "subspace_split",
+           # r023c natural gradient / adaptive
+           "QNG", "ShadowAdapt", "VarQITE", "adaptive"]

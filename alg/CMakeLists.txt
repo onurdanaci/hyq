@@ -12,6 +12,8 @@ add_library(hyq_alg
     src/qkernel_ext.c
     src/qse.c
     src/vqd.c
+    src/qng_varqite.c
+    src/shadow_adapt.c
 )
 target_include_directories(hyq_alg PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(hyq_alg PUBLIC hyq_opt hyq_core m)
@@ -76,4 +78,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_excited.c")
     add_executable(test_excited tests/test_excited.c)
     target_link_libraries(test_excited PRIVATE hyq_alg hyq_opt hyq_core m)
     add_test(NAME alg_excited_kill_gate COMMAND test_excited)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_adaptive.c")
+    add_executable(test_adaptive tests/test_adaptive.c)
+    target_link_libraries(test_adaptive PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_adaptive_kill_gate COMMAND test_adaptive)
 endif()

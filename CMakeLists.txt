@@ -49,7 +49,7 @@ add_library(hyq_shared SHARED
     sim/src/hyq_sim.cpp
     alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c alg/src/qaoa.c
     alg/src/shadows.c alg/src/primitives.c alg/src/ansatz.c alg/src/qkernel_ext.c
-    alg/src/qse.c alg/src/vqd.c
+    alg/src/qse.c alg/src/vqd.c alg/src/qng_varqite.c alg/src/shadow_adapt.c
     cal/src/cal_math.c cal/src/cal_parse.c cal/src/cal_cache.c
 )
 set_target_properties(hyq_shared PROPERTIES OUTPUT_NAME "hyq" LINKER_LANGUAGE CXX)
