@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T001516Z-laptop-02-rs1-g1-laptop02",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r021a-sim-gpu-cuda-py",
+  "commit": "b96c14f",
+  "exit_code": 0,
+  "elapsed_seconds": 21.041,
+  "command": "sh ~/hyq_work/r021a_gates.sh g1"
+}

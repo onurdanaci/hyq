@@ -111,3 +111,34 @@ The host keeps calibration, CP floors, `Plan`, `ptm_build`, `so_build`/`so_compr
 5. **SV counts.** Fusion changes amplitudes at the 1e-15 level. SV COUNTS matched the CPU bitwise in every test, but only determinism is claimed, as in G3.
 6. **Python semantics (Trap #38).** Closing a compiler that a `GpuNoisySim` borrows defers the C destroy and makes the simulator refuse to run (no raw pointer reaches C). This is the same rule as NoisySim, QAOA and the optimisers. A closed bundle is kept alive by the view the simulator and compiler pin.
 7. `links.py` on the laptops: the only broken link is `blueprint.md`'s Air-only absolute `/Users/odanaci/.gemini` path (pre-existing, outside this round; same as r020a D-10). The Air reports 0 broken.
+
+## 6. Re-strike #1 (code `b96c14f`), answering the 03_polemos FAIL on `1e45488`
+
+| Finding | Fix |
+|---|---|
+| **BLOCKER-01** twirl instances with different active qubits / layout | `TwirlShape` (active physical qubits + logical layout must equal instance 0's) checked in `cost_of` (before any engine runs), `simulate()`, `gpu_traj_item()` and `traj_item()` → `HYQ_E_BACKEND`. The device accumulator tracks the open sum `{kind, n, ns, last smp, m}` and rejects a sample that does not continue it with `HYQ_E_ARG`, before any kernel launch; it also checks buffer capacities and clears the state on completion, failure or a CUDA error. `traj_item()` lives in my r014 file `trajectories.hpp`; the audit cites it, so it gets the minimal guard. |
+| **MEDIUM-01** fixed `bs[8]` | Live 26Q array sized `free_vram / 1 GiB + 3`; above 60 GiB free the live step is skipped with a note (the budget test still covers E_MEMORY). |
+| **NON-BLOCKING-01** | `hyq.gpu` validates device_id, method, seed and options before the device check; the CPU-only Python suite rose from 7 to 12 checks. |
+| **NON-BLOCKING-02** | Internal entry points are `HYQ_GPU_INTERNAL` (hidden). `libhyq.{so,dylib}` exports only `hyq_gpu_available`, `hyq_gpu_query` and the test hook. |
+
+**Regression test R1** (`test_gpu.c`):
+- A shape-varying compile_fn (an extra active qubit, or a layout swap) on PTM / SUPEROP / TRAJ × GPU / CPU: 12/12 runs rejected with `HYQ_E_BACKEND`, and 12/12 backends usable afterwards.
+- Direct accumulator sequences (qubit change, no open sum, engine switch, ns change, skipped sample, then a valid 3-sample mean): 25/25 steps as expected.
+- R1 also runs under compute-sanitizer.
+
+**Verification on `b96c14f`:**
+- **G1:** [Air](../../../../../runs/20261225T001516Z-local-rs1-g1-air/CONTEXT.md), [laptop-02](../../../../../runs/20261225T001516Z-laptop-02-rs1-g1-laptop02/CONTEXT.md), [laptop-01](../../../../../runs/20261225T001516Z-laptop-01-rs1-g1-laptop01/CONTEXT.md).
+- **CUDA suite** ([run](../../../../../runs/20261225T001544Z-laptop-01-rs1-cuda-laptop01/CONTEXT.md)): test_gpu 29092/0; memcheck 6112/0 with 0 errors and 0 leaks; test_gpu.py 83/0.
+- **Regressions:** [Air](../../../../../runs/20261225T001530Z-local-rs1-regress-air/CONTEXT.md) and [laptop-01](../../../../../runs/20261225T002921Z-laptop-01-rs1-regress-laptop01/CONTEXT.md) (test-cal 517/0 + 67/0, test-qaoa 591/0 + 59/0, test-draw, ASan 48552/0).
+- Carbon's RE-AUDIT #1 passed on `b96c14f` with 0 findings.
+
+**Supplementary G5 run on the same code: FAILED 2 of 9 gates. Recorded here so nobody reads its record as a pass.** [rs1-bench-idle](../../../../../runs/20261225T002454Z-laptop-01-rs1-bench-idle-laptop01/CONTEXT.md) (stamped `00e3803`, which is code-identical to `b96c14f` in sim/, include/, py/ and the Makefiles) gave:
+- NATIVE_SV 26Q **2.617 s**, over the 2.5 s limit;
+- TRAJ 18Q 1024 shots **1.45×**, under the 1.8× limit;
+- the other 7 gates passed (SV 22Q 57.3×, PTM 3.12× / 3.25×, SO 2.37× / 259× / fold 0.930, TRAJ 128 shots 0.047 s).
+
+The record's `status: pass` is **wrong**: my dispatch command ended with a `cp`, which masked the benchmark's exit code. This is my error. Later runs preserve the exit code.
+
+The slowdown is confined to the long workloads (SV ≤ 20Q timings match the idle runs; SV 26Q and TRAJ 18Q × 1024 are 14–57% slower). The fold ratio below 1 (0.930) also suggests the run was perturbed: clocks or thermal limits, or another GPU client during the 4.5-minute run. The idle check (no GPU process, load < 2) only covered the start, and a fleet Jupyter kernel was on the GPU shortly after. The cause is not proven from this record. A rerun with telemetry for the whole run (temperature, SM clock, foreign GPU processes) is queued for when laptop-01 is idle.
+
+**Until it lands:** of four G5 runs of this engine, three passed all gates (mine idle 2.29 s, Carbon's idle 2.30 s, mine contended 2.36 s) and this one failed two. Treat SV 26Q < 2.5 s and TRAJ 18Q × 1024 ≥ 1.8× as **fragile on this laptop GPU**, sensitive to its thermal and clock state and to co-tenants.

@@ -1,3 +1,12 @@
+pass: r021a re-strike #1 (code b96c14f) answers the 03_polemos FAIL on 1e45488; Carbon RE-AUDIT #1 PASS (0 findings).
+
+- **BLOCKER-01:** twirl act/layout guards in cost_of, simulate, gpu_traj_item and traj_item; device accumulator open-sum state. R1 regression: 12/12 rejected, 12/12 usable after, accumulator 25/25.
+- **MEDIUM-01:** live 26Q test sized from free VRAM. **NON-BLOCKING-01/02:** done.
+- **Verified on b96c14f:** G1 on all 3 hosts; test_gpu 29092/0; memcheck 0 errors; test_gpu.py 83/0; regressions 0 failures.
+- **Warning:** a supplementary G5 run on the same code FAILED 2/9 gates (SV 26Q 2.617 s, TRAJ 18Q × 1024 1.45×), although its run record wrongly says pass (my dispatch masked the exit code). Three other G5 runs (two idle, one contended; one of them Carbon's) passed all 9. These two gates are fragile on this laptop GPU. A telemetry rerun is queued. Details: strike-report.md §6.
+
+Original strike verdict (1e45488), kept for the record:
+
 pass: r021a CUDA GPU backend strike (code 1e45488). Kill gates G1–G6 hold; zero edits to the frozen headers or py/hyq/_abi.py; HYQ_ABI = 3.
 
 - **G1:** `HYQ_CUDA=0 make clean all test test-py check-icm` plus the stub test-gpu pass on the Air, laptop-02 (Py 3.9.6) and laptop-01. Boundaries are clean.

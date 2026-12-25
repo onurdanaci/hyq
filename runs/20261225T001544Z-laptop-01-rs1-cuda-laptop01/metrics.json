@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T001544Z-laptop-01-rs1-cuda-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r021a-sim-gpu-cuda-py",
+  "commit": "b96c14f",
+  "exit_code": 0,
+  "elapsed_seconds": 80.361,
+  "command": "sh ~/hyq_work/r021a_gates.sh cuda"
+}

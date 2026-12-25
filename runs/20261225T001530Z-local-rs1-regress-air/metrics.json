@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T001530Z-local-rs1-regress-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r021a-sim-gpu-cuda-py",
+  "commit": "b96c14f",
+  "exit_code": 0,
+  "elapsed_seconds": 35.544,
+  "command": "make -s all >/dev/null && make -s test-cal 2>&1 | grep -E 'checks|FAIL' && make -s test-qaoa 2>&1 | grep -E 'checks|FAIL' && make -s test-draw 2>&1 | grep -E 'checks|FAIL' && make -s -C sim test 2>&1 | grep -E 'checks|KILL GATE|FAIL' | tail -3"
+}
