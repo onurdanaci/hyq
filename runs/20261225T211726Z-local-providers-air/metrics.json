@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T211726Z-local-providers-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r023a-cloud-qpu-providers",
+  "commit": "88367bb",
+  "exit_code": 0,
+  "elapsed_seconds": 42.561,
+  "command": "HYQ_DIR=/private/tmp/claude-501/s/305095304063/scratchpad/r023a_air sh /private/tmp/claude-501/s/305095304063/scratchpad/r023a_gates.sh /usr/bin/python3 python3 /opt/homebrew/bin/python3.13"
+}

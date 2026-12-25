@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T211726Z-laptop-01-providers-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r023a-cloud-qpu-providers",
+  "commit": "88367bb",
+  "exit_code": 0,
+  "elapsed_seconds": 79.16,
+  "command": "sh ~/hyq_work/r023a_gates.sh /usr/bin/python3.10"
+}
