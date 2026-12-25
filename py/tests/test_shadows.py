@@ -6,7 +6,8 @@
     explicit Kronecker mean of snapshot_factors (< 1e-13), purity / Renyi-2 / overlap U-statistics;
   * collector on ibmq-ourense NoisySim SUPEROP_2N (estimates vs the exact noisy tailed averages) and TRAJECTORIES
     (deterministic per seed, consistent with SUPEROP_2N); readout inverse via ro_u / ro_d;
-  * 16-qubit GHZ shadow on NoiselessSim; argument validation and backend-failure propagation;
+  * 16-qubit GHZ shadow on NoiselessSim (incl. a k = 4 RDM on a permuted qubit list); fold = 3 on SUPEROP_2N;
+    argument validation and backend-failure propagation;
   * CUDA build only: GpuNoiselessSim / GpuNoisySim collect IDENTICAL counts to the CPU engines at equal seed.
 """
 from __future__ import annotations
@@ -342,6 +343,13 @@ def gate_noisy() -> None:
             u, dn = list(hw.struct.ro_u[:2]), list(hw.struct.ro_d[:2])
             em = d.estimate_pauli("ZZ", ro_u=u, ro_d=dn)
             check(em.mean > ez.mean, "readout inverse raises ZZ (%.4f -> %.4f)" % (ez.mean, em.mean))
+            # fold = 3 (gate folding) through the collector vs the exact folded noisy average
+            f3 = hyq.shadow_collect(B, ns, n_snapshots=4000, reps=4, seed=53, fold=3)
+            ex3 = ns.eval_averages(B, [zz], fold=3)[0][0]
+            e3 = f3.estimate_pauli("ZZ")
+            z3 = (e3.mean - ex3) / e3.std_error
+            check(abs(z3) < 4.5 and ex3 < ex_zz - 1e-6, "fold = 3 shadow ZZ %.4f vs exact folded %.4f (z %.2f; fold 1 %.4f)"
+                  % (e3.mean, ex3, z3, ex_zz))
             d2 = hyq.shadow_collect(B, ns, n_snapshots=4000, reps=4, seed=51)
             check(all(d.row(s) == d2.row(s) for s in range(0, 4000, 97)), "SUPEROP_2N collect deterministic")
         rows = []
@@ -353,8 +361,8 @@ def gate_noisy() -> None:
         et = t.estimate_pauli("ZZ")
         zt = (et.mean - ex_zz) / et.std_error
         check(abs(zt) < 4.5, "TRAJECTORIES ZZ %.4f vs exact noisy %.4f (z %.2f)" % (et.mean, ex_zz, zt))
-        print("  noisy ourense: SUPEROP_2N ZZ %.4f (exact %.4f) XX %.4f (exact %.4f) mitigated ZZ %.4f | TRAJ ZZ %.4f"
-              % (ez.mean, ex_zz, ex.mean, ex_xx, em.mean, et.mean))
+        print("  noisy ourense: SUPEROP_2N ZZ %.4f (exact %.4f) XX %.4f (exact %.4f) mitigated ZZ %.4f | fold 3 ZZ %.4f "
+              "(exact %.4f) | TRAJ ZZ %.4f" % (ez.mean, ex_zz, ex.mean, ex_xx, em.mean, e3.mean, ex3, et.mean))
 
 
 def gate_ghz16() -> None:
@@ -372,7 +380,24 @@ def gate_ghz16() -> None:
     z2 = (p.mean - 0.5) / p.std_error
     check(abs(z1) < 4.5 and abs(z2) < 4.5, "16Q GHZ: Z0 Z15 %.4f (z %.2f), purity(q7) %.4f (z %.2f)"
           % (e.mean, z1, p.mean, z2))
-    print("  16Q GHZ, 600 x 8 on NoiselessSim: %.3f s | Z0Z15 %.4f | purity(q7) %.4f" % (dt, e.mean, p.mean))
+    # k = 4 RDM on a permuted qubit list: orientation identity for all 255 Paulis, projection, GHZ marginal
+    qs = [3, 0, 7, 1]
+    rho, rp = d.krdm(qs), d.krdm(qs, project_cptp=True)
+    worst = 0.0
+    for lab in all_labels(4):
+        full = ["I"] * n
+        for k, q in enumerate(qs):
+            full[n - 1 - q] = lab[3 - k]
+        worst = max(worst, abs(tr_prod(rho, kron_label(lab)) - d.estimate_pauli("".join(full)).mean))
+    ghz = [[0.5 if (i, j) in ((0, 0), (0, 15), (15, 0), (15, 15)) else 0.0 for j in range(16)] for i in range(16)]
+    fro = lambda A: math.sqrt(sum(abs(A[i][j] - ghz[i][j]) ** 2 for i in range(16) for j in range(16)))
+    check(worst < 1e-12, "k = 4 RDM: Tr(rho P) == estimate_pauli for 255 Paulis (worst %.1e)" % worst)
+    check(abs(sum(rp[i][i] for i in range(16)) - 1) < 1e-12 and cholesky_psd(rp) and fro(rp) <= fro(rho) + 1e-12
+          and fro(rho) < 2 * math.sqrt((10 ** 4 - 1) / 16 / d.n_snapshots),
+          "k = 4 RDM vs GHZ marginal: error %.4f -> %.4f projected (expected ~%.2f), PSD"
+          % (fro(rho), fro(rp), math.sqrt((10 ** 4 - 1) / 16 / d.n_snapshots)))
+    print("  16Q GHZ, 600 x 8 on NoiselessSim: %.3f s | Z0Z15 %.4f | purity(q7) %.4f | 4-RDM err %.3f -> %.3f projected"
+          % (dt, e.mean, p.mean, fro(rho), fro(rp)))
 
 
 def gate_gpu() -> None:
