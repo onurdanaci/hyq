@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T101113Z-local-rs1-plain-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r022a-shadows-primitives",
+  "commit": "7ecbc87",
+  "exit_code": 0,
+  "elapsed_seconds": 36.606,
+  "command": "set -o pipefail; cd /private/tmp/claude-501/s/305095304063/scratchpad/rs1_air && TMPDIR=/private/tmp/claude-501/s/305095304063/scratchpad/rs1_air_tmp sh /private/tmp/claude-501/s/305095304063/scratchpad/r022a_gates_local.sh plain"
+}

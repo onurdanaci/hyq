@@ -83,3 +83,24 @@ Regressions in the plain suite on every host: `test_qaoa` 591/0 + 59/0, `test_ca
 | [pyasan-final-laptop01](../../../../../runs/20261225T093145Z-laptop-01-pyasan-final-laptop01/summary.md) · [pyasan-final-laptop02](../../../../../runs/20261225T093145Z-laptop-02-pyasan-final-laptop02/summary.md) | `5bc4b1c` | pass |
 
 Intermediate records (`pyasan-*`, `shadows-rerun-*`, `pyasan-rerun-laptop01`) are also `pass`. `pyasan-rerun-laptop01` carries the stamp `5bc4b1c`, but it tested the `5dad2e9` tree: dispatch reads HEAD when it writes the record. The `pyasan-final-*` records supersede it.
+
+## 8. Re-Strike #1 (commit `7ecbc87`, answering Carbon's `03_polemos` FAIL `dc78c6a`)
+
+| Finding | Fix | Regression evidence |
+|---|---|---|
+| BLOCKER-01 (Trap #47 coercions) | `shared_bases`, `imag_part` and `mode` accept a name or an exact `int`. `bool` and `float` raise `TypeError`, so `shared_bases=False` no longer aliases AUTO. `project_cptp`, `clamp_physical` and `use_averages` must be `bool`. | `test_shadows.py` and `test_primitives.py` check `False`/`True`/`1.0`/`None`/`"false"` → `TypeError`; integer constants are still accepted. |
+| BLOCKER-02 (U-statistic `var_mean` = 0) | `var_mean = INFINITY` when there is no variance information (purity or shared overlap with S < 3; independent overlap with a 1-setting side). Between-block variance Σ(U_b−Ū)²/(K(K−1)) when a block is too small. Otherwise per-block Sen jackknife: purity 4(n−1)/(n(n−2)²)·Σ(h̄_s−U_b)²; shared overlap, drop one setting (ρ_i and σ_i together), (n−1)/(n(n−2)²)·Σ(d10_i+d01_i)²; independent overlap, the two-sample form. Blocks combine as ΣV_b/K². | `test_shadows.c` checks 26 brute-force identities to 1e-12, all from the public API: drop-one U values (purity S = 3..8; shared S = 3..7); per-block sub-data (S = 11, K = 3; S = 2K; shared S = 2K); single-setting kernels h(s,t) (independent 3 × 4; S = K). Carbon's reproducers: Bell S = 20, `mom_k` = 10 gives `var_mean` > 0; S = 2 gives an infinite CI; independent S = K gives > 0. |
+| MEDIUM-01 | Collector and primitive evaluators refuse a non-finite *unused* theta (`E_NUMERIC`), so all backends agree. The collector scrubs a constant angle's slot to `param = -1, scale = 0`. Collect, est and prim-eval options need exactly `struct_size == sizeof`; `hyq_shadow_data_info` accepts `struct_size` 0 or exact. | C checks: unused NaN theta, NaN scale of a constant angle, larger `struct_size` refused, info with 0 / exact / wrong `struct_size`. |
+| NON-BLOCKING-01 | `OwnedCircuit` subclasses `Handle` (`.closed`, `with`, Trap #38 borrows). `renyi2` returns +0.0 bits at purity 1. | Python: `with` lifecycle and `repr` after close. C and Python: `s2_bits == +0.0`, `signbit` clear. |
+
+**Deviation, for the auditor:** for an independent overlap with a single-setting side I return an infinite CI instead of "omitting the 1-element side". That side's variance cannot be estimated, so this is the conservative choice.
+
+**Re-strike gate runs (all `pass`, tree = `git archive 7ecbc87`).** Six records are stamped `39b026d`, which Neon pushed mid-run. `git diff 7ecbc87 39b026d` touches only r022a stage docs (`03_polemos`/`04_aufhebung` check and synthesis files, `CONTEXT.md`), so the tested code is `7ecbc87`.
+
+| Host | Plain | Sanitizers | Python on an ASan libhyq |
+|---|---|---|---|
+| Air | C 30277/0 + 234/0 · Py 151/0 + 141/0 · links 0 broken (1041 files, 2119 links) · boundaries clean · qaoa/cal/draw regressions green | UBSan 30277/0 + 234/0 | n/a (Trap #23) |
+| laptop-02 (Py 3.9.6) | green | ASan+UBSan 30277/0 + 234/0 | 151/0 · 141/0 · py_bindings 149/0 |
+| laptop-01 (CUDA 12.4, RTX 3050 Ti) | green: test_gpu 29092/0; GPU shadow counts identical to CPU (6 method sets); primitives ≤ 3.24e-16; Py 157/0 + 146/0 | ASan+UBSan 30277/0 + 234/0 | 151/0 · 141/0 · py_bindings 149/0 |
+
+Records: `20261225T101113Z-{local-rs1-plain-air, laptop-02-rs1-plain-laptop02, laptop-01-rs1-plain-cuda-laptop01}`, `20261225T102548Z-{local-rs1-ubsan-air, laptop-02-rs1-san-laptop02, laptop-01-rs1-san-laptop01}`, `20261225T102607Z-{laptop-02,laptop-01}-rs1-pyasan-*`.

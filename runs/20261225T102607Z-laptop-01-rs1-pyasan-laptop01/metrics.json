@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T102607Z-laptop-01-rs1-pyasan-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r022a-shadows-primitives",
+  "commit": "39b026d",
+  "exit_code": 0,
+  "elapsed_seconds": 66.241,
+  "command": "sh ~/hyq_work/r022a_pyasan.sh"
+}

@@ -1,5 +1,7 @@
 pass
 
+Re-Strike #1 at 7ecbc87 (BLOCKER-01/02, MEDIUM-01, NON-BLOCKING-01 fixed): all 8 fleet runs pass. Air: plain + UBSan. laptop-02 and laptop-01 CUDA: plain + ASan/UBSan + Python on an ASan libhyq. See strike-report.md §8.
+
 r022a 02_strike (claude-opus-hitman) at 5bc4b1c: every brief §3 kill gate is green.
 - Air: plain + UBSan.
 - laptop-02: plain + ASan/UBSan, Python 3.9.6, Python on an ASan libhyq.

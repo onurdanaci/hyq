@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T102548Z-local-rs1-ubsan-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r022a-shadows-primitives",
+  "commit": "39b026d",
+  "exit_code": 0,
+  "elapsed_seconds": 4.721,
+  "command": "set -o pipefail; cd /private/tmp/claude-501/s/305095304063/scratchpad/rs1_air && make -s -C alg test-shadows-ubsan test-primitives-ubsan 2>&1 | grep -E 'checks|18 gates|destructive|Helstrom|runtime error|FAIL'"
+}
