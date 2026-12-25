@@ -799,9 +799,11 @@ def gate_6(sim) -> None:
             "s.loader.exec_module(m); bad = sorted(k for k in sys.modules if k.split('.')[0] in "
             "('qiskit', 'qiskit_ibm_runtime', 'braket', 'iqm', 'numpy', 'requests', 'boto3')); print(bad)"
             % (str(ROOT / "py"), str(ROOT / "_tools" / "fetch_ibm_cal.py")))
-    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
-                         env={k: os.environ[k] for k in ("HYQ_LIB", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
-                                                         "ASAN_OPTIONS", "UBSAN_OPTIONS") if k in os.environ})
+    env = {k: os.environ[k] for k in ("HYQ_LIB", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "ASAN_OPTIONS",
+                                      "UBSAN_OPTIONS") if k in os.environ}
+    if os.environ.get("HYQ_TEST_DYLD_INSERT"):  # Darwin ASan strips DYLD_INSERT_LIBRARIES from its own environment
+        env["DYLD_INSERT_LIBRARIES"] = os.environ["HYQ_TEST_DYLD_INSERT"]
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env)
     check(out.returncode == 0 and out.stdout.strip() == "[]", "stdlib-only import of hyq.providers + fetcher (%s %s)"
           % (out.stdout.strip(), out.stderr.strip()[-200:]))
     try:
