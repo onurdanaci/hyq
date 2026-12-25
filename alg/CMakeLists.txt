@@ -8,6 +8,8 @@ add_library(hyq_alg
     src/qaoa.c
     src/shadows.c
     src/primitives.c
+    src/ansatz.c
+    src/qkernel_ext.c
 )
 target_include_directories(hyq_alg PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(hyq_alg PUBLIC hyq_opt hyq_core m)
@@ -60,4 +62,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_primitives.c")
     add_executable(test_primitives tests/test_primitives.c)
     target_link_libraries(test_primitives PRIVATE hyq_alg hyq_opt hyq_core m)
     add_test(NAME alg_primitives_kill_gate COMMAND test_primitives)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ansatz.c")
+    add_executable(test_ansatz tests/test_ansatz.c)
+    target_link_libraries(test_ansatz PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_ansatz_kill_gate COMMAND test_ansatz)
 endif()

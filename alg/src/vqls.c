@@ -8,6 +8,7 @@
    r = alpha A v - b_hat with a one-shift sign-aligned Jacobian; refinement passes are memoryless 1-D updates.
    Pure C99, no mutable global state. */
 #include "hyq/alg.h"
+#include "hyq/ansatz.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -425,7 +426,40 @@ static uint64_t vq_cid(const vqls_t *s, uint64_t tag, uint64_t slot) {
     return id ? id : 1;
 }
 
-hyq_alg *hyq_vqls_new(const hyq_csr *A, const double *b, const hyq_vqls_options *opts) {
+/* r022b hyq_vqls_ansatz_new: a caller ansatz must keep amplitudes real (H, X, Z, CX, CZ, SWAP, RY) and use every
+   parameter exactly once with scale +-1 (the one-shift Gauss-Newton Jacobian assumes d psi / d theta = psi(theta +
+   pi e_mu) / 2 up to sign); 1 if acceptable on n qubits */
+static int vq_custom_ok(const hyq_circuit *c, int32_t n) {
+    unsigned char *used; size_t i; int ok = 1;
+    if (!c || c->nqubits != n || c->nparams < 1 || c->nparams > (1 << 20) || (c->nops > 0 && !c->ops)) return 0;
+    used = (unsigned char *)calloc((size_t)c->nparams, 1);
+    if (!used) return 0;
+    for (i = 0; i < c->nops && ok; ++i) {
+        const hyq_op *o = &c->ops[i];
+        const int two = o->gate == HYQ_CX || o->gate == HYQ_CZ || o->gate == HYQ_SWAP;
+        if (!(o->gate == HYQ_H || o->gate == HYQ_X || o->gate == HYQ_Z || o->gate == HYQ_RY || two)) { ok = 0; break; }
+        if (o->q[0] < 0 || o->q[0] >= n || (two && (o->q[1] < 0 || o->q[1] >= n || o->q[1] == o->q[0]))) { ok = 0; break; }
+        if (o->gate == HYQ_RY) {
+            const hyq_angle a = o->a[0];
+            if (!isfinite(a.shift)) { ok = 0; break; }
+            if (a.param >= 0) {
+                if (a.param >= c->nparams || used[a.param] || (a.scale != 1.0 && a.scale != -1.0)) { ok = 0; break; }
+                used[a.param] = 1;
+            }
+        }
+    }
+    for (i = 0; ok && i < (size_t)c->nparams; ++i) if (!used[i]) ok = 0;
+    free(used);
+    return ok;
+}
+
+static hyq_alg *vq_new(const hyq_csr *A, const double *b, const hyq_vqls_options *opts, const hyq_circuit *custom);
+hyq_alg *hyq_vqls_new(const hyq_csr *A, const double *b, const hyq_vqls_options *opts) { return vq_new(A, b, opts, NULL); }
+hyq_alg *hyq_vqls_ansatz_new(const hyq_csr *A, const double *b, const hyq_circuit *custom_ansatz, const hyq_vqls_options *opts) {
+    return custom_ansatz ? vq_new(A, b, opts, custom_ansatz) : NULL;
+}
+
+static hyq_alg *vq_new(const hyq_csr *A, const double *b, const hyq_vqls_options *opts, const hyq_circuit *custom) {
     vqls_t *s; size_t N, D, i, j, k, m, S, nobs_tot, nt, maxitems; int32_t n, B, q, par, placed;
     if (!A || !b || !opts) return NULL;
     if (opts->struct_size != sizeof(hyq_vqls_options)) return NULL;
@@ -445,10 +479,11 @@ hyq_alg *hyq_vqls_new(const hyq_csr *A, const double *b, const hyq_vqls_options 
     else B = n == 1 ? 0 : n == 2 ? 1 : (1 << (n - 1)) + n - 3;
     if (n == 1) B = 0;
     if (B > 1 << 20) return NULL;
+    if (custom) { if (!vq_custom_ok(custom, n)) return NULL; B = 0; }
 
     s = (vqls_t *)calloc(1, sizeof(vqls_t));
     if (!s) return NULL;
-    s->o = *opts; s->N = N; s->D = D; s->n = n; s->B = B; s->np = (size_t)n + 2 * (size_t)B;
+    s->o = *opts; s->N = N; s->D = D; s->n = n; s->B = B; s->np = custom ? (size_t)custom->nparams : (size_t)n + 2 * (size_t)B;
     s->base.abi = HYQ_ABI; s->base.self = s;
     s->base.next = vq_next; s->base.feed = vq_feed; s->base.report = vq_report; s->base.error = vq_error; s->base.destroy = vq_destroy;
 
@@ -476,6 +511,25 @@ hyq_alg *hyq_vqls_new(const hyq_csr *A, const double *b, const hyq_vqls_options 
         s->Ap[i * D + j] = (i < N && j < N) ? s->A[i * N + j] / s->c[j] : (i == j ? 1.0 : 0.0);
     if (!(s->bnorm > 0.0)) { s->phase = PH_DONE; return &s->base; } /* b = 0: x = 0 exactly */
 
+    if (custom) { /* caller ansatz: scrubbed copy, content-hashed id (no heap address) */
+        uint64_t h = vq_mix(0xC57A25ULL ^ s->o.seed);
+        s->aops = (hyq_op *)malloc((custom->nops ? custom->nops : 1) * sizeof(hyq_op));
+        if (!s->aops) { vq_destroy(s); return NULL; }
+        for (k = 0; k < custom->nops; ++k) {
+            const hyq_op *o = &custom->ops[k];
+            hyq_op c = vq_op(o->gate, o->q[0], (o->gate == HYQ_CX || o->gate == HYQ_CZ || o->gate == HYQ_SWAP) ? o->q[1] : 0, -1);
+            if (o->gate == HYQ_RY) c.a[0] = o->a[0];
+            c.a[0].reserved = 0;
+            if (c.a[0].param < 0) { c.a[0].param = -1; c.a[0].scale = 0.0; }
+            if (c.a[0].shift == 0.0) c.a[0].shift = 0.0; /* -0.0 -> +0.0 */
+            s->aops[k] = c;
+            h = vq_mix(h ^ ((uint64_t)(uint32_t)c.gate << 40) ^ ((uint64_t)(uint32_t)c.q[0] << 20) ^ (uint64_t)(uint32_t)c.q[1]);
+            h = vq_mix(h ^ (uint64_t)(uint32_t)c.a[0].param);
+            { uint64_t u; memcpy(&u, &c.a[0].scale, sizeof(u)); h = vq_mix(h ^ u); memcpy(&u, &c.a[0].shift, sizeof(u)); h = vq_mix(h ^ u); }
+        }
+        s->ansatz.id = (h == 0 || h > UINT64_MAX - 3) ? (h >> 1) | 1ULL : h; s->ansatz.nqubits = n; s->ansatz.nparams = (int32_t)s->np;
+        s->ansatz.nops = custom->nops; s->ansatz.ops = s->aops;
+    } else {
     /* ansatz: RY layer, then B single CZ bonds with two RY each, alternating parity */
     s->aops = (hyq_op *)malloc(((size_t)n + 3 * (size_t)B) * sizeof(hyq_op));
     if (!s->aops) { vq_destroy(s); return NULL; }
@@ -489,6 +543,7 @@ hyq_alg *hyq_vqls_new(const hyq_csr *A, const double *b, const hyq_vqls_options 
         }
     s->ansatz.id = vq_cid(s, 0xA25A72ULL, 0); s->ansatz.nqubits = n; s->ansatz.nparams = (int32_t)s->np;
     s->ansatz.nops = (size_t)n + 3 * (size_t)B; s->ansatz.ops = s->aops;
+    }
 
     /* tomography tails: setting m >= 1 = CX(b0, bt) for the other set bits, then H(b0) */
     s->tails = (hyq_circuit *)calloc(D, sizeof(hyq_circuit));

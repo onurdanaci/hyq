@@ -265,6 +265,15 @@ void hyq_owned_circuit_destroy(hyq_owned_circuit *c) {
     free(c);
 }
 
+int hyq_owned_circuit_new(const hyq_circuit *src, hyq_owned_circuit **out) {
+    pe_t e = {NULL, 0, 0, 0};
+    if (!out) return HYQ_E_ARG;
+    *out = NULL;
+    if (!pr_check(src)) return HYQ_E_ARG;
+    pr_put(&e, src, 0, 0, -1);
+    return pr_finish(&e, src->nqubits, src->nparams, out);
+}
+
 static int pr_imag_ok(int32_t v) { return v == HYQ_PRIM_BODY_ONLY || v == HYQ_PRIM_REAL || v == HYQ_PRIM_IMAG; }
 static int pr_pauli_ok(uint64_t x, uint64_t z, int32_t n) { return ((x | z) & ~pr_lowmask(n)) == 0; }
 

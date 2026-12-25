@@ -44,6 +44,9 @@ enum {
 typedef struct hyq_owned_circuit hyq_owned_circuit;
 const hyq_circuit *hyq_owned_circuit_get(const hyq_owned_circuit *c);
 void hyq_owned_circuit_destroy(hyq_owned_circuit *c);
+/* deep copy of a valid circuit (r022b): unused angle slots scrubbed, PAULI_ROT q[0] = lowest acted-on qubit, id =
+   content hash (the source id is NOT kept). HYQ_E_ARG on an invalid circuit (gate, qubit, mask, param, non-finite). */
+int hyq_owned_circuit_new(const hyq_circuit *src, hyq_owned_circuit **out);
 
 /* ---- Generic transforms ---- */
 /* U on qubits 0..n-1 controlled by qubit n (n + 1 qubits, same parameters). */

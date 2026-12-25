@@ -26,6 +26,9 @@ from .primitives import (OwnedCircuit, PrimValue, adjoint, controlled, destructi
                          eval_multicopy_swap, eval_overlap, eval_swap_test, hadamard_pauli, hadamard_pauli_rot,
                          hadamard_unitary, helstrom_classifier, matrix_element_pauli, multicopy_swap,
                          overlap_hadamard, swap_test)
+from . import ansatz  # r022b ansatz / feature-map / extended-kernel library (also re-exported below)
+from .ansatz import (FeatureMap, QKernelExt, VQLSAnsatz, hea, hea_nparams, np_fabric, np_fabric_nparams,
+                     prep_amplitudes, prep_bitstring, qaoa_ansatz, ry_cz, trotter_circuit, uccsd, uccsd_nparams)
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
@@ -41,4 +44,6 @@ __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapsh
            "ShadowData", "ShadowEstimate", "adjoint", "controlled", "destructive_swap", "destructive_swap_parity",
            "eval_destructive_swap", "eval_hadamard_unitary", "eval_helstrom", "eval_matrix_element", "eval_multicopy_swap",
            "eval_overlap", "eval_swap_test", "hadamard_pauli", "hadamard_pauli_rot", "hadamard_unitary", "helstrom_classifier",
-           "matrix_element_pauli", "multicopy_swap", "overlap_hadamard", "primitives", "sample_bases", "shadow_collect", "swap_test"]
+           "matrix_element_pauli", "multicopy_swap", "overlap_hadamard", "primitives", "sample_bases", "shadow_collect", "swap_test",
+           "FeatureMap", "QKernelExt", "VQLSAnsatz", "ansatz", "hea", "hea_nparams", "np_fabric", "np_fabric_nparams",
+           "prep_amplitudes", "prep_bitstring", "qaoa_ansatz", "ry_cz", "trotter_circuit", "uccsd", "uccsd_nparams"]

@@ -812,3 +812,9 @@ fail:
     qk_destroy(s);
     return NULL;
 }
+
+/* r022b: alg-internal access for qkernel_ext.c (alg/src/qk_internal.h); the static originals stay unchanged */
+#include "qk_internal.h"
+int hyq__qk_psd(double *K, size_t ld, size_t n, int clip, double *lmin) { return qk_psd(K, ld, n, clip, lmin); }
+int hyq__qk_ridge(const double *K, size_t ld, size_t n, double lam, const double *y, double *a) { return qk_ridge(K, ld, n, lam, y, a); }
+int hyq__qk_smo(const double *K, size_t ld, size_t n, const double *y, double C, double *a, double *b, int *conv) { return qk_smo(K, ld, n, y, C, a, b, conv); }
