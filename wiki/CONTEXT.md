@@ -2,7 +2,7 @@
 
 Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 ABI headers and shared mathematical specs. Every chapter starts with physical or algorithmic intuition, builds up through small worked examples, and cites the exact `hyq` header symbols and [known traps](../_shared/traps.md) that protect the codebase.
 
-> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`) plus the two additive libraries now live: calibration parsing `cal` (`r015`, [cal.h](../include/hyq/cal.h) + [cal.py](../py/hyq/cal.py)) and `QAOA` (`r016`, [qaoa.h](../include/hyq/qaoa.h)).
+> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`) plus the three additive libraries now live: calibration parsing `cal` (`r015`, [cal.h](../include/hyq/cal.h) + [cal.py](../py/hyq/cal.py)), `QAOA` (`r016`, [qaoa.h](../include/hyq/qaoa.h)), and CUDA GPU backends `gpu` (`r021a`, [gpu.h](../include/hyq/gpu.h) + [gpu.py](../py/hyq/gpu.py)).
 
 ## Inputs
 
@@ -10,7 +10,7 @@ Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 A
 - [Pre-Simulation Gate & Noise-Channel Fusion Algebra](../_shared/noise-math.md)
 - [Scientific Honesty & Benchmark Control Rules](../_shared/honesty-rules.md)
 - [Known Traps Ledger](../_shared/traps.md)
-- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [cal.h](../include/hyq/cal.h), [qaoa.h](../include/hyq/qaoa.h)
+- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h); additive headers: [cal.h](../include/hyq/cal.h), [qaoa.h](../include/hyq/qaoa.h), [gpu.h](../include/hyq/gpu.h)
 
 ## Guided Reading Roadmap
 
@@ -39,7 +39,7 @@ Chapters `01`–`08` map directly to the hands-on notebooks `4.1`–`4.8` in [ju
 | [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md) | Pauli twirling's 15 distinct rates, ZNE folding & equal-shot variance penalty, DD $T_2$ vs. $T_2^*$, spectator idles, readout mitigation on `AVERAGES` vs. `COUNTS`, Krylov degradation | [core.h](../include/hyq/core.h), [compile.h](../include/hyq/compile.h), [traps.md](../_shared/traps.md) |
 | [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, `QKernel`, and `QAOA` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h) |
 | [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) | Honesty flags (`EXACT`, `SYNTHETIC_SHOTS`, `MITIGATED`, `ZNE_FALLBACK`), equal-budget classical controls, keyed stateless RNG, record/replay logs | [honesty-rules.md](../_shared/honesty-rules.md), [core.h](../include/hyq/core.h) |
-| [08 — GPU Acceleration & Benchmarks](08-gpu-acceleration-and-benchmarks.md) | Additive CUDA FP64 backend (`r021a`), 1:64 consumer-GPU roofline (`RTX 3050 Ti sm_86`), low-bit warp-coalesced padding, 4 GPU engines & `128 MiB` VRAM guard, Python fallback preview | [sim.h](../include/hyq/sim.h), [r021a brief](../agent_notebook/rounds/r021a-sim-gpu-cuda-py/01_brief/output/brief.md) |
+| [08 — GPU Acceleration & Benchmarks](08-gpu-acceleration-and-benchmarks.md) | Additive CUDA FP64 backend (`r021a` `done`), 1:64 consumer-GPU roofline (`RTX 3050 Ti sm_86`), live `bench2-idle` numbers, low-bit warp-coalesced padding, 4 GPU engines & `128 MiB` VRAM guard, Python fallback preview | [gpu.h](../include/hyq/gpu.h), [sim.h](../include/hyq/sim.h), [py/hyq/gpu.py](../py/hyq/gpu.py) |
 | [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | 8-notebook hands-on series (`4.1`–`4.6` core algorithms + `4.7`–`4.8` QML PQK Kriging & MNIST PCA+SVM) in `jupyter_tutorials/` and ZNE/DD/Twirl/RO ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
 
 ## Suggested Paths by Reader

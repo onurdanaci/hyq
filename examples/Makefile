@@ -13,11 +13,13 @@ INC     := -I../include
 LINK    := -L$(BUILD) -lhyq -Wl,-rpath,$(BUILD) -lm
 UBSAN   := -fsanitize=undefined -fno-sanitize-recover=all
 ASAN    := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-HDRS    := ../include/hyq/core.h ../include/hyq/alg.h ../include/hyq/opt.h
-BINS    := c_hydraulic_vqls c_molecule_vqe_skqd
-PYS     := py_ourense_qkernel.py py_fault_tolerant_vqe.py
+HDRS    := ../include/hyq/core.h ../include/hyq/alg.h ../include/hyq/opt.h ../include/hyq/gpu.h
+BINS    := c_hydraulic_vqls c_molecule_vqe_skqd c_gpu_bench
+PYS     := py_ourense_qkernel.py py_fault_tolerant_vqe.py py_gpu_quickstart.py py_gpu_all_algorithms.py
 RUNENV  := DYLD_LIBRARY_PATH="$(BUILD)" LD_LIBRARY_PATH="$(BUILD)"
 HYQ_LSAN ?= $(if $(filter Darwin,$(shell uname -s)),0,1)
+HAVE_CUDA := $(shell (command -v ldd >/dev/null 2>&1 && ldd $(BUILD)/libhyq.* 2>/dev/null | grep -q libcudart) && echo 1 || echo 0)
+ASAN_OPTS := $(if $(filter 1,$(HAVE_CUDA)),detect_leaks=0:protect_shadow_gap=0,detect_leaks=$(HYQ_LSAN))
 
 .PHONY: all test test-asan clean
 
@@ -41,7 +43,7 @@ test: $(BINS:%=$(OUT)/ubsan/%)
 
 test-asan: $(BINS:%=$(OUT)/asan/%)
 	@set -e; for b in $(BINS); do echo "== $$b (ASan + UBSan)"; \
-	  (cd .. && $(RUNENV) ASAN_OPTIONS=detect_leaks=$(HYQ_LSAN) ./examples/$(OUT)/asan/$$b); done
+	  (cd .. && $(RUNENV) ASAN_OPTIONS=$(ASAN_OPTS) ./examples/$(OUT)/asan/$$b); done
 
 clean:
 	rm -rf $(OUT)

@@ -1,0 +1,1 @@
+pass: r021b-gpu-examples-tutorials-docs closed (status: done). Carbon RE-AUDIT #1 PASS (0/0/0), examples/ pass on Air CPU stub + laptop-01 CUDA + ASan+UBSan, all 8 tutorials pass on Air CPU (44 PNGs) and laptop-01 RTX 3050 Ti GPU (0 errors, 0 NaNs), docs/glossary/README synced, 23/23 rounds done.

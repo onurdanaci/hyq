@@ -54,9 +54,24 @@ r = hyq.run(hyq.VQE(c, H, hyq.SPSA([0.1, 0.1], max_evals=60, seed=1)), hyq.Noise
 print(f"E = {r.values[0]:.6f}, flags = {r.flag_names}, cost = {r.cost}")
 ```
 
+## GPU Acceleration (Optional CUDA FP64, `r021a`)
+
+`hyq` ships an additive CUDA FP64 backend ([include/hyq/gpu.h](include/hyq/gpu.h), [py/hyq/gpu.py](py/hyq/gpu.py)) that leaves the frozen `HYQ_ABI = 3` headers untouched:
+
+- **macOS / CPU-only Linux (`HYQ_CUDA=0`):** builds cleanly against a stub (`hyq.gpu_available() == False`) with zero CUDA dependencies.
+- **Linux CUDA (`nvcc` auto-probed, e.g. `laptop-01` `RTX 3050 Ti sm_86`, 4 GiB VRAM):** runs `NATIVE_SV` (`<= 26Q`), `PTM_PAULI` / `SUPEROP_2N` (`<= 13Q`), and `TRAJECTORIES` (`<= 24Q`) on GPU with a `128 MiB` VRAM safety reserve (`HYQ_E_MEMORY`).
+
+```python
+import hyq
+sim = hyq.GpuNoiselessSim(hyq._abi.HYQ_SIM_NATIVE_SV) if hyq.gpu_available() else hyq.NoiselessSim()
+print(hyq.gpu_info())  # reports device/VRAM on CUDA hosts, available=False on CPU-only builds
+```
+
+**Live `RTX 3050 Ti` headline numbers** (idle hot medians, [bench2-idle](runs/20261225T000200Z-laptop-01-bench2-idle-laptop01/summary.md)): `NATIVE_SV 22Q` **`51.76×`** vs. 1T CPU (`26Q` in **`2.291 s`**), `PTM_PAULI 12Q` noisy **`2.61×`** vs. 16T CPU (`13Q` clean **`2.84×`**), `SUPEROP_2N 12Q` noisy **`2.75×`** vs. 16T CPU (`11Q` **`364.9×`** vs. `DENSITY_MAT`, `fold 5 / fold 1 = 1.016`), `TRAJECTORIES 18Q` 1024-shot **`2.31×`** vs. 16T CPU (128-shot in **`0.0331 s` = `5.88×`**).
+
 ## Learn & Explore
 
-- **Concept Wiki:** [wiki/CONTEXT.md](wiki/CONTEXT.md)
+- **Concept Wiki:** [wiki/CONTEXT.md](wiki/CONTEXT.md) (GPU roofline & benchmarks: [wiki/08](wiki/08-gpu-acceleration-and-benchmarks.md))
 - **Glossary:** [glossary/CONTEXT.md](glossary/CONTEXT.md)
-- **Runnable Examples:** [examples/README.md](examples/README.md) (start with [examples/py_quickstart.py](examples/py_quickstart.py))
+- **Runnable Examples:** [examples/README.md](examples/README.md) (start with [examples/py_quickstart.py](examples/py_quickstart.py); GPU quickstart in [examples/py_gpu_quickstart.py](examples/py_gpu_quickstart.py))
 - **Jupyter Tutorials (`4.1`–`4.8`):** [wiki/jupyter_tutorials/CONTEXT.md](wiki/jupyter_tutorials/CONTEXT.md)

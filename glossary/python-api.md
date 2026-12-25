@@ -1,7 +1,7 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py), [tap.py](../py/hyq/tap.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py), [tap.py](../py/hyq/tap.py).
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
@@ -16,7 +16,7 @@ with NoiselessSim(seed=1) as sim, SPSA([0.8], max_evals=80, seed=1) as opt, VQE(
     print(f"E = {rep.values[0]:.4f}, theta = {rep.values[1]:.4f}, flags = {rep.flag_names}")
 ```
 
-Runnable examples: [py_quickstart.py](../examples/py_quickstart.py) · [py_fault_tolerant_vqe.py](../examples/py_fault_tolerant_vqe.py) · [py_ourense_qkernel.py](../examples/py_ourense_qkernel.py).
+Runnable examples: [py_quickstart.py](../examples/py_quickstart.py) · [py_fault_tolerant_vqe.py](../examples/py_fault_tolerant_vqe.py) · [py_ourense_qkernel.py](../examples/py_ourense_qkernel.py) · [py_gpu_quickstart.py](../examples/py_gpu_quickstart.py) · [py_gpu_all_algorithms.py](../examples/py_gpu_all_algorithms.py).
 
 ## 1. `_abi.py` — Library Loader & ABI Safety
 
@@ -114,3 +114,17 @@ with CircuitTap(sim, compiler=comp, sample="unique", max_circuits=4) as tap:
     rep = run(alg, tap)
     drawings = tap.show(native=True)  # readable even after sim/comp/tap close
 ```
+
+## 7. `gpu.py` — CUDA GPU Simulator Backends (`r021a`)
+
+Stdlib-only wrapper around [gpu.h](../include/hyq/gpu.h), re-exported from `py/hyq/__init__.py`. Asserts `sizeof(HyqGpuInfo) == 176`, `total_vram_bytes.offset == 32`, and `name.offset == 48` at import time.
+
+| Symbol | Signature / Role |
+|---|---|
+| `HAVE_GPU_SYMBOLS` | `bool` — `False` if the loaded `libhyq` predates `r021a`. |
+| `HyqGpuInfo` | `ctypes.Structure` mirror of `hyq_gpu_info` (`176` bytes on LP64). |
+| `GpuInfo` | Frozen dataclass: `available`, `device_count`, `device_id`, `compute_capability`, `total_vram_bytes`, `free_vram_bytes`, `name`. |
+| `gpu_available()` | `-> bool`; `True` iff CUDA was compiled in and at least one device is usable. |
+| `gpu_info(device_id=0)` | `-> GpuInfo`; on CPU-only builds device `0` returns `available=False`. |
+| `GpuNoiselessSim(method=HYQ_SIM_NATIVE_SV, device_id=0, seed=1)` | Drop-in `Backend` for `NATIVE_SV` (`1..26Q`), `PTM_PAULI` (`1..13Q`), or `SUPEROP_2N` (`1..13Q`). Raises `HyqError(HYQ_E_UNSUPPORTED)` on CPU-only builds. |
+| `GpuNoisySim(hw, compiler=None, device_id=0, seed=1, **sim_options)` | Drop-in `Backend` for `PTM_PAULI`/`SUPEROP_2N` (`1..13Q` active) or `TRAJECTORIES` (`1..24Q` active). Uses C `COMPILER_RUN_ADDR` directly and borrow-counts `compiler` (Trap `#38`). Raises `HyqError(HYQ_E_MEMORY)` if VRAM minus `128 MiB` reserve is insufficient. |

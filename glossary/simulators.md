@@ -88,3 +88,38 @@ hyq_backend *hyq_sim_noiseless_new(int32_t method, int32_t nthreads, uint64_t se
 hyq_backend *hyq_sim_noisy_new(const hyq_hardware *hw, const hyq_sim_options *opts,
                                hyq_compile_fn compile_cb, void *compiler, uint64_t seed);
 ```
+
+## 4. Additive CUDA GPU Backend (`gpu.h`, `r021a`)
+
+Source: [gpu.h](../include/hyq/gpu.h). Companion chapter: [wiki/08 — GPU Acceleration & Benchmarks](../wiki/08-gpu-acceleration-and-benchmarks.md).
+
+Adds only new symbols without modifying the frozen `HYQ_ABI = 3` headers. On CPU-only builds (`macOS` / `HYQ_CUDA=0` / no `nvcc`), all entry points link via `sim/src/gpu_stub.c`: `hyq_gpu_available()` returns `0`, `hyq_gpu_query(0, ...)` zeroes `*out` (`available = 0`) and returns `HYQ_OK`, and both constructors return `NULL`.
+
+- **Supported engines:** noiseless `{NATIVE_SV 1..26Q, PTM_PAULI 1..13Q, SUPEROP_2N 1..13Q}`; noisy `{PTM_PAULI 1..13Q active, SUPEROP_2N 1..13Q active, TRAJECTORIES 1..24Q active}`.
+- **VRAM safety guard:** every allocation checks live free VRAM minus a **`128 MiB` reserve**; insufficient memory fails cleanly with `HYQ_E_MEMORY` (`-6`) and leaves the backend usable.
+- **Cross-twirl guard ([Trap #50](../_shared/traps.md)):** host enforces `act == act0 && layout == layout0` across all `twirl_samples`, and multi-call GPU accumulators self-validate `(engine_kind, nqubits, nsamples, prev_sample + 1, byte_capacity)` before launch.
+
+### `hyq_gpu_info` (LP64: `176` bytes)
+
+| Field | Type | Offset / Notes |
+|---|---|---|
+| `struct_size` | `size_t` | `sizeof(hyq_gpu_info) == 176` (`0` accepted on input) |
+| `available` | `int32_t` | `1` if CUDA compiled in and `device_id` usable, else `0` |
+| `device_count` | `int32_t` | `>= 0` (`0` on CPU-only build) |
+| `device_id` | `int32_t` | Requested device index |
+| `compute_major`, `compute_minor` | `int32_t` | CUDA compute capability (e.g. `8`, `6` for `sm_86`) |
+| `reserved` | `int32_t` | Explicit LP64 pad at offset `28` (always `0`) |
+| `total_vram_bytes` | `uint64_t` | Offset `32` |
+| `free_vram_bytes` | `uint64_t` | Offset `40` |
+| `name` | `char[128]` | Offset `48`, NUL-terminated |
+
+### Functions (`gpu.h`)
+
+```c
+int32_t      hyq_gpu_available(void);
+int          hyq_gpu_query(int32_t device_id, hyq_gpu_info *out);
+hyq_backend *hyq_sim_gpu_noiseless_new(int32_t method, int32_t device_id, uint64_t seed);
+hyq_backend *hyq_sim_gpu_noisy_new(const hyq_hardware *hw, const hyq_sim_options *opts,
+                                   hyq_compile_fn compile_cb, void *compiler,
+                                   int32_t device_id, uint64_t seed);
+```

@@ -51,6 +51,103 @@ import hyq  # noqa: E402
 from hyq import _abi  # noqa: E402
 
 # ---------------------------------------------------------------------------
+# 1b. Optional GPU compute-target selection (r021b)
+# ---------------------------------------------------------------------------
+_GPU_NOISELESS_METHODS = (
+    _abi.HYQ_SIM_NATIVE_SV,
+    _abi.HYQ_SIM_PTM_PAULI,
+    _abi.HYQ_SIM_SUPEROP_2N,
+)
+_GPU_NOISY_METHODS = (
+    _abi.HYQ_SIM_PTM_PAULI,
+    _abi.HYQ_SIM_SUPEROP_2N,
+    _abi.HYQ_SIM_TRAJECTORIES,
+)
+
+
+def _resolve_use_gpu(use_gpu: Optional[str] = None) -> bool:
+    """Resolve whether to use CUDA GPU simulators from *use_gpu* or ``HYQ_USE_GPU``.
+
+    Accepted values (case-insensitive, whitespace-trimmed):
+      - ``"0"``, ``"false"``, ``"no"``, ``"cpu"``, ``""`` -> ``False`` (default CPU).
+      - ``"1"``, ``"true"``, ``"yes"``, ``"gpu"``, ``"cuda"`` -> ``True`` if
+        ``hyq.gpu_available()``, else raises ``RuntimeError``.
+      - ``"auto"`` -> ``bool(hyq.gpu_available())``.
+    """
+    raw = os.environ.get("HYQ_USE_GPU", "0") if use_gpu is None else str(use_gpu)
+    val = raw.strip().lower()
+    if val in ("0", "false", "no", "cpu", ""):
+        return False
+    if val in ("1", "true", "yes", "gpu", "cuda"):
+        if hyq.gpu_available():
+            return True
+        raise RuntimeError(
+            "HYQ_USE_GPU=1 requested, but no CUDA GPU is available in this libhyq build."
+        )
+    if val == "auto":
+        return bool(hyq.gpu_available())
+    raise ValueError(f"Invalid HYQ_USE_GPU={val!r}; expected '0', '1', or 'auto'.")
+
+
+def use_gpu() -> bool:
+    """Return ``True`` when the active ``HYQ_USE_GPU`` policy selects CUDA GPU execution."""
+    return _resolve_use_gpu()
+
+
+def describe_compute_target() -> str:
+    """Return a concise single-line banner describing the selected CPU or GPU backend."""
+    raw = os.environ.get("HYQ_USE_GPU", "0").strip()
+    if _resolve_use_gpu():
+        info = hyq.gpu_info()
+        maj, min_ = info.compute_capability
+        total_mib = info.total_vram_bytes / (1024 * 1024)
+        free_mib = info.free_vram_bytes / (1024 * 1024)
+        return (
+            f"GPU: {info.name} (sm_{maj}{min_}, {total_mib:.0f} MiB total, "
+            f"{free_mib:.0f} MiB free) [HYQ_USE_GPU={raw}]"
+        )
+    avail = bool(hyq.gpu_available())
+    return f"CPU (OpenMP/stub) [HYQ_USE_GPU={raw}, gpu_available={avail}]"
+
+
+def make_noiseless_sim(
+    method: int = _abi.HYQ_SIM_NATIVE_SV,
+    *,
+    seed: int = 1,
+    device_id: int = 0,
+    use_gpu: Optional[str] = None,
+) -> hyq.Backend:
+    """Construct a noiseless simulator, using ``GpuNoiselessSim`` when GPU is selected.
+
+    Only ``HYQ_SIM_NATIVE_SV``, ``HYQ_SIM_PTM_PAULI``, and ``HYQ_SIM_SUPEROP_2N``
+    are GPU-accelerated; other methods fall back to ``hyq.NoiselessSim``.
+    """
+    if _resolve_use_gpu(use_gpu) and method in _GPU_NOISELESS_METHODS:
+        return hyq.GpuNoiselessSim(method=method, device_id=device_id, seed=seed)
+    return hyq.NoiselessSim(method=method, seed=seed)
+
+
+def make_noisy_sim(
+    hw: hyq.Hardware,
+    compiler: Optional[hyq.Compiler] = None,
+    *,
+    seed: int = 1,
+    device_id: int = 0,
+    use_gpu: Optional[str] = None,
+    **sim_options,
+) -> hyq.Backend:
+    """Construct a noisy simulator, using ``GpuNoisySim`` when GPU is selected.
+
+    Only ``HYQ_SIM_PTM_PAULI``, ``HYQ_SIM_SUPEROP_2N``, and ``HYQ_SIM_TRAJECTORIES``
+    are GPU-accelerated. CPU-only methods (such as ``HYQ_SIM_DENSITY_MAT``) cleanly
+    fall back to ``hyq.NoisySim`` even when ``use_gpu="1"`` is explicitly requested.
+    """
+    method = sim_options.get("method", _abi.HYQ_SIM_PTM_PAULI)
+    if _resolve_use_gpu(use_gpu) and method in _GPU_NOISY_METHODS:
+        return hyq.GpuNoisySim(hw, compiler, device_id=device_id, seed=seed, **sim_options)
+    return hyq.NoisySim(hw, compiler, seed=seed, **sim_options)
+
+# ---------------------------------------------------------------------------
 # 2. Hardware loader & layout-mapped ReadoutFix helper (Trap #42 / Gate A2.1)
 # ---------------------------------------------------------------------------
 
