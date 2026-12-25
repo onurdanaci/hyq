@@ -29,6 +29,8 @@ from .primitives import (OwnedCircuit, PrimValue, adjoint, controlled, destructi
 from . import ansatz  # r022b ansatz / feature-map / extended-kernel library (also re-exported below)
 from .ansatz import (FeatureMap, QKernelExt, VQLSAnsatz, hea, hea_nparams, np_fabric, np_fabric_nparams,
                      prep_amplitudes, prep_bitstring, qaoa_ansatz, ry_cz, trotter_circuit, uccsd, uccsd_nparams)
+from . import excited  # r023b GEVP / QSE / NO-QKD / VQD / SSVQE (also re-exported below)
+from .excited import NOQKD, QSE, SSVQE, VQD, gevp_solve, subspace_split
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
@@ -46,4 +48,6 @@ __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapsh
            "eval_overlap", "eval_swap_test", "hadamard_pauli", "hadamard_pauli_rot", "hadamard_unitary", "helstrom_classifier",
            "matrix_element_pauli", "multicopy_swap", "overlap_hadamard", "primitives", "sample_bases", "shadow_collect", "swap_test",
            "FeatureMap", "QKernelExt", "VQLSAnsatz", "ansatz", "hea", "hea_nparams", "np_fabric", "np_fabric_nparams",
-           "prep_amplitudes", "prep_bitstring", "qaoa_ansatz", "ry_cz", "trotter_circuit", "uccsd", "uccsd_nparams"]
+           "prep_amplitudes", "prep_bitstring", "qaoa_ansatz", "ry_cz", "trotter_circuit", "uccsd", "uccsd_nparams",
+           # r023b excited states
+           "NOQKD", "QSE", "SSVQE", "VQD", "excited", "gevp_solve", "subspace_split"]
