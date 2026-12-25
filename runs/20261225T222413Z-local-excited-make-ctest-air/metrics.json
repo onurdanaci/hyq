@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T222413Z-local-excited-make-ctest-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r023b-alg-qse-vqd",
+  "commit": "a84380e",
+  "exit_code": 0,
+  "elapsed_seconds": 106.322,
+  "command": "make -s test 2>&1 | tail -4 && B=/private/tmp/claude-501/s/305095304063/scratchpad/cmk2 && rm -rf $B && /private/tmp/claude-501/s/305095304063/scratchpad/cmkvenv/bin/cmake -S . -B $B -DCMAKE_BUILD_TYPE=Release >/dev/null && /private/tmp/claude-501/s/305095304063/scratchpad/cmkvenv/bin/cmake --build $B -j8 >/dev/null && cd $B && /private/tmp/claude-501/s/305095304063/scratchpad/cmkvenv/bin/ctest 2>&1 | grep -E 'excited|tests passed|Failed' && nm -gU libhyq.dylib | grep -cE 'hyq_(qse|noqkd|vqd|ssvqe|gevp)_' "
+}

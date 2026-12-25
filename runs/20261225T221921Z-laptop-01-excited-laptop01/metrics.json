@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T221921Z-laptop-01-excited-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r023b-alg-qse-vqd",
+  "commit": "a84380e",
+  "exit_code": 1,
+  "elapsed_seconds": 68.763,
+  "command": "export PATH=/usr/local/cuda/bin:$PATH; HYQ_ASAN=1 CMAKE=$HOME/hyq_work/cmkvenv/bin CMAKE_TARGETS='hyq_shared test_excited' CTEST_ARGS='-R excited' sh ~/hyq_work/r023b_gates.sh python3"
+}
