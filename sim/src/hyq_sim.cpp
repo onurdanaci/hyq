@@ -1099,6 +1099,16 @@ void bind_plan(const Plan &p, const double *theta, std::vector<BOp> &out) {
 
 // twirl instance keyed on (seed, request id, item index, circuit, tail, fold, sample): every request draws fresh
 // twirls (traps.md #8), and quote() / run() of the same request compile the same instances
+// r021a polemos BLOCKER-01: every twirl instance of an item must compile onto the same active physical qubits and the
+// same logical layout as instance 0, else the per-instance states (or trajectory plans) would be summed in misaligned
+// bases, and the instance-0-sized accumulators overrun. A compile_fn that varies them is rejected with HYQ_E_BACKEND.
+struct TwirlShape {
+    std::vector<int> act;
+    std::vector<int32_t> layout;
+    void take(const Plan &p) { act = p.act; layout = p.layout; }
+    bool same(const Plan &p) const { return p.act == act && p.layout == layout; }
+};
+const char *const TWIRL_SHAPE_MSG = "twirl instances disagree on the active qubits or the layout";
 uint64_t twirl_inst(const Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, int32_t sample) {
     const uint64_t h = key4(s->seed ^ 0x7717u, it.circuit->id, (it.tail ? it.tail->id : 0) ^ ((uint64_t)it.fold << 48), (uint64_t)sample);
     return 1 + (key4(h, req_id, (uint64_t)item_idx, 0x7177u) & 0x7fffffffffffffffULL);
@@ -1347,10 +1357,13 @@ int simulate(Impl *s, uint64_t req_id, size_t item_idx, const hyq_item &it, Stat
     }
     const int ns = s->o.twirl_samples > 0 ? s->o.twirl_samples : 1;
     const bool exact = s->o.twirl_samples == 0;
+    TwirlShape tws;
     for (int smp = 0; smp < ns; ++smp) {
         const Plan *p = nullptr;
         const int rc = get_plan(s, it, exact ? 0 : twirl_inst(s, req_id, item_idx, it, smp), &p);
         if (rc < 0) return rc;
+        if (smp == 0) tws.take(*p);
+        else if (!tws.same(*p)) return fail(s, HYQ_E_BACKEND, TWIRL_SHAPE_MSG);  // before any state is touched
         std::vector<BOp> ops; bind_plan(*p, it.theta, ops);
         const int n = (int)p->act.size();
         if (s->gpu) {
@@ -1409,10 +1422,13 @@ int cost_of(Impl *s, const hyq_request *req, hyq_cost *cost) {
         if (s->noisy) {
             // honesty rule #4: every sampled twirl instance is a separately compiled and executed circuit
             const int ns = s->o.twirl_samples > 0 ? s->o.twirl_samples : 1;
+            TwirlShape tws;
             for (int smp = 0; smp < ns; ++smp) {
                 const Plan *p = nullptr;
                 st = get_plan(s, it, s->o.twirl_samples == 0 ? 0 : twirl_inst(s, req->id, i, it, smp), &p);
                 if (st < 0) return st;
+                if (smp == 0) tws.take(*p);
+                else if (!tws.same(*p)) return fail(s, HYQ_E_BACKEND, TWIRL_SHAPE_MSG);
                 cost->two_qubit_gates += p->n2q;
             }
             cost->circuits += (uint64_t)ns;
@@ -1464,10 +1480,13 @@ int gpu_traj_item(Impl *s, uint64_t req_id, size_t ii, const hyq_item &it, hyq_r
     const bool exact = s->o.twirl_samples == 0;
     std::map<int64_t, TKraus> kc;
     J.plans.resize((size_t)J.ns);
+    TwirlShape tws;
     for (int smp = 0; smp < J.ns; ++smp) {
         const Plan *p = nullptr;
         const int rc = get_plan(s, it, exact ? 0 : twirl_inst(s, req_id, ii, it, smp), &p);
         if (rc < 0) return rc;
+        if (smp == 0) tws.take(*p);
+        else if (!tws.same(*p)) return fail(s, HYQ_E_BACKEND, TWIRL_SHAPE_MSG);
         std::vector<BOp> ops; bind_plan(*p, it.theta, ops);
         const int n = (int)p->act.size();
         if (smp == 0) {

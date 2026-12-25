@@ -127,6 +127,13 @@ def gate_stub() -> None:
           "gpu_info rejects negative / bool device ids")
     e = raises(HyqError, GpuNoiselessSim)
     check(e is not None and e.rc == _abi.HYQ_E_UNSUPPORTED, "stub: GpuNoiselessSim -> HYQ_E_UNSUPPORTED (%s)" % e)
+    # polemos NON-BLOCKING-01: argument errors are reported before the device check, on any build
+    check(raises(ValueError, GpuNoiselessSim, _abi.HYQ_SIM_NATIVE_SV, -1) is not None, "bad device_id -> ValueError first")
+    check(raises(ValueError, GpuNoiselessSim, _abi.HYQ_SIM_NATIVE_SV, 0, -5) is not None, "bad seed -> ValueError first")
+    check(raises(ValueError, GpuNoiselessSim, True) is not None, "bool method -> ValueError first")
+    hw0 = Hardware.from_json(OURENSE)
+    check(raises(TypeError, GpuNoisySim, hw0, None, no_such_option=1) is not None, "unknown sim option -> TypeError first")
+    check(raises(ValueError, GpuNoisySim, hw0, None, device_id=True) is not None, "bool device_id -> ValueError first")
     hw = Hardware.from_json(OURENSE)
     e = raises(HyqError, GpuNoisySim, hw, None, method=_abi.HYQ_SIM_PTM_PAULI)
     check(e is not None and e.rc == _abi.HYQ_E_UNSUPPORTED, "stub: GpuNoisySim -> HYQ_E_UNSUPPORTED (%s)" % e)

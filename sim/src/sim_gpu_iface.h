@@ -22,6 +22,13 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* internal to libhyq: the entry points are never exported from the shared library (polemos NON-BLOCKING-02);
+ * only functions are marked, so the POD types keep default visibility for the C++ / CUDA code that embeds them */
+#if defined(__GNUC__)
+#define HYQ_GPU_INTERNAL __attribute__((visibility("hidden")))
+#else
+#define HYQ_GPU_INTERNAL
+#endif
 
 #define HYQ_GPU_RESERVE_BYTES (128ull << 20)
 #define HYQ_GPU_MAX_SV_Q 26     /* 2^26 complex = 1024 MiB */
@@ -36,13 +43,13 @@ extern "C" {
 typedef struct hyq_gpu_ctx hyq_gpu_ctx;
 
 /* ---- devices ---- */
-int32_t hyq_gpu_dev_count(void); /* 0 on a CPU-only build or with no usable device */
+HYQ_GPU_INTERNAL int32_t hyq_gpu_dev_count(void); /* 0 on a CPU-only build or with no usable device */
 /* binds device_id, creates the stream; HYQ_E_UNSUPPORTED on a CPU-only build, HYQ_E_ARG for a bad id */
-int hyq_gpu_ctx_create(int32_t device_id, hyq_gpu_ctx **out);
-void hyq_gpu_ctx_destroy(hyq_gpu_ctx *g);
+HYQ_GPU_INTERNAL int hyq_gpu_ctx_create(int32_t device_id, hyq_gpu_ctx **out);
+HYQ_GPU_INTERNAL void hyq_gpu_ctx_destroy(hyq_gpu_ctx *g);
 /* test budget: total device bytes this context may hold (0 = use the live free memory) */
-void hyq_gpu_ctx_set_vram_limit(hyq_gpu_ctx *g, uint64_t bytes);
-const char *hyq_gpu_ctx_error(const hyq_gpu_ctx *g);
+HYQ_GPU_INTERNAL void hyq_gpu_ctx_set_vram_limit(hyq_gpu_ctx *g, uint64_t bytes);
+HYQ_GPU_INTERNAL const char *hyq_gpu_ctx_error(const hyq_gpu_ctx *g);
 
 /* ---- NATIVE_SV: 2^n complex amplitudes ---- */
 typedef struct {
@@ -54,14 +61,14 @@ typedef struct {
     int32_t p0, p1; /* k == 3: diagonal index bit 0 = p0, bit 1 = p1 */
     double d[8];    /* k == 3: the 4 diagonal entries as (re, im) pairs */
 } hyq_gpu_svop;
-int hyq_gpu_sv_run(hyq_gpu_ctx *g, int32_t n, const hyq_gpu_svop *ops, size_t nops);
+HYQ_GPU_INTERNAL int hyq_gpu_sv_run(hyq_gpu_ctx *g, int32_t n, const hyq_gpu_svop *ops, size_t nops);
 /* builds the chunked CDF of |amp|^2 of the current SV state (deterministic fixed-order sums) */
-int hyq_gpu_sv_sample_prepare(hyq_gpu_ctx *g);
+HYQ_GPU_INTERNAL int hyq_gpu_sv_sample_prepare(hyq_gpu_ctx *g);
 /* out[j] = outcome of shot j0 + j, drawn with u = u01(key4(seed, req, item, j0 + j)) by binary search over the CDF */
-int hyq_gpu_sv_sample_chunk(hyq_gpu_ctx *g, uint64_t seed, uint64_t req, uint64_t item, uint64_t j0, uint64_t cnt,
+HYQ_GPU_INTERNAL int hyq_gpu_sv_sample_chunk(hyq_gpu_ctx *g, uint64_t seed, uint64_t req, uint64_t item, uint64_t j0, uint64_t cnt,
                             uint64_t *out);
 /* copies the whole current state (SV: 2 * 2^n doubles) */
-int hyq_gpu_state_download(hyq_gpu_ctx *g, double *out, size_t ndoubles);
+HYQ_GPU_INTERNAL int hyq_gpu_state_download(hyq_gpu_ctx *g, double *out, size_t ndoubles);
 
 /* ---- PTM_PAULI: 4^n real Pauli-Liouville vector, digit of qubit q at bits (2q, 2q + 1) ---- */
 typedef struct {
@@ -69,7 +76,7 @@ typedef struct {
     int32_t q0, q1, pad;
     int64_t off;    /* first double in mdata */
 } hyq_gpu_pop;
-int hyq_gpu_ptm_run(hyq_gpu_ctx *g, int32_t n, const hyq_gpu_pop *ops, size_t nops, const double *mdata, size_t nm,
+HYQ_GPU_INTERNAL int hyq_gpu_ptm_run(hyq_gpu_ctx *g, int32_t n, const hyq_gpu_pop *ops, size_t nops, const double *mdata, size_t nm,
                     int32_t *passes);
 
 /* ---- SUPEROP_2N: 4^n complex vec(rho), rho[r][c] at r + (c << n) ---- */
@@ -81,20 +88,20 @@ typedef struct {
     int32_t pad;
     int64_t off;                /* first nonzero in src / re / im */
 } hyq_gpu_sop;
-int hyq_gpu_superop_run(hyq_gpu_ctx *g, int32_t n, const hyq_gpu_sop *ops, size_t nops, const uint8_t *src,
+HYQ_GPU_INTERNAL int hyq_gpu_superop_run(hyq_gpu_ctx *g, int32_t n, const hyq_gpu_sop *ops, size_t nops, const uint8_t *src,
                         const double *re, const double *im, size_t nnz, int32_t *passes);
 
 /* twirl-sample average of the PTM / SUPEROP state: smp 0 keeps the state, later samples are summed; the last one
  * (smp == ns - 1, ns > 1) divides by ns - the CPU's st = s0; st += s1 ...; st /= ns, elementwise */
-int hyq_gpu_accumulate(hyq_gpu_ctx *g, int32_t smp, int32_t ns);
+HYQ_GPU_INTERNAL int hyq_gpu_accumulate(hyq_gpu_ctx *g, int32_t smp, int32_t ns);
 
 /* ---- readouts of the current state ---- */
 /* PTM: r[index of the Pauli string (x, z)]; SV / SUPEROP: Re(i^|x&z| sum_c (-1)^|z&c| ...) as the CPU expect() */
-int hyq_gpu_expect(hyq_gpu_ctx *g, uint64_t x, uint64_t z, double *out);
+HYQ_GPU_INTERNAL int hyq_gpu_expect(hyq_gpu_ctx *g, uint64_t x, uint64_t z, double *out);
 /* SV / SUPEROP, Z-only strings: out[j] = sum_c (-1)^|z[j]&c| p(c), up to 32 strings per read pass (fixed-order sums) */
-int hyq_gpu_expect_z(hyq_gpu_ctx *g, const uint64_t *z, size_t m, double *out);
+HYQ_GPU_INTERNAL int hyq_gpu_expect_z(hyq_gpu_ctx *g, const uint64_t *z, size_t m, double *out);
 /* PTM: out[j] = r[idx[j]]; SUPEROP: out[j] = Re rho[idx[j]][idx[j]]; m <= 8192 */
-int hyq_gpu_gather(hyq_gpu_ctx *g, const uint64_t *idx, size_t m, double *out);
+HYQ_GPU_INTERNAL int hyq_gpu_gather(hyq_gpu_ctx *g, const uint64_t *idx, size_t m, double *out);
 
 /* ---- TRAJECTORIES: batches of 2^n statevectors ---- */
 typedef struct { int32_t on, pad; double w, k10, k11, u, d; } hyq_gpu_tchan;
@@ -117,10 +124,10 @@ typedef struct {
     size_t npairs;
     const int32_t *rot;                 /* mode 0: per-wire basis change before measurement (0 none, 1 H, 2 H Sdg) */
 } hyq_gpu_traj_desc;
-int hyq_gpu_traj_setup(hyq_gpu_ctx *g, const hyq_gpu_traj_desc *d);
+HYQ_GPU_INTERNAL int hyq_gpu_traj_setup(hyq_gpu_ctx *g, const hyq_gpu_traj_desc *d);
 /* trajectories t = base .. base + cnt - 1 (cnt <= 4096), t uses plan t % nplans. mode 0: okey[j] = sampled basis index
  * (before readout flips); mode != 0: oexp[j * npairs + p] = <P_p> on trajectory base + j */
-int hyq_gpu_traj_chunk(hyq_gpu_ctx *g, uint64_t base, uint64_t cnt, uint64_t *okey, double *oexp);
+HYQ_GPU_INTERNAL int hyq_gpu_traj_chunk(hyq_gpu_ctx *g, uint64_t base, uint64_t cnt, uint64_t *okey, double *oexp);
 
 #ifdef __cplusplus
 }

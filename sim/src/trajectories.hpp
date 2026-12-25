@@ -610,10 +610,13 @@ int traj_item(Impl *s, uint64_t req_id, size_t ii, const hyq_item &it, hyq_resul
     const bool exact = s->o.twirl_samples == 0;
     std::map<int64_t, TKraus> kc;
     J.plans.resize((size_t)J.ns);
+    TwirlShape tws;
     for (int smp = 0; smp < J.ns; ++smp) {
         const Plan *p = nullptr;
         const int rc = get_plan(s, it, exact ? 0 : twirl_inst(s, req_id, ii, it, smp), &p);
         if (rc < 0) return rc;
+        if (smp == 0) tws.take(*p);
+        else if (!tws.same(*p)) return fail(s, HYQ_E_BACKEND, TWIRL_SHAPE_MSG);
         std::vector<BOp> ops; bind_plan(*p, it.theta, ops);
         const int n = (int)p->act.size();
         if (smp == 0) {

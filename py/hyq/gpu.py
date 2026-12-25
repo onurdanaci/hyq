@@ -96,8 +96,8 @@ def gpu_info(device_id: int = 0) -> GpuInfo:
                    int(inf.free_vram_bytes), inf.name.decode("utf-8", "replace"))
 
 
-def _require_device(device_id: int, what: str) -> int:
-    did = _abi.check_int("device_id", device_id, 0, 2 ** 31 - 1)
+def _require_device(did: int, what: str) -> int:
+    """`did` is already validated; called last, so bad arguments raise ValueError / TypeError on any build."""
     if not gpu_available():
         raise HyqError(_abi.HYQ_E_UNSUPPORTED, "%s: no CUDA device (CPU-only build, e.g. macOS / HYQ_CUDA=0)" % what)
     n = gpu_info(0).device_count
@@ -110,13 +110,13 @@ class GpuNoiselessSim(Backend):
     """hyq_sim_gpu_noiseless_new: NATIVE_SV (1..26 qubits), PTM_PAULI or SUPEROP_2N (1..13)."""
 
     def __init__(self, method: int = _abi.HYQ_SIM_NATIVE_SV, device_id: int = 0, seed: int = 1):
-        did = _require_device(device_id, "GpuNoiselessSim")
+        did = _abi.check_int("device_id", device_id, 0, 2 ** 31 - 1)
         m = _abi.check_int("method", method, -2 ** 31, 2 ** 31 - 1)
+        sd = _abi.check_int("seed", seed, 0, U64)
         if m not in (_abi.HYQ_SIM_NATIVE_SV, _abi.HYQ_SIM_PTM_PAULI, _abi.HYQ_SIM_SUPEROP_2N):
             raise HyqError(_abi.HYQ_E_UNSUPPORTED, "GpuNoiselessSim: method %d not in {NATIVE_SV, PTM_PAULI, SUPEROP_2N}" % m)
-        self.device_id = did
-        super().__init__(lib.hyq_sim_gpu_noiseless_new(m, did, _abi.check_int("seed", seed, 0, U64)),
-                         "hyq_sim_gpu_noiseless_new")
+        self.device_id = _require_device(did, "GpuNoiselessSim")
+        super().__init__(lib.hyq_sim_gpu_noiseless_new(m, did, sd), "hyq_sim_gpu_noiseless_new")
 
 
 class GpuNoisySim(Backend):
@@ -125,15 +125,15 @@ class GpuNoisySim(Backend):
 
     def __init__(self, hw: Hardware, compiler: Optional[Compiler] = None, device_id: int = 0, seed: int = 1,
                  **sim_options):
-        did = _require_device(device_id, "GpuNoisySim")
+        did = _abi.check_int("device_id", device_id, 0, 2 ** 31 - 1)
+        sd = _abi.check_int("seed", seed, 0, U64)
         self._opts = _abi.fill_options(_abi.HyqSimOptions(), lib.hyq_sim_options_init, sim_options, "GpuNoisySim")
         if self._opts.method not in (_abi.HYQ_SIM_PTM_PAULI, _abi.HYQ_SIM_SUPEROP_2N, _abi.HYQ_SIM_TRAJECTORIES):
             raise HyqError(_abi.HYQ_E_UNSUPPORTED,
                            "GpuNoisySim: method %d not in {PTM_PAULI, SUPEROP_2N, TRAJECTORIES}" % self._opts.method)
+        self.device_id = _require_device(did, "GpuNoisySim")
         self._hw = hw
-        self.device_id = did
         cb = _abi.COMPILER_RUN_ADDR if compiler is not None else None
         ch = compiler.handle if compiler is not None else None
-        super().__init__(lib.hyq_sim_gpu_noisy_new(hw.ptr, byref(self._opts), cb, ch, did,
-                                                   _abi.check_int("seed", seed, 0, U64)),
+        super().__init__(lib.hyq_sim_gpu_noisy_new(hw.ptr, byref(self._opts), cb, ch, did, sd),
                          "hyq_sim_gpu_noisy_new", (compiler,) if compiler is not None else ())

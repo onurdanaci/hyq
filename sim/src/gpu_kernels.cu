@@ -915,6 +915,9 @@ struct hyq_gpu_ctx {
     size_t total = 0;
     uint64_t limit = 0;
     int kind = 0, n = 0;
+    // the running twirl sum in acc (r021a polemos BLOCKER-01): what smp == 0 sized it for and the last sample added;
+    // kind == 0 means no sum is open. A later sample must match all of it before anything touches acc.
+    struct { int kind = 0, n = 0, ns = 0, smp = -1; uint64_t m = 0; } accst;
     bool sv_cdf = false;
     uint64_t sv_nch = 0;
     std::string err;
@@ -935,6 +938,7 @@ int gfail(hyq_gpu_ctx *g, int code, const std::string &m) { g->err = m; return c
 int cufail(hyq_gpu_ctx *g, cudaError_t e, const char *what) {
     cudaGetLastError();  // clear a non-sticky error so the context stays usable
     g->kind = 0;
+    g->accst.kind = 0;
     return gfail(g, e == cudaErrorMemoryAllocation ? HYQ_E_MEMORY : HYQ_E_BACKEND,
                  std::string("CUDA ") + what + ": " + cudaGetErrorString(e));
 }
@@ -1330,17 +1334,28 @@ int hyq_gpu_accumulate(hyq_gpu_ctx *g, int32_t smp, int32_t ns) {
     DevGuard dg(g->dev);
     const uint64_t m = g->kind == HYQ_GPU_ST_PTM ? 1ull << (2 * g->n) : 2ull << (2 * g->n);
     const int kind = g->kind, n = g->n;
+    if (g->main.cap < m * sizeof(double)) { g->accst.kind = 0; return gfail(g, HYQ_E_ARG, "accumulate: state buffer smaller than the state"); }
     if (smp == 0) {
+        g->accst.kind = 0;
         RC(grow(g, g->acc, m * sizeof(double), "twirl accumulator"));
         CK(cudaMemcpyAsync(g->acc.p, g->main.p, m * sizeof(double), cudaMemcpyDeviceToDevice, g->st), "accumulate copy");
+        g->accst.kind = kind; g->accst.n = n; g->accst.ns = ns; g->accst.smp = 0; g->accst.m = m;
     } else {
+        if (g->accst.kind != kind || g->accst.n != n || g->accst.ns != ns || g->accst.smp != smp - 1 || g->accst.m != m ||
+            !g->acc.p || g->acc.cap < m * sizeof(double)) {
+            g->accst.kind = 0;
+            return gfail(g, HYQ_E_ARG, "accumulate: twirl sample does not continue the open sum (engine, qubit count, "
+                                       "sample count and order must match sample 0)");
+        }
         k_add<<<nblk(m), TPB, 0, g->st>>>(static_cast<double *>(g->acc.p), static_cast<const double *>(g->main.p), m);
         CKL("k_add");
+        g->accst.smp = smp;
     }
     if (smp == ns - 1) {
         k_div<<<nblk(m), TPB, 0, g->st>>>(static_cast<double *>(g->acc.p), m, (double)ns);
         CKL("k_div");
         std::swap(g->main, g->acc);
+        g->accst.kind = 0;
     }
     CK(cudaStreamSynchronize(g->st), "accumulate");
     g->kind = kind; g->n = n;

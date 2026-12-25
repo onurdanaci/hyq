@@ -8,7 +8,10 @@
  *   G3  PTM / SUPEROP / NATIVE_SV HYQ_COUNTS bitwise equal to the CPU engine; TRAJECTORIES bitwise deterministic
  *       across repeats, backends and batch sizes, and within 3.5 sigma of the exact SUPEROP_2N moments at 4096 shots
  *   G4  hyq_gpu__set_vram_limit_for_test -> HYQ_E_MEMORY + recovery on all four engines; live 26Q statevectors
- *       until the device is full -> HYQ_E_MEMORY, free one -> recovery
+ *       until the device is full -> HYQ_E_MEMORY, free one -> recovery (array sized from the free VRAM)
+ *   R1  (r021a polemos BLOCKER-01) a compile_fn whose twirl instances differ in active qubits or layout ->
+ *       HYQ_E_BACKEND on PTM_PAULI / SUPEROP_2N / TRAJECTORIES, GPU and CPU, backend still usable; the device twirl
+ *       accumulator refuses a sample that does not continue the open sum (qubit count, engine, order)
  * `test_gpu memcheck` runs reduced sizes for compute-sanitizer (no live 26Q). */
 #define _POSIX_C_SOURCE 200809L /* clock_gettime */
 #include "hyq/gpu.h"
@@ -19,6 +22,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#include "../src/sim_gpu_iface.h" /* R1 drives the device accumulator directly */
 
 int hyq_gpu__set_vram_limit_for_test(hyq_backend *b, uint64_t bytes);
 int hyq_sim__debug_counts(const hyq_backend *b, int32_t out[4]);
@@ -610,15 +615,26 @@ static void test_vram(void) {
     if (g_memcheck) return;
     /* (b) live: 26Q statevectors (1 GiB each) until the device is full, then free one and retry */
     {
-        hyq_backend *bs[8]; int nb = 0, first_fail = -1, rc[8]; hyq_pauli zz; hyq_observable ob; double t0, t1, mean = 0;
-        hyq_op gh[26]; hyq_item it; hyq_request rq; const hyq_reply *rp;
+        hyq_backend **bs; int nb = 0, first_fail = -1, *rc, maxb; hyq_pauli zz; hyq_observable ob; double t0, t1, mean = 0;
+        hyq_op gh[26]; hyq_item it; hyq_request rq; const hyq_reply *rp; hyq_gpu_info inf;
+        /* polemos MEDIUM-01: enough slots to exhaust this device (1 GiB per 26Q state, + 3), not a fixed 8 */
+        memset(&inf, 0, sizeof(inf));
+        if (hyq_gpu_query(0, &inf) != HYQ_OK) { CHECK(0, "query for the live test"); return; }
+        maxb = (int)(inf.free_vram_bytes >> 30) + 3;
+        if (maxb > 64) {
+            printf("G4 live: %.1f GiB free - live 26Q exhaustion skipped (> 60 GiB); the budget test above covers HYQ_E_MEMORY\n",
+                   (double)inf.free_vram_bytes / 1073741824.0);
+            return;
+        }
+        bs = calloc((size_t)maxb, sizeof(*bs)); rc = calloc((size_t)maxb, sizeof(*rc));
+        if (!bs || !rc) { free(bs); free(rc); CHECK(0, "alloc"); return; }
         for (i = 0; i < 26; ++i) { memset(&gh[i], 0, sizeof(gh[i])); gh[i].gate = i ? HYQ_CX : HYQ_H; gh[i].q[0] = i ? i - 1 : 0; gh[i].q[1] = i; }
         c.id = 9300; c.nqubits = 26; c.nparams = 0; c.ops = gh; c.nops = 26;
         zz.x = 0; zz.z = 1ull | (1ull << 25); zz.coeff = 1.0; ob.nterms = 1; ob.terms = &zz;
         memset(&it, 0, sizeof(it)); memset(&rq, 0, sizeof(rq));
         it.circuit = &c; it.kind = HYQ_AVERAGES; it.fold = 1; it.nobs = 1; it.obs = &ob;
         rq.id = 1; rq.nitems = 1; rq.items = &it;
-        for (i = 0; i < 8; ++i) {
+        for (i = 0; i < maxb; ++i) {
             bs[i] = hyq_sim_gpu_noiseless_new(HYQ_SIM_NATIVE_SV, 0, 1);
             if (!bs[i]) break;
             ++nb;
@@ -639,6 +655,90 @@ static void test_vram(void) {
             if (s == 0) printf("G4 live recovery: freed one state, the failed backend now runs: <Z0 Z25> = %.12f\n", rp->results[0].mean[0]);
         }
         for (i = 0; i < nb; ++i) if (bs[i]) bs[i]->destroy(bs[i]->self);
+        free(bs); free(rc);
+    }
+}
+
+/* ------------------------------------------------------------------ R1: twirl instances must share act + layout */
+typedef struct { mock_t m; int mode, have; uint64_t first; } vmock_t;  /* mode 1: extra active qubit, 2: layout swap */
+static int vary_cb(void *self, const hyq_circuit *body, const hyq_circuit *tail, int32_t fold, uint64_t inst, const hyq_native **out) {
+    vmock_t *v = (vmock_t *)self;
+    const int s = mock_cb(&v->m, body, tail, fold, inst, out);
+    if (s < 0 || !v->mode) return s;
+    if (!v->have) { v->have = 1; v->first = inst; }
+    if (inst == v->first) return s;
+    if (v->mode == 1) {  /* a gate on a physical qubit the circuit never touches: the active set grows by one */
+        hyq_angle a[3]; const double one[3] = {1, 1, 1};
+        memset(a, 0, sizeof(a)); a[0].param = a[1].param = a[2].param = -1;
+        mock_emit(&v->m, HYQ_X, v->m.np - 1, -1, a, one, 0, 0u, 0.0);
+        v->m.nat.nops = v->m.nops; v->m.nat.nangles = v->m.nang;
+    } else {             /* same active qubits, logical qubits 0 and 1 swapped */
+        const int32_t t = v->m.layout[0]; v->m.layout[0] = v->m.layout[1]; v->m.layout[1] = t;
+    }
+    return s;
+}
+static void test_twirl_shape(void) {
+    static hyq_op ops[64];
+    static const int methods[3] = {HYQ_SIM_PTM_PAULI, HYQ_SIM_SUPEROP_2N, HYQ_SIM_TRAJECTORIES};
+    double th[NPAR] = {0.4, -0.3, 0.2}, ma[NOBS];
+    hyq_circuit c; int mode, mi, gpu, s, rejected = 0, recovered = 0;
+    vmock_t v;
+    memset(&v, 0, sizeof(v));
+    mock_init(&v.m, 5, 0); v.m.twirl = 1;
+    dev_build(&g_dev, 5, 0);
+    build_obs(4, 1);
+    c.nqubits = 4; c.nparams = NPAR; c.ops = ops; c.nops = rand_circ(ops, 16, 4, 0);
+    for (mode = 1; mode <= 2; ++mode)
+        for (mi = 0; mi < 3; ++mi)
+            for (gpu = 0; gpu < 2; ++gpu) {
+                hyq_sim_options o; hyq_backend *b;
+                hyq_sim_options_init(&o); o.method = methods[mi]; o.twirl_samples = 2; o.cp_policy = HYQ_CP_CLIP_AER;
+                b = gpu ? hyq_sim_gpu_noisy_new(&g_dev.hw, &o, vary_cb, &v, 0, 5) : hyq_sim_noisy_new(&g_dev.hw, &o, vary_cb, &v, 5);
+                CHECK(b != NULL, "R1 ctor");
+                if (!b) continue;
+                v.mode = mode; v.have = 0;
+                c.id = 9500 + (uint64_t)(100 * mode + 10 * mi + gpu);
+                s = run_avg(b, &c, NULL, th, 1, methods[mi] == HYQ_SIM_TRAJECTORIES ? 64 : 0, 1, ma, NULL, NOBS, NULL);
+                CHECK(s == HYQ_E_BACKEND && strstr(b->error(b->self), "twirl instances disagree"),
+                      "R1 mode %d method %d %s: got %d (%s)", mode, methods[mi], gpu ? "GPU" : "CPU", s, b->error(b->self));
+                rejected += s == HYQ_E_BACKEND;
+                v.mode = 0; c.id += 50;  /* a fresh circuit id: the rejected plans stay cached under the old one */
+                s = run_avg(b, &c, NULL, th, 1, methods[mi] == HYQ_SIM_TRAJECTORIES ? 64 : 0, 2, ma, NULL, NOBS, NULL);
+                CHECK(s == 0, "R1 mode %d method %d %s: backend usable afterwards: %d (%s)", mode, methods[mi], gpu ? "GPU" : "CPU", s, b->error(b->self));
+                recovered += s == 0;
+                b->destroy(b->self);
+            }
+    mock_free(&v.m);
+    /* the device accumulator on its own: a sample must continue the open sum, else HYQ_E_ARG before any kernel */
+    {
+        hyq_gpu_ctx *g = NULL; int32_t ps = 0; int ok = 0, nchk = 0;
+        if (hyq_gpu_ctx_create(0, &g) != HYQ_OK || !g) { CHECK(0, "R1 ctx"); return; }
+#define ACC(expect, ...) do { ++nchk; s = (__VA_ARGS__); ok += s == (expect); CHECK(s == (expect), "R1 accumulator step %d: %d (%s)", nchk, s, hyq_gpu_ctx_error(g)); } while (0)
+        /* PTM 3Q sample 0, then a 4Q "sample 1": the old code added 4^4 doubles into a 4^3-double accumulator */
+        ACC(HYQ_OK, hyq_gpu_ptm_run(g, 3, NULL, 0, NULL, 0, &ps)); ACC(HYQ_OK, hyq_gpu_accumulate(g, 0, 2));
+        ACC(HYQ_OK, hyq_gpu_ptm_run(g, 4, NULL, 0, NULL, 0, &ps)); ACC(HYQ_E_ARG, hyq_gpu_accumulate(g, 1, 2));
+        /* sample 1 with no open sum (the failure above closed it) */
+        ACC(HYQ_OK, hyq_gpu_ptm_run(g, 3, NULL, 0, NULL, 0, &ps)); ACC(HYQ_E_ARG, hyq_gpu_accumulate(g, 1, 2));
+        /* engine switch PTM -> SUPEROP inside a sum, and a sample-count change */
+        ACC(HYQ_OK, hyq_gpu_ptm_run(g, 3, NULL, 0, NULL, 0, &ps)); ACC(HYQ_OK, hyq_gpu_accumulate(g, 0, 3));
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 3, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_E_ARG, hyq_gpu_accumulate(g, 1, 3));
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 2, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_OK, hyq_gpu_accumulate(g, 0, 3));
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 2, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_E_ARG, hyq_gpu_accumulate(g, 1, 4));
+        /* skipped sample (0 then 2) */
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 2, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_OK, hyq_gpu_accumulate(g, 0, 3));
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 2, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_E_ARG, hyq_gpu_accumulate(g, 2, 3));
+        /* a well-formed 3-sample sum still works afterwards: mean of three |0><0| states is |0><0| */
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 2, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_OK, hyq_gpu_accumulate(g, 0, 3));
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 2, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_OK, hyq_gpu_accumulate(g, 1, 3));
+        ACC(HYQ_OK, hyq_gpu_superop_run(g, 2, NULL, 0, NULL, NULL, NULL, 0, &ps)); ACC(HYQ_OK, hyq_gpu_accumulate(g, 2, 3));
+        {
+            double z = 0; ACC(HYQ_OK, hyq_gpu_expect(g, 0, 1, &z));
+            CHECK(fabs(z - 1.0) < 1e-15, "R1 accumulated |0><0|: <Z0> = %.17g", z);
+        }
+#undef ACC
+        hyq_gpu_ctx_destroy(g);
+        printf("R1 twirl shape guard: %d/12 varying-act/layout runs -> HYQ_E_BACKEND (GPU + CPU x PTM/SUPEROP/TRAJ), %d/12 usable after; "
+               "device accumulator %d/%d steps as expected\n", rejected, recovered, ok, nchk);
     }
 }
 
@@ -651,6 +751,7 @@ int main(int argc, char **argv) {
         test_noisy_large();
         test_traj();
         test_traj_batches();
+        test_twirl_shape();
         test_vram();
     }
     printf("test_gpu%s: %ld checks, %d failures (%.1f s)\n", g_memcheck ? " [memcheck sizes]" : "", g_checks, g_fail, now_s() - t0);
