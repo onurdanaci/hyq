@@ -9,8 +9,14 @@ Walkable noun, verb, and change-impact graph for `hyq`. Source code in `include/
 | Pauli twirling (15-rate Pauli channel, NOT depol) | `HYQ_OP_FLAG_TWIRL_2Q` -> monomial `kind=2` op (`include/hyq/device.h`, `seed/pauli_engine.cpp`) |
 | Direct `<H>` classical cheat (`O(M)` PTM lookup) | `HYQ_AVERAGES` with `shots == 0` -> `HYQ_FLAG_EXACT` (`include/hyq/core.h`) |
 | $k$-qubit L2 cache blocking + 8-wide outer SIMD | `hyq_sim_options.cache_block_qubits` (`include/hyq/sim.h`, `seed/pauli_engine.cpp`) |
-| Helstrom / tailored $n$-copy swap-test kernel | `HYQ_KERNEL_SWAP_CLASSIFIER` measuring $\langle Z_a Z_l \rangle$ (`include/hyq/alg.h`) |
+| Helstrom / tailored $n$-copy swap-test kernel | `HYQ_KERNEL_SWAP_CLASSIFIER` (`include/hyq/alg.h`), `hyq_prim_helstrom_classifier_new` (`include/hyq/primitives.h`), `HYQ_QKERNEL_EXT_HELSTROM` (`include/hyq/ansatz.h`) |
 | Checkpoint / QPU resume | `hyq_record_new` + `hyq_replay_new` (`core/src/wrappers.c`) |
+| Content-hashed owned circuit (ASLR-safe, Trap #49) | `hyq_owned_circuit` (`include/hyq/primitives.h`, `alg/src/primitives.c`) |
+| Pre-fused calibration cache / `hardware.json` bundle | `hyq_cal_bundle` (`include/hyq/cal.h`, `cal/src/cal_internal.h`) |
+| CPU-stubbed CUDA backend vtables | `hyq_sim_gpu_noiseless_new` / `hyq_sim_gpu_noisy_new` (`include/hyq/gpu.h`, `sim/src/gpu_stub.c`) |
+| Classical-shadow CSR store & collector | `hyq_shadow_data` / `hyq_shadow_collect` (`include/hyq/shadows.h`, `py/hyq/shadows.py`) |
+| In-loop circuit snapshot tap vs standalone pre-run peek | `CircuitTap` (`py/hyq/tap.py:109`) vs `peek_circuits` (`py/hyq/tap.py:216`) |
+| QAOA runner vs circuit builder | `hyq_qaoa_new` (`include/hyq/qaoa.h`) vs `hyq_ansatz_qaoa_new` (`include/hyq/ansatz.h`) |
 
 ## Where to go
 

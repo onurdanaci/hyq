@@ -6,7 +6,21 @@ Open the cards listed below **before** editing any file on the left.
 |---|---|---|
 | `include/hyq/core.h` or `py/` `ctypes` structs | [hyq-core-vtables](../objects/abi/hyq-core-vtables.md), [hyq-run-loop](../processes/hyq-run-loop.md) | Requires approved proposal after Phase 0 freeze |
 | `include/hyq/device.h`, `compile/`, `sim/`, or `hardware_configs/` | [hyq-hardware](../objects/device/hyq-hardware.md) | `core/`, `opt/`, `alg/` |
+| `include/hyq/cal.h` or `cal/src/*` | [hyq-cal-bundle](../objects/device/hyq-cal-bundle.md), [hyq-hardware](../objects/device/hyq-hardware.md) | `core/`, `opt/`, `alg/` (plus serialized `gates.hyqcal` format) |
+| `include/hyq/gpu.h`, `sim/src/gpu_{kernels.cu,stub.c}`, or `py/hyq/gpu.py` | [hyq-gpu-backend](../objects/device/hyq-gpu-backend.md), [hyq-run-loop](../processes/hyq-run-loop.md) | `core/`, `opt/`, `alg/`, `cal/` (`HyqGpuInfo` fixed 176-byte LP64 layout) |
+| `include/hyq/qaoa.h`, `alg/src/qaoa.c`, `py/hyq/algorithms.py`, or `py/tests/test_qaoa.py` | [hyq-qaoa](../objects/abi/hyq-qaoa.md), [hyq-core-vtables](../objects/abi/hyq-core-vtables.md) | `core/`, `compile/`, `sim/`, `cal/` |
+| `include/hyq/shadows.h`, `alg/src/shadows.c`, or `py/hyq/shadows.py` | [hyq-shadows](../objects/abi/hyq-shadows.md), [hyq-run-loop](../processes/hyq-run-loop.md) | `core/`, `compile/`, `sim/`, `cal/` (also feeds `qkernel_ext.c` `PQK_SHADOW`) |
+| `include/hyq/primitives.h`, `alg/src/primitives.c`, or `py/hyq/primitives.py` | [hyq-primitives](../objects/abi/hyq-primitives.md), [hyq-core-vtables](../objects/abi/hyq-core-vtables.md) | `core/`, `compile/`, `sim/`, `cal/` (also feeds `ansatz.c`, `qkernel_ext.c`) |
+| `include/hyq/ansatz.h`, `alg/src/{ansatz,qkernel_ext,vqls}.c`, or `py/hyq/ansatz.py` | [hyq-ansatz](../objects/abi/hyq-ansatz.md), [hyq-primitives](../objects/abi/hyq-primitives.md), [hyq-shadows](../objects/abi/hyq-shadows.md) | `core/`, `compile/`, `sim/`, `cal/` |
 | `core/src/hyq_run.c` or `core/src/wrappers.c` | [hyq-run-loop](../processes/hyq-run-loop.md) | `compile/`, `opt/` |
+| Adding/renaming any `alg/src/*.c` file | **4-way build registration:** update `alg/CMakeLists.txt` (`hyq_alg`), root `CMakeLists.txt` (`hyq_shared`), root `Makefile:56` (`UNIFIED_C_SRCS`), and `alg/Makefile:8` (`ALG_SRC`) | Leaving one out causes missing symbols in `libhyq.{dylib,so}` / `py/hyq` or standalone `hyq_alg` tests |
+
+## Cross-Cutting Trap Invariants to Preserve
+
+- **Trap #38 (`py/hyq/backends.py:27` `Handle._retain` / `_release`):** Borrow-count every wrapped C handle so `.close()` defers C `destroy()` until `_borrowers == 0`; validate Python sequence lengths before lengthless C pointer args and range-check `0 <= v <= UINT64_MAX` (rejecting `bool`).
+- **Trap #49 (ASLR-invariant `hyq_circuit.id`):** Never mix raw heap pointers `(uintptr_t)self` into `hyq_circuit.id`; scrub unused angle slots (`param = -1, scale = shift = 0`) and canonicalize `-0.0 -> +0.0` (`alg/src/primitives.c:34`).
+- **Trap #50 (twirl-shape & GPU accumulator checks):** Enforce `act == act0 && layout == layout0` (`TwirlShape::same`, `sim/src/hyq_sim.cpp:1109`) across every twirl sample before state accumulation; keep multi-call `hyq_gpu_accumulate` (`sim/src/sim_gpu_iface.h:96`) sequence- and shape-checked.
+- **Trap #51 (degree-2 U-statistic variance collapse):** In `hyq_shadow_purity` (`alg/src/shadows.c:1143`, `alg/src/shadows.c:1150`) and shared-basis overlap, return `INFINITY` at `S < 3, K == 1`, fall back to between-block variance when `K >= 2 && S < 3 * K`, and apply Sen/Hoeffding leave-one-setting-out jackknife scaling `(n - 1) / (n (n - 2)^2)` for `nb >= 3`.
 
 ## External Consumers Pointing Into This Repo
 - **Antigravity VS Code** reads `AGENTS.md`, `.agents/skills/icm-architect/`, and `agent_notebook/rounds/`.
