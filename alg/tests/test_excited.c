@@ -452,7 +452,7 @@ static void test_ssvqe(void) {
     uint64_t bs_dup[2] = {1, 1}, bs_big[2] = {0, 8};
     H.terms = ht; H.nterms = heis(n, 1.0, 0.7, 0.3, ht);
     spectrum(&H, n, ev);
-    CHECK(hyq_ansatz_ry_cz_new(n, 8, 0, &ans) == HYQ_OK, "ansatz (8 bonds: SSVQE needs one unitary for 3 states)");
+    CHECK(hyq_ansatz_ry_cz_new(n, 12, 0, &ans) == HYQ_OK, "ansatz (12 bonds: SSVQE needs one unitary for 3 states)");
     A = hyq_owned_circuit_get(ans);
     for (i = 0; i < (size_t)A->nparams; ++i) x0[i] = srnd(0.5);
     hyq_cmaes_options_init(&co); co.max_evals = 20000; co.seed = 3;

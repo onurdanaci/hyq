@@ -338,14 +338,21 @@ def gate_variational() -> None:
     r = hyq.run(alg, be)
     err = max(abs(a - b) for a, b in zip(r.values[:3], ev[:3]))
     check(err < 2e-3, "VQD with borrowed CMA-ES optimizers err %.2e" % err)
-    # SSVQE weights [3, 2, 1]
+    # SSVQE weights [3, 2, 1]: one unitary must map |0>, |1>, |2> onto v0, v1, v2 -> 12 bonds (8 stalls on 1-2 of 6
+    # seeds on both libm's); seed scan over 3 CMA-ES starts
     t0 = time.perf_counter()
-    opt = CMAES([RNG.uniform(-0.5, 0.5) for _ in range(U.nparams)], max_evals=20000, seed=3)
-    r = hyq.run(hx.SSVQE(U, H, opt, weights=[3, 2, 1], n_states=3), be)
-    E = r.values[:3]
-    err = max(abs(a - b) for a, b in zip(E, ev[:3]))
-    check(err < 2e-3 and E[0] < E[1] < E[2], "SSVQE w=[3,2,1]: E0 < E1 < E2 within %.2e < 2e-3 (%s)" % (err, E))
-    print("  SSVQE w=[3,2,1] err %.1e (%.2f s)" % (err, time.perf_counter() - t0))
+    U12 = hyq.ry_cz(n, nbonds=12)
+    errs = []
+    for seed in (1, 2, 3):
+        R = random.Random(seed)
+        opt = CMAES([R.uniform(-0.5, 0.5) for _ in range(U12.nparams)], max_evals=20000, seed=seed)
+        r = hyq.run(hx.SSVQE(U12, H, opt, weights=[3, 2, 1], n_states=3), be)
+        E = r.values[:3]
+        errs.append(max(abs(a - b) for a, b in zip(E, ev[:3])))
+        check(E[0] < E[1] < E[2] and len(r.values) == 3 + U12.nparams, "SSVQE seed %d: E0 < E1 < E2 (%s), layout [E, theta*]" % (seed, E))
+    check(max(errs) < 2e-3, "SSVQE w=[3,2,1]: E0..E2 within %.2e < 2e-3 over 3 seeds" % max(errs))
+    print("  SSVQE w=[3,2,1] worst err %.1e over 3 seeds (%.2f s)" % (max(errs), time.perf_counter() - t0))
+    opt = CMAES([0.0] * U.nparams, max_evals=10)
     # weights [2, 2] refused in Python and in C
     check(raises(ValueError, hx.SSVQE, U, H, opt, weights=[2, 2], n_states=2) is not None, "SSVQE weights [2, 2] -> ValueError")
     o = hx.HyqSsvqeOptions()
@@ -432,13 +439,15 @@ def gate_gpu() -> None:
     ops = [obs([(0, 0, 1.0)]), obs(Hn), obs(obs_mul(Hn, Hn, n))]
     U = hyq.ry_cz(3, nbonds=8)
     H3 = obs(h3())
+    row0 = [RNG.uniform(-1, 1) for _ in range(U.nparams)]  # fixed points: optimizer trajectories are not compared
+    row1 = [v + 0.3 for v in row0]
     worst = 0.0
     with NoiselessSim(_abi.HYQ_SIM_NATIVE_SV, 0, 13) as bc, GpuNoiselessSim(_abi.HYQ_SIM_NATIVE_SV, 0, 13) as bg:
         for mk in (lambda: hx.QSE(ref, H, ops, n_states=3), lambda: hx.NOQKD(sts, H, n_states=3),
-                   lambda: hx.VQD(U, H3, n_states=2, overlap="swap_test", max_evals_per_state=200)):
+                   lambda: hx.VQD(U, H3, n_states=2, overlap="swap_test", max_evals_per_state=2, init_thetas=[row0, row1])):
             a, g = hyq.run(mk(), bc).values, hyq.run(mk(), bg).values
             worst = max(worst, max(abs(u - v) for u, v in zip(a, g)))
-    check(worst < 1e-9, "GpuNoiselessSim QSE / NO-QKD / VQD == CPU (worst %.2e)" % worst)
+    check(worst < 1e-9, "GpuNoiselessSim QSE / NO-QKD / VQD (fixed points) == CPU (worst %.2e)" % worst)
     print("  GPU: QSE / NO-QKD / VQD parity worst |d| %.2e" % worst)
 
 
