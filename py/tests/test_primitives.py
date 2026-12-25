@@ -300,6 +300,18 @@ def gate_errors() -> None:
     e = raises(HyqError, hyq.eval_swap_test, big, big, rb, theta=[1e308, 0.1])
     check(e is not None and e.rc == _abi.HYQ_E_NUMERIC, "Trap #48: non-finite bound angle -> HYQ_E_NUMERIC")
     check(raises(ValueError, hyq.eval_swap_test, P, P, rb, theta=[float("nan")] * 12) is not None, "NaN theta -> ValueError")
+    # r022a Re-Strike #1, BLOCKER-01 (Trap #47): enums / flags never coerce bool, float or strings
+    for bad in (True, False, 0.0, 1.0):
+        check(raises(TypeError, hyq.hadamard_unitary, P, U, bad) is not None, "imag_part=%r -> TypeError" % (bad,))
+        check(raises(TypeError, hyq.eval_overlap, P, P, rb, mode=bad, theta=TH_A + TH_A) is not None, "mode=%r -> TypeError" % (bad,))
+    check(hyq.hadamard_unitary(P, U, hp.HYQ_PRIM_IMAG).nqubits == 4, "integer imag_part constant still accepted")
+    for bad in ("false", 1, None):
+        check(raises(TypeError, hyq.eval_destructive_swap, P, P, rb, theta=TH_A + TH_A, shots=100, use_averages=bad) is not None,
+              "use_averages=%r -> TypeError" % (bad,))
+    # NON-BLOCKING-01: OwnedCircuit is a Handle (closed / context manager)
+    with hyq.swap_test(P, P) as oc:
+        check(not oc.closed and oc.nqubits == 7, "OwnedCircuit usable inside with")
+    check(oc.closed and raises(ValueError, lambda: oc.ptr) is not None and repr(oc) == "OwnedCircuit(closed)", "OwnedCircuit closed after with")
     two = hyq.Circuit(2)
     two.h(0)
     three = hyq.Circuit(3)

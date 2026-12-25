@@ -407,6 +407,13 @@ static void test_swaps(void) {
 
 /* --------------------------------------------------------------- 4. parity helper, ids, validation, Trap #48 */
 static void test_validation(void) {
+    /* r022a Re-Strike #1 MEDIUM-01: unused non-finite theta -> E_NUMERIC on every backend; exact struct_size */
+    { circ_t A, B; double th[3] = {0.3, NAN, 0.1}; hyq_prim_value pv; hyq_prim_eval_options eo; hyq_op o;
+      cinit(&A, 1, 2, 0xA11); o = mk(HYQ_RY, 0, -1); o.a[0].param = 0; o.a[0].scale = 1.0; cput(&A, o);
+      cinit(&B, 1, 1, 0xB22); o = mk(HYQ_RX, 0, -1); o.a[0].param = 0; o.a[0].scale = 1.0; cput(&B, o);
+      CHECK(hyq_prim_eval_overlap(&A.c, &B.c, HYQ_OVERLAP_CTRL_BOTH, th, g_be, NULL, &pv) == HYQ_E_NUMERIC, "NaN in an unused theta slot -> HYQ_E_NUMERIC");
+      th[1] = 0.0; hyq_prim_eval_options_init(&eo); eo.struct_size += 8;
+      CHECK(hyq_prim_eval_overlap(&A.c, &B.c, HYQ_OVERLAP_CTRL_BOTH, th, g_be, &eo, &pv) == HYQ_E_ARG, "eval options struct_size larger than sizeof refused"); }
     circ_t A, B, bad;
     hyq_owned_circuit *o = NULL, *o2 = NULL;
     hyq_prim_value v;

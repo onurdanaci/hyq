@@ -240,6 +240,7 @@ int hyq_shadow_from_counts(int32_t nqubits, size_t n_snapshots, uint64_t reps, c
 
 int hyq_shadow_data_info(const hyq_shadow_data *d, hyq_shadow_info *out) {
     if (!d || !out) return HYQ_E_ARG;
+    if (out->struct_size != 0 && out->struct_size != sizeof(*out)) return HYQ_E_ARG; /* 0 or exact (MEDIUM-01) */
     memset(out, 0, sizeof(*out));
     out->struct_size = sizeof(*out);
     out->nqubits = d->n; out->flags = d->flags; out->n_snapshots = d->S; out->reps = d->reps; out->nnz = d->nnz;
@@ -296,6 +297,13 @@ static int cl_next(void *self, const hyq_request **out) {
     if (!out) return cl_fail(c, HYQ_E_ARG, "hyq_shadow_collector: next(out == NULL)");
     if (c->awaiting) { *out = &c->req; return HYQ_NEED_DATA; }
     if (!c->angles_ok) { /* Trap #48: every bound angle finite before the first request */
+        for (i = 0; i < (size_t)(c->circ.nparams > 0 ? c->circ.nparams : 0); ++i) /* unused params too (MEDIUM-01):
+                                                                     every backend refuses a non-finite theta alike */
+            if (!isfinite(c->theta[i])) {
+                char m[160];
+                snprintf(m, sizeof(m), "hyq_shadow_collector: theta[%lu] is not finite", (unsigned long)i);
+                return cl_fail(c, HYQ_E_NUMERIC, m);
+            }
         for (i = 0; i < c->circ.nops; ++i) {
             const hyq_op *op = &c->cops[i];
             int a;
@@ -498,7 +506,7 @@ hyq_alg *hyq_shadow_collector_new(const hyq_circuit *circuit, const double *thet
     if (!cl_check_circuit(circuit, theta)) return NULL;
     hyq_shadow_collect_options_init(&o);
     if (opts) {
-        if (opts->struct_size < sizeof(o)) return NULL;
+        if (opts->struct_size != sizeof(o)) return NULL; /* exact size (MEDIUM-01) */
         o = *opts;
         o.struct_size = sizeof(o);
     }
@@ -522,6 +530,10 @@ hyq_alg *hyq_shadow_collector_new(const hyq_circuit *circuit, const double *thet
     if (circuit->nops) memcpy(c->cops, circuit->ops, circuit->nops * sizeof(hyq_op));
     for (i = 0; i < circuit->nops; ++i) { /* scrub unused angle slots (Trap #35) */
         int a;
+        for (a = 0; a < cl_nang(c->cops[i].gate); ++a) {
+            c->cops[i].a[a].reserved = 0;
+            if (c->cops[i].a[a].param < 0) { c->cops[i].a[a].param = -1; c->cops[i].a[a].scale = 0.0; } /* NaN scale of a constant angle */
+        }
         for (a = cl_nang(c->cops[i].gate); a < 3; ++a) { c->cops[i].a[a].param = -1; c->cops[i].a[a].scale = 0.0; c->cops[i].a[a].shift = 0.0; }
     }
     if (circuit->nparams > 0) memcpy(c->theta, theta, (size_t)circuit->nparams * sizeof(double));
@@ -659,7 +671,7 @@ static int sh_est_setup(const hyq_shadow_data *d, const hyq_shadow_est_options *
     int32_t q;
     hyq_shadow_est_options_init(&o);
     if (opts) {
-        if (opts->struct_size < sizeof(o)) return HYQ_E_ARG;
+        if (opts->struct_size != sizeof(o)) return HYQ_E_ARG; /* exact size (MEDIUM-01) */
         o = *opts;
     }
     if (o.mom_k < 1 || (size_t)o.mom_k > d->S) return HYQ_E_ARG;
@@ -1091,9 +1103,22 @@ static int sh_check_mask(const hyq_shadow_data *d, uint64_t mask) {
     return (mask != 0 && (mask & ~sh_lowmask(d->n)) == 0) ? HYQ_OK : HYQ_E_ARG;
 }
 
+/* Variance of the block-mean estimate for the degree-2 U-statistics (r022a Re-Strike #1, BLOCKER-02):
+   between-block variance sum_b (U_b - mean U)^2 / (K (K - 1)) whenever a block is too small for a within-block
+   estimate (within-block deviations vanish identically at n_b = 2), otherwise per-block jackknife variances V_b
+   combined as sum_b V_b / K^2. INFINITY when no variance information exists. */
+static double sh_between_var(const double *bm, size_t K) {
+    double m = 0.0, v = 0.0; size_t b;
+    if (K < 2) return INFINITY;
+    for (b = 0; b < K; ++b) m += bm[b];
+    m /= (double)K;
+    for (b = 0; b < K; ++b) v += (bm[b] - m) * (bm[b] - m);
+    return v / ((double)K * (double)(K - 1));
+}
+
 int hyq_shadow_purity(const hyq_shadow_data *d, uint64_t subsys_mask, int32_t mom_k, hyq_shadow_estimate *out) {
     sh_pow pw;
-    double *bm, *h1, zeta = 0.0;
+    double *bm, *h1, vj = 0.0;
     size_t K, b, s, t;
     uint64_t pairs = 0;
     if (!d || !out || mom_k < 1) return HYQ_E_ARG;
@@ -1115,9 +1140,15 @@ int hyq_shadow_purity(const hyq_shadow_data *d, uint64_t subsys_mask, int32_t mo
             }
         bm[b] = acc / (0.5 * (double)nb * (double)(nb - 1));
         pairs += (uint64_t)nb * (uint64_t)(nb - 1) / 2;
-        for (s = lo; s < hi; ++s) { h1[s] = h1[s] / (double)(nb - 1) - bm[b]; zeta += h1[s] * h1[s]; }
+        if (nb >= 3) { /* Sen / Hoeffding jackknife of one block: 4 (n - 1) / (n (n - 2)^2) sum_s (hbar_s - U_b)^2 */
+            const double n = (double)nb; double ss = 0.0;
+            for (s = lo; s < hi; ++s) { const double dv = h1[s] / (n - 1.0) - bm[b]; ss += dv * dv; }
+            vj += 4.0 * (n - 1.0) / (n * (n - 2.0) * (n - 2.0)) * ss;
+        }
     }
-    out->var_mean = d->S > 1 ? 4.0 * (zeta / (double)(d->S - 1)) / (double)d->S : INFINITY;
+    if (d->S < 3) out->var_mean = INFINITY;                                   /* one pair: no variance information */
+    else if (K >= 2 && d->S < 3 * K) out->var_mean = sh_between_var(bm, K);   /* some block has n_b = 2 */
+    else out->var_mean = vj / ((double)K * (double)K);
     out->mean = sh_median(bm, K);
     out->hits = pairs;
     out->flags = d->flags;
@@ -1146,14 +1177,14 @@ int hyq_shadow_renyi2(const hyq_shadow_data *d, uint64_t subsys_mask, int32_t mo
         out->s2_bits = INFINITY;
         return HYQ_E_NUMERIC;
     }
-    out->s2_bits = -log2(out->purity_used);
+    out->s2_bits = out->purity_used >= 1.0 ? 0.0 : -log2(out->purity_used); /* never -0.0 */
     return HYQ_OK;
 }
 
 int hyq_shadow_overlap(const hyq_shadow_data *d_rho, const hyq_shadow_data *d_sigma, uint64_t subsys_mask,
                        int32_t mom_k, int32_t shared_bases_policy, hyq_shadow_estimate *out) {
     sh_pow pw;
-    double *bm, *h10, *h01, *n10, *n01, v10 = 0.0, v01 = 0.0;
+    double *bm, *h10, *h01, *n10, *n01, vj = 0.0;
     size_t K, b, s, t;
     uint64_t pairs = 0;
     int shared;
@@ -1188,13 +1219,34 @@ int hyq_shadow_overlap(const hyq_shadow_data *d_rho, const hyq_shadow_data *d_si
             }
         bm[b] = acc / np;
         pairs += (uint64_t)np;
-        for (s = lr; s < hr; ++s) { h10[s] = h10[s] / n10[s] - bm[b]; v10 += h10[s] * h10[s]; }
-        for (t = ls; t < hs; ++t) { h01[t] = h01[t] / n01[t] - bm[b]; v01 += h01[t] * h01[t]; }
+        for (s = lr; s < hr; ++s) h10[s] = h10[s] / n10[s] - bm[b];
+        for (t = ls; t < hs; ++t) h01[t] = h01[t] / n01[t] - bm[b];
+        if (shared && hr - lr >= 3) {
+            /* drop-one-setting jackknife (setting i removes rho_i and sigma_i):
+               V_b = (n - 1) / (n (n - 2)^2) sum_i (d10_i + d01_i)^2 */
+            const double n = (double)(hr - lr); double ss = 0.0;
+            for (s = lr; s < hr; ++s) { const double dv = h10[s] + h01[s]; ss += dv * dv; }
+            vj += (n - 1.0) / (n * (n - 2.0) * (n - 2.0)) * ss;
+        } else if (!shared && hr - lr >= 2 && hs - ls >= 2) {
+            /* two-sample U-statistic: sum d10^2 / (n_r (n_r - 1)) + sum d01^2 / (n_s (n_s - 1)) */
+            const double nr = (double)(hr - lr), ns = (double)(hs - ls); double a = 0.0, c = 0.0;
+            for (s = lr; s < hr; ++s) a += h10[s] * h10[s];
+            for (t = ls; t < hs; ++t) c += h01[t] * h01[t];
+            vj += a / (nr * (nr - 1.0)) + c / (ns * (ns - 1.0));
+        }
+    }
+    if (shared) {
+        if (d_rho->S < 3) out->var_mean = INFINITY;
+        else if (K >= 2 && d_rho->S < 3 * K) out->var_mean = sh_between_var(bm, K);
+        else out->var_mean = vj / ((double)K * (double)K);
+    } else {
+        /* a side with a single setting carries variance that no within-sample estimate sees: refuse a finite CI
+           (stricter than "omit the 1-element side"; documented in the re-strike report) */
+        if (d_rho->S < 2 || d_sigma->S < 2) out->var_mean = INFINITY;
+        else if (K >= 2 && (d_rho->S < 2 * K || d_sigma->S < 2 * K)) out->var_mean = sh_between_var(bm, K);
+        else out->var_mean = vj / ((double)K * (double)K);
     }
     out->mean = sh_median(bm, K);
-    out->var_mean = (d_rho->S > 1 && d_sigma->S > 1)
-                        ? v10 / (double)(d_rho->S - 1) / (double)d_rho->S + v01 / (double)(d_sigma->S - 1) / (double)d_sigma->S
-                        : INFINITY;
     out->hits = pairs;
     out->flags = d_rho->flags | d_sigma->flags;
     free(bm); free(h10); free(h01); free(n10); free(n01);

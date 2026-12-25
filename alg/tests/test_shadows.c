@@ -628,6 +628,139 @@ static void test_api_and_traps(void) {
     CHECK(strcmp(hyq_shadow_status_text(HYQ_E_ARG), "ok") != 0 && hyq_shadow_status_text(-99) != NULL, "status text");
 }
 
+
+/* ------------------------------------------------------------ r022a Re-Strike #1 (BLOCKER-02): U-statistic variances.
+   Truth by brute force through the public API: drop-one-setting U values (jackknife), per-block sub-data
+   (between-block variance) and single-setting kernels h(s, t) (two-sample formula). Any data works: the variance
+   formulas are identities of the estimator, not of the physics. */
+#define VS 24
+static uint8_t g_vb[VS * 2], g_vb2[VS * 2];
+static uint64_t g_vbits[VS], g_vbits2[VS];
+static hyq_shadow_data *sub_data(const uint8_t *bases, const uint64_t *bits, const size_t *idx, size_t m) {
+    uint8_t b[VS * 2]; uint64_t x[VS]; size_t i; hyq_shadow_data *d = NULL;
+    for (i = 0; i < m; ++i) { b[2 * i] = bases[2 * idx[i]]; b[2 * i + 1] = bases[2 * idx[i] + 1]; x[i] = bits[idx[i]]; }
+    if (hyq_shadow_from_bitstrings(2, m, 1, b, x, 0, &d) < 0) return NULL;
+    return d;
+}
+static hyq_shadow_data *range_data(const uint8_t *bases, const uint64_t *bits, size_t lo, size_t hi, size_t skip) {
+    size_t idx[VS], m = 0, i;
+    for (i = lo; i < hi; ++i) if (i != skip) idx[m++] = i;
+    return sub_data(bases, bits, idx, m);
+}
+static double purity_of(hyq_shadow_data *d, int32_t K) { hyq_shadow_estimate e; double v = hyq_shadow_purity(d, 3, K, &e) == HYQ_OK ? e.mean : NAN; hyq_shadow_data_destroy(d); return v; }
+static double overlap_of(hyq_shadow_data *a, hyq_shadow_data *b, int32_t pol) {
+    hyq_shadow_estimate e; double v = hyq_shadow_overlap(a, b, 3, 1, pol, &e) == HYQ_OK ? e.mean : NAN;
+    hyq_shadow_data_destroy(a); hyq_shadow_data_destroy(b); return v;
+}
+static double jack_purity(size_t lo, size_t hi) { /* V_J of one block from drop-one U values */
+    double u[VS], m = 0.0, v = 0.0; size_t i, n = hi - lo;
+    for (i = 0; i < n; ++i) { u[i] = purity_of(range_data(g_vb, g_vbits, lo, hi, lo + i), 1); m += u[i]; }
+    m /= (double)n;
+    for (i = 0; i < n; ++i) v += (u[i] - m) * (u[i] - m);
+    return (double)(n - 1) / (double)n * v;
+}
+static double jack_shared(size_t lo, size_t hi) {
+    double u[VS], m = 0.0, v = 0.0; size_t i, n = hi - lo;
+    for (i = 0; i < n; ++i) { u[i] = overlap_of(range_data(g_vb, g_vbits, lo, hi, lo + i), range_data(g_vb, g_vbits2, lo, hi, lo + i), HYQ_SHADOW_BASES_SHARED); m += u[i]; }
+    m /= (double)n;
+    for (i = 0; i < n; ++i) v += (u[i] - m) * (u[i] - m);
+    return (double)(n - 1) / (double)n * v;
+}
+static int rel_eq(double a, double b) { return fabs(a - b) <= 1e-12 * (fabs(a) + fabs(b)) + 1e-300; }
+
+static void test_variance_restrike(void) {
+    size_t i, S; int32_t K; hyq_shadow_estimate e; hyq_shadow_data *d, *d2;
+    for (i = 0; i < VS * 2; ++i) { g_vb[i] = (uint8_t)(1 + rnd() % 3); g_vb2[i] = (uint8_t)(1 + rnd() % 3); }
+    for (i = 0; i < VS; ++i) { g_vbits[i] = rnd() & 3; g_vbits2[i] = rnd() & 3; }
+    /* purity, K = 1: S = 2 has no variance information; S >= 3 equals the brute-force jackknife */
+    d = range_data(g_vb, g_vbits, 0, 2, VS);
+    CHECK(hyq_shadow_purity(d, 3, 1, &e) == HYQ_OK && isinf(e.var_mean) && isinf(e.ci_low) && isinf(e.ci_high), "purity S = 2: var_mean = INFINITY, CI unbounded (was 0.0)");
+    hyq_shadow_data_destroy(d);
+    for (S = 3; S <= 8; ++S) {
+        d = range_data(g_vb, g_vbits, 0, S, VS);
+        CHECK(hyq_shadow_purity(d, 3, 1, &e) == HYQ_OK && rel_eq(e.var_mean, jack_purity(0, S)), "purity S = %lu K = 1: var_mean %.15g == brute-force jackknife %.15g", (unsigned long)S, e.var_mean, jack_purity(0, S));
+        hyq_shadow_data_destroy(d);
+    }
+    /* purity, K blocks of n_b >= 3: sum_b V_b / K^2 */
+    { const size_t SS = 11; K = 3; double v = 0.0; int32_t b;
+      for (b = 0; b < K; ++b) { const size_t lo = SS * (size_t)b / (size_t)K, hi = SS * (size_t)(b + 1) / (size_t)K; v += jack_purity(lo, hi); }
+      v /= (double)K * (double)K;
+      d = range_data(g_vb, g_vbits, 0, SS, VS);
+      CHECK(hyq_shadow_purity(d, 3, K, &e) == HYQ_OK && rel_eq(e.var_mean, v), "purity S = 11 K = 3: per-block jackknife / K^2 (%.15g vs %.15g)", e.var_mean, v);
+      hyq_shadow_data_destroy(d); }
+    /* purity, S = 2 K (n_b = 2, Carbon's reproducer shape): between-block variance, never 0 for varied data */
+    { const size_t SS = 20; double u[10], m = 0.0, v = 0.0; K = 10;
+      for (i = 0; i < 10; ++i) { u[i] = purity_of(range_data(g_vb, g_vbits, 2 * i, 2 * i + 2, VS), 1); m += u[i]; }
+      m /= 10.0; for (i = 0; i < 10; ++i) v += (u[i] - m) * (u[i] - m); v /= 90.0;
+      d = range_data(g_vb, g_vbits, 0, SS, VS);
+      CHECK(hyq_shadow_purity(d, 3, K, &e) == HYQ_OK && rel_eq(e.var_mean, v) && e.var_mean > 0.0, "purity S = 2K: between-block variance %.15g == %.15g (> 0)", e.var_mean, v);
+      hyq_shadow_data_destroy(d); }
+    /* Bell physics reproducer: S = 20, mom_k = 10 no longer reports a zero-width CI */
+    { circ_t k; cinit(&k, 2, 0xBE11); bell(&k, 0, 1);
+      d = collect(&k.c, 20, 1, 77, NULL, 0);
+      if (d) { CHECK(hyq_shadow_purity(d, 3, 10, &e) == HYQ_OK && e.var_mean > 0.0 && e.ci_high > e.ci_low, "Bell purity S = 20, mom_k = 10: var_mean %.3g > 0", e.var_mean); hyq_shadow_data_destroy(d); }
+      else CHECK(0, "Bell collect"); }
+    /* renyi2: never -0.0 */
+    { hyq_shadow_renyi2_result r; uint8_t bz[6] = {3, 3, 3, 3, 3, 3}; uint64_t b0[3] = {0, 0, 0};
+      if (hyq_shadow_from_bitstrings(2, 3, 1, bz, b0, 0, &d) == HYQ_OK) {
+          CHECK(hyq_shadow_renyi2(d, 1, 1, 1, &r) == HYQ_OK && r.purity_used == 1.0 && r.s2_bits == 0.0 && !signbit(r.s2_bits), "renyi2 at purity 1: s2_bits = +0.0");
+          hyq_shadow_data_destroy(d);
+      } else CHECK(0, "renyi2 data"); }
+    /* shared overlap: S = 2 -> INFINITY; S >= 3 -> drop-one-setting jackknife; S = 2K -> between-block */
+    d = range_data(g_vb, g_vbits, 0, 2, VS); d2 = range_data(g_vb, g_vbits2, 0, 2, VS);
+    CHECK(hyq_shadow_overlap(d, d2, 3, 1, HYQ_SHADOW_BASES_SHARED, &e) == HYQ_OK && isinf(e.var_mean), "shared overlap S = 2: INFINITY");
+    hyq_shadow_data_destroy(d); hyq_shadow_data_destroy(d2);
+    for (S = 3; S <= 7; ++S) {
+        d = range_data(g_vb, g_vbits, 0, S, VS); d2 = range_data(g_vb, g_vbits2, 0, S, VS);
+        CHECK(hyq_shadow_overlap(d, d2, 3, 1, HYQ_SHADOW_BASES_SHARED, &e) == HYQ_OK && rel_eq(e.var_mean, jack_shared(0, S)), "shared overlap S = %lu: var_mean %.15g == jackknife %.15g", (unsigned long)S, e.var_mean, jack_shared(0, S));
+        hyq_shadow_data_destroy(d); hyq_shadow_data_destroy(d2);
+    }
+    { double u[3], m = 0.0, v = 0.0; K = 3;
+      for (i = 0; i < 3; ++i) { u[i] = overlap_of(range_data(g_vb, g_vbits, 2 * i, 2 * i + 2, VS), range_data(g_vb, g_vbits2, 2 * i, 2 * i + 2, VS), HYQ_SHADOW_BASES_SHARED); m += u[i]; }
+      m /= 3.0; for (i = 0; i < 3; ++i) v += (u[i] - m) * (u[i] - m); v /= 6.0;
+      d = range_data(g_vb, g_vbits, 0, 6, VS); d2 = range_data(g_vb, g_vbits2, 0, 6, VS);
+      CHECK(hyq_shadow_overlap(d, d2, 3, K, HYQ_SHADOW_BASES_SHARED, &e) == HYQ_OK && rel_eq(e.var_mean, v), "shared overlap S = 2K: between-block %.15g == %.15g", e.var_mean, v);
+      hyq_shadow_data_destroy(d); hyq_shadow_data_destroy(d2); }
+    /* independent overlap: two-sample formula from single-setting kernels h(s, t) */
+    { const size_t R = 3, T = 4; double h[3][4], U = 0.0, a = 0.0, c = 0.0; size_t s, t;
+      for (s = 0; s < R; ++s) for (t = 0; t < T; ++t) { h[s][t] = overlap_of(range_data(g_vb, g_vbits, s, s + 1, VS), range_data(g_vb2, g_vbits2, t, t + 1, VS), HYQ_SHADOW_BASES_INDEPENDENT); U += h[s][t]; }
+      U /= (double)(R * T);
+      for (s = 0; s < R; ++s) { double r = 0.0; for (t = 0; t < T; ++t) r += h[s][t]; r = r / (double)T - U; a += r * r; }
+      for (t = 0; t < T; ++t) { double r = 0.0; for (s = 0; s < R; ++s) r += h[s][t]; r = r / (double)R - U; c += r * r; }
+      d = range_data(g_vb, g_vbits, 0, R, VS); d2 = range_data(g_vb2, g_vbits2, 0, T, VS);
+      CHECK(hyq_shadow_overlap(d, d2, 3, 1, HYQ_SHADOW_BASES_INDEPENDENT, &e) == HYQ_OK && rel_eq(e.mean, U) && rel_eq(e.var_mean, a / (double)(R * (R - 1)) + c / (double)(T * (T - 1))),
+            "independent overlap 3 x 4: two-sample variance %.15g", e.var_mean);
+      hyq_shadow_data_destroy(d); hyq_shadow_data_destroy(d2);
+      /* S = K (1 x 1 blocks, Carbon's reproducer shape): between-block variance of h(b, b) */
+      { double m = 0.0, v = 0.0; K = 4;
+        for (s = 0; s < 4; ++s) m += overlap_of(range_data(g_vb, g_vbits, s, s + 1, VS), range_data(g_vb2, g_vbits2, s, s + 1, VS), HYQ_SHADOW_BASES_INDEPENDENT);
+        m /= 4.0;
+        for (s = 0; s < 4; ++s) { const double x = overlap_of(range_data(g_vb, g_vbits, s, s + 1, VS), range_data(g_vb2, g_vbits2, s, s + 1, VS), HYQ_SHADOW_BASES_INDEPENDENT) - m; v += x * x; }
+        v /= 12.0;
+        d = range_data(g_vb, g_vbits, 0, 4, VS); d2 = range_data(g_vb2, g_vbits2, 0, 4, VS);
+        CHECK(hyq_shadow_overlap(d, d2, 3, K, HYQ_SHADOW_BASES_INDEPENDENT, &e) == HYQ_OK && rel_eq(e.var_mean, v) && e.var_mean > 0.0, "independent S = K: between-block %.15g == %.15g (was 0.0)", e.var_mean, v);
+        hyq_shadow_data_destroy(d); hyq_shadow_data_destroy(d2); }
+      d = range_data(g_vb, g_vbits, 0, 1, VS); d2 = range_data(g_vb2, g_vbits2, 0, 5, VS);
+      CHECK(hyq_shadow_overlap(d, d2, 3, 1, HYQ_SHADOW_BASES_INDEPENDENT, &e) == HYQ_OK && isinf(e.var_mean), "independent overlap with a 1-setting side: INFINITY");
+      hyq_shadow_data_destroy(d); hyq_shadow_data_destroy(d2); }
+    /* MEDIUM-01: a non-finite UNUSED theta is refused (as by every backend); a constant angle's NaN scale is scrubbed */
+    { circ_t k; double th[2] = {0.4, NAN}; hyq_shadow_collect_options o; hyq_shadow_data *dd = NULL; hyq_op op;
+      cinit(&k, 1, 0xC0FFEE); k.c.nparams = 2; op = mk(HYQ_RY, 0, -1); op.a[0].param = 0; op.a[0].scale = 1.0; cput(&k, op);
+      hyq_shadow_collect_options_init(&o); o.n_snapshots = 4;
+      CHECK(hyq_shadow_collect(&k.c, th, NULL, &o, g_be, NULL, NULL, &dd) == HYQ_E_NUMERIC && !dd, "collector: NaN in an unused theta slot -> HYQ_E_NUMERIC");
+      th[1] = 0.0; k.ops[0].a[0].param = -1; k.ops[0].a[0].scale = NAN; k.ops[0].a[0].shift = 0.7;
+      CHECK(hyq_shadow_collect(&k.c, th, NULL, &o, g_be, NULL, NULL, &dd) == HYQ_OK && dd, "collector: constant angle with NaN scale is scrubbed (param -1, scale 0)");
+      hyq_shadow_data_destroy(dd); }
+    /* MEDIUM-01: struct_size must match exactly; info accepts 0 or exact */
+    { hyq_shadow_est_options eo; hyq_shadow_info inf; double bl[6];
+      d = range_data(g_vb, g_vbits, 0, 4, VS);
+      hyq_shadow_est_options_init(&eo); eo.struct_size += 8;
+      CHECK(hyq_shadow_1rdm(d, &eo, bl, NULL) == HYQ_E_ARG, "est options struct_size larger than sizeof refused");
+      memset(&inf, 0, sizeof(inf)); CHECK(hyq_shadow_data_info(d, &inf) == HYQ_OK && inf.struct_size == sizeof(inf), "info with struct_size 0");
+      inf.struct_size = 3; CHECK(hyq_shadow_data_info(d, &inf) == HYQ_E_ARG, "info with a wrong struct_size refused");
+      hyq_shadow_data_destroy(d); }
+}
+
 int main(void) {
     g_be = hyq_ref_statevector_new(11);
     if (!g_be) { printf("no reference backend\n"); return 1; }
@@ -638,6 +771,7 @@ int main(void) {
     test_ustats();
     test_dense();
     test_api_and_traps();
+    test_variance_restrike();
     g_be->destroy(g_be->self);
     printf("test_shadows: %ld checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

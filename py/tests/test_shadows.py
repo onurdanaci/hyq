@@ -278,6 +278,27 @@ def gate_ustats() -> None:
     check(abs(z2) < 4.5 and e2.hits == 2500 * 2499, "overlap shared bases %.4f (z %.2f, %d pairs: s == t omitted)"
           % (e2.mean, z2, e2.hits))
     check(da.overlap(dc, [0, 1, 2]).hits == e2.hits, "auto policy detects identical bases")
+    # r022a Re-Strike #1, BLOCKER-01 (Trap #47): no bool / float / string coercion of policies and flags
+    for bad in (False, True, 1.0, None):
+        check(raises(TypeError, da.overlap, dc, [0, 1], shared_bases=bad) is not None, "shared_bases=%r -> TypeError (False no longer aliases AUTO)" % (bad,))
+    check(da.overlap(dc, [0, 1], shared_bases=hyq.shadows.HYQ_SHADOW_BASES_INDEPENDENT).hits == 2500 * 2500,
+          "integer policy constant still accepted")
+    for kw, fn in (("project_cptp", lambda v: da.krdm([0, 1], project_cptp=v)), ("clamp_physical", lambda v: da.renyi2([0], clamp_physical=v)),
+                   ("project_cptp", lambda v: da.reconstruct_dense([0], project_cptp=v))):
+        for bad in ("false", 1, 0.0, None):
+            check(raises(TypeError, fn, bad) is not None, "%s=%r -> TypeError" % (kw, bad))
+    # BLOCKER-02: tiny blocks never report a zero-width CI
+    d20 = hyq.shadow_collect(B, NoiselessSim(seed=9), n_snapshots=20, reps=1, seed=51)
+    pk = d20.purity([0, 1], mom_k=10)
+    check(pk.var_mean > 0.0 and pk.ci_high > pk.ci_low, "Bell purity S = 20, mom_k = 10: var_mean %.3g > 0 (was 0.0)" % pk.var_mean)
+    d2 = hyq.shadow_collect(B, NoiselessSim(seed=9), n_snapshots=2, reps=1, seed=52)
+    p2 = d2.purity([0, 1])
+    check(math.isinf(p2.var_mean) and math.isinf(p2.ci_low) and math.isinf(p2.ci_high), "purity S = 2: infinite CI")
+    e20 = d20.overlap(hyq.shadow_collect(B, NoiselessSim(seed=10), n_snapshots=20, reps=1, seed=53), [0, 1], mom_k=20,
+                      shared_bases="independent")
+    check(e20.var_mean > 0.0, "independent overlap S = K: var_mean %.3g > 0 (was 0.0)" % e20.var_mean)
+    r1 = ShadowData.from_bitstrings(1, [[3], [3], [3]], [[0], [0], [0]]).renyi2([0])
+    check(r1.s2_bits == 0.0 and math.copysign(1.0, r1.s2_bits) > 0, "renyi2 at purity 1: +0.0 bits (never -0.0)")
     print("  U-statistics: Bell purity %.4f / %.4f, S2 %.4f bits | overlap %.4f indep, %.4f shared, exact %.4f"
           % (p0.mean, p01.mean, r.s2_bits, e.mean, e2.mean, F))
 

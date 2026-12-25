@@ -512,7 +512,7 @@ void hyq_prim_eval_options_init(hyq_prim_eval_options *o) {
 static int pr_opts(const hyq_prim_eval_options *in, hyq_prim_eval_options *o) {
     hyq_prim_eval_options_init(o);
     if (in) {
-        if (in->struct_size < sizeof(*o)) return HYQ_E_ARG;
+        if (in->struct_size != sizeof(*o)) return HYQ_E_ARG; /* exact size (MEDIUM-01) */
         *o = *in;
         o->struct_size = sizeof(*o);
     }
@@ -524,6 +524,7 @@ static int pr_opts(const hyq_prim_eval_options *in, hyq_prim_eval_options *o) {
 static int pr_angles_ok(const hyq_circuit *c, const double *theta) {
     size_t i;
     if (c->nparams > 0 && !theta) return 0;
+    for (i = 0; i < (size_t)(c->nparams > 0 ? c->nparams : 0); ++i) if (!isfinite(theta[i])) return 0; /* unused too */
     for (i = 0; i < c->nops; ++i) {
         int a;
         for (a = 0; a < pr_nang(c->ops[i].gate); ++a) {

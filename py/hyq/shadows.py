@@ -32,6 +32,13 @@ HYQ_SHADOW_BASES_AUTO, HYQ_SHADOW_BASES_SHARED, HYQ_SHADOW_BASES_INDEPENDENT = 0
 _POLICY = {"auto": 0, "shared": 1, "independent": 2}
 
 
+def _flag(name: str, v) -> int:
+    """Strict bool flag (Trap #47): "false" / 1.0 / None are refused instead of coerced truthy."""
+    if not isinstance(v, bool):
+        raise TypeError("%s must be a bool, got %r" % (name, type(v).__name__))
+    return 1 if v else 0
+
+
 class HyqShadowCollectOptions(Structure):
     _fields_ = [("struct_size", c_size_t), ("n_snapshots", c_size_t), ("reps", c_uint64), ("fold", c_int32),
                 ("reserved", c_int32), ("seed", c_uint64), ("max_items_per_request", c_size_t)]
@@ -365,7 +372,7 @@ class ShadowData(Handle):
         o = self._est_opts(mom_k, 0.05, ro_u, ro_d, pins)
         d = 1 << len(qs)
         buf = (c_double * (2 * d * d))()
-        rc = lib.hyq_shadow_krdm(self.ptr, (c_int32 * len(qs))(*qs), len(qs), 1 if project_cptp else 0, byref(o), buf)
+        rc = lib.hyq_shadow_krdm(self.ptr, (c_int32 * len(qs))(*qs), len(qs), _flag("project_cptp", project_cptp), byref(o), buf)
         if rc < 0:
             _fail(rc, "hyq_shadow_krdm")
         return _matrix(buf, d)
@@ -405,7 +412,7 @@ class ShadowData(Handle):
         if self.n_snapshots < 2 * k:
             raise ValueError("renyi2 needs n_snapshots >= 2 mom_k (%d < %d)" % (self.n_snapshots, 2 * k))
         r = HyqShadowRenyi2()
-        rc = lib.hyq_shadow_renyi2(self.ptr, self._mask(qubits), k, 1 if clamp_physical else 0, byref(r))
+        rc = lib.hyq_shadow_renyi2(self.ptr, self._mask(qubits), k, _flag("clamp_physical", clamp_physical), byref(r))
         if rc < 0:
             raise HyqError(rc, "hyq_shadow_renyi2: %s (purity_raw = %r)" % (lib.hyq_shadow_status_text(rc).decode(),
                                                                          float(r.purity_raw)))
@@ -417,7 +424,14 @@ class ShadowData(Handle):
         """Tr(rho_A sigma_A); shared_bases 'auto' / 'shared' / 'independent' (shared omits the s == t pairs)."""
         if not isinstance(other, ShadowData):
             raise TypeError("other must be a ShadowData, got %r" % type(other).__name__)
-        pol = _POLICY.get(shared_bases) if isinstance(shared_bases, str) else shared_bases
+        # Trap #47: shared_bases=False must not alias HYQ_SHADOW_BASES_AUTO (== 0); only the names or exact ints
+        if isinstance(shared_bases, str):
+            pol = _POLICY.get(shared_bases)
+        elif isinstance(shared_bases, int) and not isinstance(shared_bases, bool):
+            pol = shared_bases
+        else:
+            raise TypeError("shared_bases must be 'auto', 'shared', 'independent' or HYQ_SHADOW_BASES_* (an int; bool "
+                            "refused), got %r" % type(shared_bases).__name__)
         if pol not in (0, 1, 2):
             raise ValueError("shared_bases must be 'auto', 'shared' or 'independent'")
         m = self._mask(qubits)
@@ -433,7 +447,7 @@ class ShadowData(Handle):
         qs = _qubits(self.nqubits, qubits, 1, 10, "reconstruct_dense")
         d = 1 << len(qs)
         buf = (c_double * (2 * d * d))()
-        rc = lib.hyq_shadow_reconstruct_dense(self.ptr, (c_int32 * len(qs))(*qs), len(qs), 1 if project_cptp else 0, buf)
+        rc = lib.hyq_shadow_reconstruct_dense(self.ptr, (c_int32 * len(qs))(*qs), len(qs), _flag("project_cptp", project_cptp), buf)
         if rc < 0:
             _fail(rc, "hyq_shadow_reconstruct_dense")
         return _matrix(buf, d)
