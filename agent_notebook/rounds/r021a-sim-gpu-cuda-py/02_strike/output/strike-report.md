@@ -142,3 +142,11 @@ The record's `status: pass` is **wrong**: my dispatch command ended with a `cp`,
 The slowdown is confined to the long workloads (SV ≤ 20Q timings match the idle runs; SV 26Q and TRAJ 18Q × 1024 are 14–57% slower). The fold ratio below 1 (0.930) also suggests the run was perturbed: clocks or thermal limits, or another GPU client during the 4.5-minute run. The idle check (no GPU process, load < 2) only covered the start, and a fleet Jupyter kernel was on the GPU shortly after. The cause is not proven from this record. A rerun with telemetry for the whole run (temperature, SM clock, foreign GPU processes) is queued for when laptop-01 is idle.
 
 **Until it lands:** of four G5 runs of this engine, three passed all gates (mine idle 2.29 s, Carbon's idle 2.30 s, mine contended 2.36 s) and this one failed two. Treat SV 26Q < 2.5 s and TRAJ 18Q × 1024 ≥ 1.8× as **fragile on this laptop GPU**, sensitive to its thermal and clock state and to co-tenants.
+
+**Telemetry rerun (done):** [rs1-bench-telemetry](../../../../../runs/20261225T010032Z-laptop-01-rs1-bench-telemetry-laptop01/CONTEXT.md), stamped `aa3bd45` (same engine code). It records the benchmark's real exit code.
+- Result: **all 9 gates pass**. SV 22Q 54.3×; SV 26Q **2.306 s**; PTM 2.67× / 2.90×; SO 2.75× / 372× / fold 1.020; TRAJ 18Q × 1024 **2.25×**, × 128 0.033 s.
+- Telemetry over the whole run: 115 samples, **no foreign GPU process**, GPU 62–84 °C, SM clock up to 1920 MHz.
+
+**Conclusion:** across five G5 runs of this engine, four passed 9/9 (26Q at 2.29–2.36 s) and one failed two gates. The failing run's long workloads were 14–57% slower while its short ones matched, consistent with a perturbation such as a co-tenant or clock/thermal limits, not with the code.
+- The margins remain thin on a laptop GPU: about 8% for SV 26Q and about 25% for TRAJ 18Q × 1024.
+- For a timing claim, run `bench-gpu` on an idle, cool GPU, and record telemetry with `bench_mon.sh`-style sampling.

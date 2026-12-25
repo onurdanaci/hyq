@@ -192,3 +192,4 @@
 - [20261225T001544Z-laptop-01-rs1-cuda-laptop01](20261225T001544Z-laptop-01-rs1-cuda-laptop01/CONTEXT.md) - laptop-01 (r021a-sim-gpu-cuda-py): rs1-cuda-laptop01 [80.361s] (pass)
 - [20261225T002454Z-laptop-01-rs1-bench-idle-laptop01](20261225T002454Z-laptop-01-rs1-bench-idle-laptop01/CONTEXT.md) - laptop-01 (r021a-sim-gpu-cuda-py): rs1-bench-idle-laptop01 [266.592s] (pass)
 - [20261225T002921Z-laptop-01-rs1-regress-laptop01](20261225T002921Z-laptop-01-rs1-regress-laptop01/CONTEXT.md) - laptop-01 (r021a-sim-gpu-cuda-py): rs1-regress-laptop01 [756.102s] (pass)
+- [20261225T010032Z-laptop-01-rs1-bench-telemetry-laptop01](20261225T010032Z-laptop-01-rs1-bench-telemetry-laptop01/CONTEXT.md) - laptop-01 (r021a-sim-gpu-cuda-py): rs1-bench-telemetry-laptop01 [228.648s] (pass)
