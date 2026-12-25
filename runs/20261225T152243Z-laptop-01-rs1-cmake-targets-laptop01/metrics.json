@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T152243Z-laptop-01-rs1-cmake-targets-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r022b-ansatz-kernel-library",
+  "commit": "509bccd",
+  "exit_code": 0,
+  "elapsed_seconds": 7.389,
+  "command": "PATH=$HOME/hyq_work/.venv-cmake/bin:$PATH sh ~/hyq_work/r022b_gates.sh cmake"
+}

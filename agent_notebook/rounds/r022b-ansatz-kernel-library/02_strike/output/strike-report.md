@@ -94,3 +94,36 @@ History, `a1eca57`:
 - Failing, the gcc warning above: `20261225T102954Z-laptop-01-plain-cuda-laptop01`, `20261225T103035Z-laptop-01-san-laptop01`, `20261225T103103Z-laptop-01-pyasan-laptop01`, `20261225T103135Z-laptop-01-cmake-targets-laptop01`.
 
 Gate scripts: `r022b_gates.sh` (modes plain | san | ubsan | cmake) and `r022b_pyasan.sh`, which builds an ASan libhyq in a separate `git archive` tree. Each host ran from `git archive HEAD`.
+
+## 8. Re-Strike #1 (Carbon FAIL `501490a` on `744c55e`): code `509bccd`
+
+Every BLOCKER and MEDIUM is fixed. Each audit reproducer is now a regression check that fails on `744c55e` and passes on `509bccd`. I verified this by building the new tests against a `git archive 744c55e` tree. 7 C checks fail there (plus a crash on the size-wrap test, which reads past the buffer), and 30 Python checks fail.
+
+| Finding | Fix | Regression checks |
+|---|---|---|
+| BLOCKER-01 `sample_weights` over-read | `py/hyq/ansatz.py` materializes `sample_weights` once and requires `len == n_train`, refusing any weights when `n_train == 0`. The header states that C trusts the length. | Py: short, long and `n_train = 0` raise `ValueError`; an iterator of the exact length is accepted. |
+| BLOCKER-02 bound-angle overflow | `qx_next` checks every bound angle `scale * X[i][param] + shift` of an owned feature-map copy for all N rows before the first request. This also runs when N = 1 and there are no items. A non-finite angle fails with `HYQ_E_NUMERIC`. | C + Py: all six modes and N = 1 on Carbon's `[[1e154, 1e154], [0.2, 0.7]]` ZZ rows return `E_NUMERIC`. A finite row still runs. |
+| BLOCKER-03 truthy / wrap / imaginary part | Strict `_flag` on `final_rot_layer` and `trainable`. `_flag01` (bool or exact 0/1) on `clip_psd` and `normalize_diagonal`. QKernelExt options are checked by field type: int32 in `[-2^31, 2^31-1]`, unsigned in `[0, 2^bits-1]`, and bool is rejected for counts. `prep_amplitudes` accepts only `numbers.Complex` that is not a bool, before converting. | Py: Carbon's wrap values, `"false"`, `True`, `1.0`, `-1` and `2**64` all raise. `prep_amplitudes(["1j","1"])` and `[True, 1.0]` raise `TypeError`. `[1j, 1]` matches a tomography oracle that keeps the phase. |
+| BLOCKER-04 duplicate-row snap / overshoot | Ported the `qkernel.c` guard. Only when `shots_per_entry == 0` and the items carry `EXACT|NOISELESS`, ADJOINT (AVERAGES and EXACT_STATE), SWAP_TEST and DESTRUCTIVE_SWAP entries are clamped to [0, 1] and set to exactly 1 for identical rows. | C + Py: identical rows give K_01 == 1 exactly in every mode. The ANGLE rows that gave 1 − 2.2e-16 on `744c55e` are included. SVM error is 1/3 and SWAP_TEST KRR is bounded. A C fake backend reading 1 + 6.4e-15 is clamped only with `NOISELESS` and passed through raw without it. Noisy ourense identical rows stay below 1. |
+| MEDIUM-01 `fmap_expand` overflow / aliasing | `N > SIZE_MAX / 8 / w` returns `HYQ_E_ARG`. Overlapping buffers return `HYQ_E_ARG`, except `Y == X` when npairs == 0 or N == 1. Documented in `ansatz.h`. | C: both size wraps, in-place with pairs, and both partial overlaps are refused. In-place N = 1 equals out-of-place, adjacent buffers are accepted, and the ANGLE in-place copy is the identity. |
+| MEDIUM-02 iterators / `-1` | `_pairs_array` materializes the tuples and checks the 2-tuple shape first. `paulis` must be a `str`. `hea/uccsd/np_fabric_nparams` raise `HyqError(rc)` on a negative return. | Py: generator pairs equal list pairs, and a generator yielding a 3-tuple raises `ValueError`. Bytes `paulis` raise `TypeError`. All three `*_nparams` raise `HyqError`. |
+| NB-01 | Normalization divides by `sqrt(P_i) * sqrt(P_j)`. | Covered by the existing normalized-Gram oracle checks (< 1e-12) and the noisy ourense check. |
+| NB-03 | Added the HEA u3+ECR state oracle (Py), PQK_SHADOW `mom_k = 5` convergence, a held-out SVM test row, and DESTRUCTIVE_SWAP `P_i <= 0` → `HYQ_E_NUMERIC` via the fake backend. | All pass. |
+| NB-02 | Not done (optional FWHT speed-up of `an_ucr`). The cost noted for n = 16 is unchanged. | — |
+
+Deviations from Carbon's prescriptions:
+- **D14:** BLOCKER-04 clamps to [0, 1], not just ≤ 1, because Tr(ρσ) ≥ 0 and the r009 fidelity path clamps both ends. The snap and clamp also apply to normalized DESTRUCTIVE_SWAP after normalization, because the NB-01 form `sqrt(P_i)·sqrt(P_j)` can leave identical rows 1 ulp from 1. Cauchy-Schwarz bounds the normalized entry by 1.
+- **D15:** BLOCKER-02 checks the feature map against all N rows instead of each item. Every item circuit (adjoint, SWAP, multicopy) is the feature map with its parameters re-indexed and the angle negated at most, so this covers the same angles. It also covers N = 1, where there are no items.
+- **D16:** BLOCKER-03 keeps `ValueError` for unknown QKernelExt options (the existing API), with `_abi.fill_options`' per-type range rules inlined, instead of routing through `fill_options`, which raises `TypeError`.
+
+Gate results on `509bccd`, all `pass` (`r022b_gates.sh` / `r022b_pyasan.sh` from `git archive HEAD`):
+- C `test_ansatz`: 1201/0 on every host.
+- Python `test_ansatz`: 105/0 on CPU, 109/0 with CUDA. GPU parity worst |d| is 3.2e-16.
+- CMake ctest: 3/3.
+- `make test` on Air: pass. `check_boundaries.py`: pass.
+
+Records:
+- `20261225T151727Z-{local-rs1-plain-air, laptop-02-rs1-plain-laptop02, laptop-01-rs1-plain-cuda-laptop01}`
+- `20261225T151954Z-{local-rs1-ubsan-air, laptop-02-rs1-san-laptop02, laptop-01-rs1-san-laptop01}`
+- `20261225T152126Z-{laptop-02,laptop-01}-rs1-pyasan-*`
+- `20261225T152243Z-laptop-01-rs1-cmake-targets-laptop01`
