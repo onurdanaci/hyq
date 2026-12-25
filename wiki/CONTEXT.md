@@ -2,7 +2,7 @@
 
 Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 ABI headers and shared mathematical specs. Every chapter starts with physical or algorithmic intuition, builds up through small worked examples, and cites the exact `hyq` header symbols and [known traps](../_shared/traps.md) that protect the codebase.
 
-> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`) plus the three additive libraries now live: calibration parsing `cal` (`r015`, [cal.h](../include/hyq/cal.h) + [cal.py](../py/hyq/cal.py)), `QAOA` (`r016`, [qaoa.h](../include/hyq/qaoa.h)), and CUDA GPU backends `gpu` (`r021a`, [gpu.h](../include/hyq/gpu.h) + [gpu.py](../py/hyq/gpu.py)).
+> **Status note:** This wiki documents the frozen `HYQ_ABI = 3` surface (`core`, `device`, `compile`, `sim`, `opt`, `alg`) plus the six additive libraries now live: calibration parsing `cal` (`r015`, [cal.h](../include/hyq/cal.h) + [cal.py](../py/hyq/cal.py)), `QAOA` (`r016`, [qaoa.h](../include/hyq/qaoa.h)), CUDA GPU backends `gpu` (`r021a`, [gpu.h](../include/hyq/gpu.h) + [gpu.py](../py/hyq/gpu.py)), classical shadows `shadows` (`r022a`, [shadows.h](../include/hyq/shadows.h) + [shadows.py](../py/hyq/shadows.py)), Hadamard/SWAP primitives `primitives` (`r022a`, [primitives.h](../include/hyq/primitives.h) + [primitives.py](../py/hyq/primitives.py)), and ansatz/feature-map/kernel builders `ansatz` (`r022b`, [ansatz.h](../include/hyq/ansatz.h) + [ansatz.py](../py/hyq/ansatz.py)).
 
 ## Inputs
 
@@ -10,7 +10,7 @@ Welcome to the `hyq` wiki—an undergraduate-level companion to the frozen C99 A
 - [Pre-Simulation Gate & Noise-Channel Fusion Algebra](../_shared/noise-math.md)
 - [Scientific Honesty & Benchmark Control Rules](../_shared/honesty-rules.md)
 - [Known Traps Ledger](../_shared/traps.md)
-- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h); additive headers: [cal.h](../include/hyq/cal.h), [qaoa.h](../include/hyq/qaoa.h), [gpu.h](../include/hyq/gpu.h)
+- Frozen public headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h); additive headers: [cal.h](../include/hyq/cal.h), [qaoa.h](../include/hyq/qaoa.h), [gpu.h](../include/hyq/gpu.h), [shadows.h](../include/hyq/shadows.h), [primitives.h](../include/hyq/primitives.h), [ansatz.h](../include/hyq/ansatz.h)
 
 ## Guided Reading Roadmap
 
@@ -25,11 +25,14 @@ flowchart LR
     C6 --> C7["07 Honesty & Reproducibility"]
     C4 --> C8["08 GPU Acceleration & Benchmarks"]
     C7 --> C8
-    C8 --> C10["10 Cloud QPU Orchestration Blueprint"]
-    C8 --> JT["Jupyter Tutorials (4.1–4.8, 4.10)"]
+    C6 --> C9["09 Shadows, Primitives & Ansatz Library"]
+    C8 --> C9
+    C9 --> C10["10 Cloud QPU Orchestration Blueprint"]
+    C8 --> JT["Jupyter Tutorials (4.1–4.10)"]
+    C9 --> JT
 ```
 
-Chapters `01`–`08` and `10` map to the hands-on notebook series (`4.1`–`4.8`, `4.10`) in [jupyter_tutorials/](jupyter_tutorials/CONTEXT.md). For quick definitions and runnable domain scripts, see the [ICM Glossary](../glossary/CONTEXT.md) and [Examples](../examples/CONTEXT.md).
+Chapters `01`–`10` map to the hands-on notebook series (`4.1`–`4.10`) in [jupyter_tutorials/](jupyter_tutorials/CONTEXT.md). For quick definitions and runnable domain scripts, see the [ICM Glossary](../glossary/CONTEXT.md) and [Examples](../examples/CONTEXT.md).
 
 | Chapter | What you will learn | Primary sources |
 |---|---|---|
@@ -41,8 +44,9 @@ Chapters `01`–`08` and `10` map to the hands-on notebook series (`4.1`–`4.8`
 | [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, `QKernel`, and `QAOA` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h) |
 | [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) | Honesty flags (`EXACT`, `SYNTHETIC_SHOTS`, `MITIGATED`, `ZNE_FALLBACK`), equal-budget classical controls, keyed stateless RNG, record/replay logs | [honesty-rules.md](../_shared/honesty-rules.md), [core.h](../include/hyq/core.h) |
 | [08 — GPU Acceleration & Benchmarks](08-gpu-acceleration-and-benchmarks.md) | Additive CUDA FP64 backend (`r021a` `done`), 1:64 consumer-GPU roofline (`RTX 3050 Ti sm_86`), live `bench2-idle` numbers, low-bit warp-coalesced padding, 4 GPU engines & `128 MiB` VRAM guard, Python fallback preview | [gpu.h](../include/hyq/gpu.h), [sim.h](../include/hyq/sim.h), [py/hyq/gpu.py](../py/hyq/gpu.py) |
+| [09 — Classical Shadows, Hadamard/SWAP Primitives & Ansatz Library](09-shadows-hadamard-ansatz-library.md) | Local-Clifford classical shadows (path a/b, Trap `#51` U-stat jackknife, Trap `#42` local RO inverse), exact 18-gate controlled lowering & copy-based primitives, `HEA`/`RY-CZ`/`NP-Fabric`/JW `UCCSD`, 5 feature maps & 6-mode `QKernelExt` | [shadows.h](../include/hyq/shadows.h), [primitives.h](../include/hyq/primitives.h), [ansatz.h](../include/hyq/ansatz.h) |
 | [10 — Cloud QPU Orchestration Blueprint](10-cloud-qpu-orchestration-blueprint.md) | Phase 13 architecture bridging frozen `HYQ_ABI = 3` C/C++/CUDA core to cloud QPUs (IBM, Braket, IonQ, IQM, Quantinuum, Azure): verified `path:line` assets, 5 contact-point gaps, `mitigation_owner`, GPU warm-start sequence, `py/hyq/providers/` layout | [core.h](../include/hyq/core.h), [backends.py](../py/hyq/backends.py), [fetch_ibm_cal.py](../_tools/fetch_ibm_cal.py) |
-| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | Hands-on notebook series (`4.1`–`4.8`, `4.10`: core algorithms, QML PQK Kriging & MNIST PCA+SVM, and benchmarks/extras) in `jupyter_tutorials/` and ZNE/DD/Twirl/RO ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
+| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | Hands-on notebook series (`4.1`–`4.10`: core algorithms, QML PQK Kriging & MNIST PCA+SVM, shadows/primitives/ansatz showcase, and fair CPU vs. GPU benchmarks) in `jupyter_tutorials/` and ZNE/DD/Twirl/RO ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
 
 ## Suggested Paths by Reader
 

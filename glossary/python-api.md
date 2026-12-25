@@ -1,7 +1,7 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [report.py](../py/hyq/report.py), [tap.py](../py/hyq/tap.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [primitives.py](../py/hyq/primitives.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
@@ -128,3 +128,60 @@ Stdlib-only wrapper around [gpu.h](../include/hyq/gpu.h), re-exported from `py/h
 | `gpu_info(device_id=0)` | `-> GpuInfo`; on CPU-only builds device `0` returns `available=False`. |
 | `GpuNoiselessSim(method=HYQ_SIM_NATIVE_SV, device_id=0, seed=1)` | Drop-in `Backend` for `NATIVE_SV` (`1..26Q`), `PTM_PAULI` (`1..13Q`), or `SUPEROP_2N` (`1..13Q`). Raises `HyqError(HYQ_E_UNSUPPORTED)` on CPU-only builds. |
 | `GpuNoisySim(hw, compiler=None, device_id=0, seed=1, **sim_options)` | Drop-in `Backend` for `PTM_PAULI`/`SUPEROP_2N` (`1..13Q` active) or `TRAJECTORIES` (`1..24Q` active). Uses C `COMPILER_RUN_ADDR` directly and borrow-counts `compiler` (Trap `#38`). Raises `HyqError(HYQ_E_MEMORY)` if VRAM minus `128 MiB` reserve is insufficient. |
+
+## 8. `shadows.py` — Classical Shadows (`r022a`)
+
+Stdlib-only wrapper around [shadows.h](../include/hyq/shadows.h). Import-time layout check asserts `sizeof(HyqShadowEstimate) == 48`, `sizeof(HyqShadowRenyi2) == 80`, `sizeof(HyqShadowInfo) == 40`, and `HyqShadowRenyi2.purity.offset == 32`. Exposes `HAVE_SHADOW_SYMBOLS` and constants `HYQ_SHADOW_X`, `HYQ_SHADOW_Y`, `HYQ_SHADOW_Z`, `HYQ_SHADOW_BASES_AUTO`, `HYQ_SHADOW_BASES_SHARED`, `HYQ_SHADOW_BASES_INDEPENDENT`.
+
+| Symbol | Signature / Role |
+|---|---|
+| `ShadowEstimate` | Frozen dataclass: `mean`, `var_mean`, `ci_low`, `ci_high`, `hits`, `flags`; property `std_error`. |
+| `Renyi2Result` | Frozen dataclass: `s2_bits`, `purity_raw`, `purity_used`, `was_clamped`, `purity` (`ShadowEstimate`). |
+| `sample_bases` | `sample_bases(nqubits, n_snapshots, seed=1) -> list[list[int]]` — keyed, exactly uniform `1`/`2`/`3` rows. |
+| `ShadowData` | `Handle` owning `hyq_shadow_data *` (`nqubits`, `n_snapshots`, `reps`, `nnz`, `flags`, `.bases`, `.row(snap_idx)`). Constructors: `from_bitstrings(nqubits, bases, shots, flags=0)`, `from_counts(nqubits, bases, rows, flags=0)`. Estimators: `estimate_pauli(pauli, *, mom_k=1, alpha=0.05, ro_u=None, ro_d=None)`, `estimate_observable(obs, *, mom_k=1, alpha=0.05, ro_u=None, ro_d=None)`, `one_rdm(*, mom_k=1, ro_u=None, ro_d=None)`, `krdm(qubits, *, project_cptp=False, mom_k=1, ro_u=None, ro_d=None)`, `snapshot_factors(snap_idx, rep_idx=0)`, `purity(qubits, *, mom_k=1)`, `renyi2(qubits, *, mom_k=1, clamp_physical=True)`, `overlap(other, qubits, *, mom_k=1, shared_bases="auto")`, `reconstruct_dense(qubits, *, project_cptp=False)`. |
+| `ShadowCollector` | `Algorithm` subclass: `ShadowCollector(circuit, *, theta=None, bases=None, n_snapshots=1000, reps=1, fold=1, seed=1, max_items_per_request=1024)`; method `take() -> ShadowData`. |
+| `shadow_collect` | `shadow_collect(circuit, backend, *, theta=None, bases=None, budget=None, **options) -> ShadowData`. |
+
+## 9. `primitives.py` — Hadamard-Test & SWAP-Test Primitives (`r022a`)
+
+Stdlib-only wrapper around [primitives.h](../include/hyq/primitives.h). Import-time layout check asserts `sizeof(HyqPrimValue) == 72` and `HyqPrimValue.cost.offset == 40`. Exposes `HAVE_PRIM_SYMBOLS` and constants `HYQ_PRIM_BODY_ONLY`, `HYQ_PRIM_REAL`, `HYQ_PRIM_IMAG`, `HYQ_OVERLAP_CTRL_BOTH`, `HYQ_OVERLAP_CTRL_UDAG_U`.
+
+| Symbol | Signature / Role |
+|---|---|
+| `OwnedCircuit` | `Handle` owning `hyq_owned_circuit *` (`.ptr`, `.nqubits`, `.nparams`, `.nops`, `.id`, `.ops`, `.to_circuit()`, `.draw(output="auto", theta=None, **kw)`). |
+| `PrimValue` | Frozen dataclass: `value` (`complex`), `var_re`, `var_im`, `flags`, `cost` (`Cost`); property `std_error`. |
+| `controlled` / `adjoint` | `controlled(U) -> OwnedCircuit`, `adjoint(U) -> OwnedCircuit`. |
+| `hadamard_pauli` | `hadamard_pauli(prep, pauli, imag_part="real") -> OwnedCircuit`. |
+| `hadamard_pauli_rot` | `hadamard_pauli_rot(prep, pauli, angle, imag_part="real") -> OwnedCircuit`. |
+| `hadamard_unitary` | `hadamard_unitary(prep, U, imag_part="real") -> OwnedCircuit`. |
+| `overlap_hadamard` | `overlap_hadamard(U_a, U_b, mode="ctrl_both", imag_part="real") -> OwnedCircuit`. |
+| `matrix_element_pauli` | `matrix_element_pauli(U_a, U_b, pauli, imag_part="real") -> OwnedCircuit`. |
+| `swap_test` / `destructive_swap` | `swap_test(U_a, U_b) -> OwnedCircuit`, `destructive_swap(U_a, U_b) -> OwnedCircuit`. |
+| `destructive_swap_parity` | `destructive_swap_parity(n, counts) -> (mean, var_mean)`. |
+| `multicopy_swap` | `multicopy_swap(U_a, U_b, n_copies=2) -> OwnedCircuit`. |
+| `helstrom_classifier` | `helstrom_classifier(U_plus, U_minus, U_test, n_copies=1, weight_plus=0.5) -> OwnedCircuit`. |
+| `eval_hadamard_unitary` | `eval_hadamard_unitary(prep, U, backend, *, theta=None, shots=0, fold=1, request_id=0) -> PrimValue`. |
+| `eval_overlap` | `eval_overlap(U_a, U_b, backend, *, mode="ctrl_both", theta=None, shots=0, fold=1, request_id=0) -> PrimValue`. |
+| `eval_matrix_element` | `eval_matrix_element(U_a, U_b, O, backend, *, theta=None, shots=0, fold=1, request_id=0) -> PrimValue`. |
+| `eval_swap_test` | `eval_swap_test(U_a, U_b, backend, *, theta=None, shots=0, fold=1, request_id=0) -> PrimValue`. |
+| `eval_destructive_swap` | `eval_destructive_swap(U_a, U_b, backend, *, theta=None, shots=0, fold=1, use_averages=True, request_id=0) -> PrimValue`. |
+| `eval_multicopy_swap` | `eval_multicopy_swap(U_a, U_b, backend, *, n_copies=2, theta=None, shots=0, fold=1, request_id=0) -> PrimValue`. |
+| `eval_helstrom` | `eval_helstrom(U_plus, U_minus, U_test, backend, *, n_copies=1, weight_plus=0.5, theta=None, shots=0, fold=1, request_id=0) -> PrimValue`. |
+
+## 10. `ansatz.py` — Ansatz, Feature-Map & Extended Kernel Library (`r022b`)
+
+Stdlib-only wrapper around [ansatz.h](../include/hyq/ansatz.h). Exposes `HAVE_ANSATZ_SYMBOLS` and import-time `struct_size` checks for all 5 option/spec structs.
+
+| Symbol | Signature / Role |
+|---|---|
+| `hea` / `hea_nparams` | `hea(nqubits, layers=1, rot="ry_rz", entangler="cx", topology="linear", pairs=None, final_rot_layer=True) -> OwnedCircuit` (`hea_nparams` has the same signature, returns `int`). |
+| `ry_cz` | `ry_cz(nqubits, nbonds=0, init_bitstring=0) -> OwnedCircuit` (Trap `#1` single-bond RY-CZ). |
+| `np_fabric` / `np_fabric_nparams` | `np_fabric(nqubits, kind="givens", layers=1, init_bitstring=0) -> OwnedCircuit`; `np_fabric_nparams(nqubits, kind="givens", layers=1) -> int`. |
+| `uccsd` / `uccsd_nparams` | `uccsd(n_modes, n_alpha, n_beta, spin_order="interleaved", variant="spin_conserving", trotter_steps=1, trotter_order=1, hf_override=0) -> OwnedCircuit`; `uccsd_nparams(n_modes, n_alpha, n_beta, spin_order="interleaved", variant="spin_conserving") -> int`. |
+| `FeatureMap` | `FeatureMap(kind, nqubits, nfeatures=None, reps=1, rot_gate="ry", entanglement=None, trainable=False, weights=None, paulis=None)` — `.circuit` (`OwnedCircuit`), `.nparams`, `.npairs`, `.expand(X)`. |
+| `QKernelExt` | `Algorithm` subclass: `QKernelExt(feature_map, X, y=None, mode="adjoint", task=None, sample_weights=None, **options)`. Modes: `adjoint`, `destructive_swap`, `swap_test`, `pqk_exact`, `pqk_shadow`, `helstrom`. |
+| `prep_bitstring` | `prep_bitstring(nqubits, mask) -> OwnedCircuit`. |
+| `prep_amplitudes` | `prep_amplitudes(vec) -> OwnedCircuit` (len `2^n`, `n = 1..16`). |
+| `trotter_circuit` | `trotter_circuit(nqubits, H, dt, steps, order=2) -> OwnedCircuit`. |
+| `qaoa_ansatz` | `qaoa_ansatz(nqubits, cost_H, depth_p=1, mixer="x", pairs=None, warm_c_star=None, init_bitstring=0) -> OwnedCircuit`. |
+| `VQLSAnsatz` | `Algorithm` subclass: `VQLSAnsatz(A, b, ansatz, **options)` (caller real-valued ansatz). |

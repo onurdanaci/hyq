@@ -154,3 +154,67 @@ double   hyq_qaoa_eval_cost(int32_t nqubits, const hyq_observable *cost_H, uint6
   - `values[3 .. 3+p-1]` = `gamma[0..p-1]` at the best point
   - `values[3+p .. 3+2*p-1]` = `beta[0..p-1]` at the best point
   - `error` = `0.0` (exact) or `sqrt(var)` of the best expected cost (`shots_per_eval > 0`).
+
+### Classical Shadows (`shadows.h`, additive on `HYQ_ABI = 3`)
+
+Source: [shadows.h](../include/hyq/shadows.h) (`r022a`). Includes only `core.h`; pure C99, no mutable global state. Implements local-Clifford (random Pauli basis) classical shadows with CSR histogram rows.
+
+- Basis & overlap constants: `HYQ_SHADOW_X = 1`, `HYQ_SHADOW_Y = 2`, `HYQ_SHADOW_Z = 3`; `HYQ_SHADOW_MAX_QUBITS = 62`; `HYQ_SHADOW_BASES_AUTO = 0`, `HYQ_SHADOW_BASES_SHARED = 1`, `HYQ_SHADOW_BASES_INDEPENDENT = 2`.
+- Measurement tails: `X -> H`, `Y -> SDG; H`, `Z -> none`. Single-shot factor: $\mu_q = 3 U_q^\dagger |b_q\rangle\langle b_q| U_q - I = (I + 3 s_q P_q)/2$, $s_q = (-1)^{b_q}$.
+- Basis sampling & data (`hyq_shadow_data`, opaque, free with `hyq_shadow_data_destroy`):
+  - `hyq_shadow_sample_bases(nqubits, n_snapshots, seed, bases_out)` — stateless SplitMix64 keyed on `(seed, s, q)` with rejection of `UINT64_MAX` (exact `1/3` each).
+  - `hyq_shadow_from_bitstrings(...)`, `hyq_shadow_from_counts(...)` (strictly ascending keys per row, counts summing to uniform `reps`), `hyq_shadow_data_info(d, out)` (`hyq_shadow_info`), `hyq_shadow_data_bases(d)`, `hyq_shadow_data_row(d, snap_idx, nkeys, keys, counts)`, `hyq_shadow_status_text(status)`.
+- Universal collector (`hyq_alg` emitting adjacent `HYQ_COUNTS` items sharing `(circuit, theta, fold)`):
+  - `hyq_shadow_collect_options` defaults (`hyq_shadow_collect_options_init`): `n_snapshots = 1000`, `reps = 1`, `fold = 1`, `seed = 1`, `max_items_per_request = 1024` (`0` => all `S` in one request).
+  - `hyq_shadow_collector_new`, `hyq_shadow_collector_data` (borrowed once `HYQ_DONE`), `hyq_shadow_collector_take` (ownership transfer), `hyq_shadow_collect` (`new + hyq_run + take + destroy`).
+- Path (a) bare-bitstring estimators (`1 <= n <= 62`, no $2^n \times 2^n$ memory):
+  - `hyq_shadow_est_options` defaults (`hyq_shadow_est_options_init`): `mom_k = 1` (median-of-means blocks `1 <= K <= S`), `alpha = 0.05` (two-sided CI level), optional `ro_u`, `ro_d` (`[nqubits]`, `ro_u[q] + ro_d[q] < 1`, sets `HYQ_FLAG_MITIGATED`).
+  - `hyq_shadow_estimate` fields: `mean`, `var_mean`, `ci_low`, `ci_high`, `hits`, `flags`.
+  - `hyq_shadow_estimate_pauli(d, x, z, opts, out)`, `hyq_shadow_estimate_observable(d, obs, opts, out)` (MoM over per-snapshot linear sum, never term-wise).
+  - `hyq_shadow_1rdm(d, opts, bloch_xyz_out, rho1_out_opt)` (`bloch_xyz_out[3*q + {0,1,2}]`, optional 2x2 matrices).
+  - `hyq_shadow_krdm(d, qubits, k, project_cptp, opts, rho_out)` (`1 <= k <= 4` distinct qubits; `project_cptp = 1` applies Smolin-Gambetta-Smith unit-trace PSD projection; `rho_out` has `2 * 4^k` interleaved `(re, im)` doubles).
+- Path (b) factored 2x2 snapshots, U-statistics & dense reconstruction (path (b) CIs use `alpha = 0.05`):
+  - `hyq_shadow_snapshot_factors(d, snap_idx, rep_idx, factors_2x2_out)` (`[8 * n]`).
+  - `hyq_shadow_purity(d, subsys_mask, mom_k, out)` — U-statistic over distinct settings `s < t` per block (`S >= 2 * mom_k`); per-qubit trace factor `5` (same basis, same bit), `-4` (same basis, other bit), `1/2` (other basis).
+  - `hyq_shadow_renyi2(d, subsys_mask, mom_k, clamp_physical, out)` — returns `hyq_shadow_renyi2_result` (`s2_bits`, `purity_raw`, `purity_used`, `was_clamped`, `purity`); `clamp_physical = 0` and `purity_raw <= 0` returns `HYQ_E_NUMERIC` (`s2_bits = +inf`).
+  - `hyq_shadow_overlap(d_rho, d_sigma, subsys_mask, mom_k, shared_bases_policy, out)` — shared bases omit `s == t` and require `S_rho == S_sigma >= 2 * mom_k`.
+  - `hyq_shadow_reconstruct_dense(d, subsys_qubits, n_subsys, project_cptp, rho_out)` (`1 <= n_subsys <= 10` distinct qubits).
+
+### Hadamard-Test & SWAP-Test Primitives (`primitives.h`, additive on `HYQ_ABI = 3`)
+
+Source: [primitives.h](../include/hyq/primitives.h) (`r022a`). Includes only `core.h`; pure C99, no mutable global state. Builds owned, content-hashed `hyq_circuit` objects (`hyq_owned_circuit`, unused angle slots scrubbed) with exact controlled-gate lowering for all 18 gates.
+
+- Constants: `HYQ_PRIM_MAX_QUBITS = 62`; `HYQ_PRIM_BODY_ONLY = -1`, `HYQ_PRIM_REAL = 0`, `HYQ_PRIM_IMAG = 1`; `HYQ_OVERLAP_CTRL_BOTH = 0`, `HYQ_OVERLAP_CTRL_UDAG_U = 1`.
+- Owned circuit handle: `hyq_owned_circuit_get(c)`, `hyq_owned_circuit_destroy(c)`, `hyq_owned_circuit_new(src, out)` (deep copy with scrubbed unused slots and content-hashed `id`).
+- Generic transforms: `hyq_prim_controlled_new(U, out)` (`n + 1` qubits, control = `n`), `hyq_prim_adjoint_new(U, out)` (`n` qubits, exact $U^\dagger$).
+- Hadamard tests (`n + 1` qubits, `anc = n`, measure `Z_anc`; combined circuits concatenate `theta`):
+  - `hyq_prim_hadamard_pauli_new(prep, x, z, imag_part, out)` — `Re / Im <psi|P|psi>`.
+  - `hyq_prim_hadamard_pauli_rot_new(prep, x, z, angle, imag_part, out)` — `Re / Im <psi|exp(-i angle/2 P)|psi>`.
+  - `hyq_prim_hadamard_unitary_new(prep, U, imag_part, out)` — `Re / Im <psi|U|psi>`.
+  - `hyq_prim_overlap_hadamard_new(U_a, U_b, mode, imag_part, out)` — `<X_anc> + i <Y_anc> = +<psi_a|psi_b>`.
+  - `hyq_prim_matrix_element_pauli_new(U_a, U_b, x, z, imag_part, out)` — `CTRL_BOTH` body + basis tail for `Re / Im <psi_a|P|psi_b>`.
+- Copy-based tests:
+  - `hyq_prim_swap_test_new(U_a, U_b, out)` (`2n + 1` qubits, `<Z_{2n}> = Tr(rho sigma)`).
+  - `hyq_prim_destructive_swap_new(U_a, U_b, out)` (`2n` qubits, `n <= 31`, Bell-basis parity) + `hyq_prim_destructive_swap_parity(n, nkeys, keys, counts, mean, var_mean)`.
+  - `hyq_prim_multicopy_swap_new(U_a, U_b, n_copies, out)` (`2 n_copies n + 1 <= 62` qubits, `Tr(rho sigma)^n_copies`).
+  - `hyq_prim_helstrom_classifier_new(U_plus, U_minus, U_test, n_copies, weight_plus, out)` (`2 n_copies n + 2 <= 62` qubits, `0 <= weight_plus <= 1`).
+- One-request evaluators (`hyq_prim_eval_options`: `shots = 0`, `fold = 1`, `use_averages = 1`, `request_id = 0`; output `hyq_prim_value`: `re`, `im`, `var_re`, `var_im`, `flags`, `cost`):
+  - `hyq_prim_eval_options_init`, `hyq_prim_eval_hadamard_unitary`, `hyq_prim_eval_overlap`, `hyq_prim_eval_matrix_element` (QWC groups of `O`), `hyq_prim_eval_swap_test`, `hyq_prim_eval_destructive_swap` (diagonal `HYQ_AVERAGES` when `(shots == 0 or use_averages == 1) and n <= 6`, else `HYQ_COUNTS` parity; `shots == 0` with `n > 6` returns `HYQ_E_ARG`), `hyq_prim_eval_multicopy_swap`, `hyq_prim_eval_helstrom`.
+
+### Ansatz, Feature-Map & Extended Kernel Library (`ansatz.h`, additive on `HYQ_ABI = 3`)
+
+Source: [ansatz.h](../include/hyq/ansatz.h) (`r022b`). Includes `core.h`, `alg.h`, `shadows.h`, and `primitives.h` only; pure C99, no mutable global state. All circuit builders return a `hyq_owned_circuit`.
+
+- **VQE ansaetze:**
+  - `HEA`: `HYQ_ROT_RY = 1`, `HYQ_ROT_RY_RZ = 2`, `HYQ_ROT_RX_RZ = 3`, `HYQ_ROT_U3 = 4`; topologies `HYQ_TOPO_LINEAR = 1`, `HYQ_TOPO_RING = 2`, `HYQ_TOPO_BRICK = 3`, `HYQ_TOPO_FULL = 4`, `HYQ_TOPO_CUSTOM = 5`. `hyq_hea_options_init`, `hyq_ansatz_hea_nparams`, `hyq_ansatz_hea_new` (defaults: `layers = 1`, `rot_kind = HYQ_ROT_RY_RZ`, `entangler_gate = HYQ_CX`, `topology = HYQ_TOPO_LINEAR`, `final_rot_layer = 1`).
+  - Trap `#1` single-bond `RY-CZ`: `hyq_ansatz_ry_cz_default_bonds`, `hyq_ansatz_ry_cz_new(nqubits, nbonds, init_bitstring, out)`.
+  - Number-preserving fabrics (`arXiv:2104.05695`): `HYQ_NP_QUBIT_GIVENS = 1`, `HYQ_NP_SPIN_ADAPTED_QNP = 2` (interleaved, even `n >= 4`); `hyq_ansatz_np_fabric_nparams`, `hyq_ansatz_np_fabric_new`.
+  - Jordan-Wigner `UCCSD`: `HYQ_SPIN_INTERLEAVED = 1`, `HYQ_SPIN_BLOCKED = 2`; `HYQ_UCCSD_SPIN_CONSERVING = 1`, `HYQ_UCCSD_SINGLET = 2`; `hyq_uccsd_options_init` (defaults: `spin_order = INTERLEAVED`, `variant = SPIN_CONSERVING`, `trotter_steps = 1`, `trotter_order = 1`, `hf_override = 0`), `hyq_ansatz_uccsd_nparams`, `hyq_ansatz_uccsd_new`.
+- **Feature maps:** `HYQ_FMAP_ANGLE = 1`, `HYQ_FMAP_REUPLOAD = 2`, `HYQ_FMAP_ZZ = 3`, `HYQ_FMAP_IQP = 4`, `HYQ_FMAP_PAULI = 5`. `hyq_fmap_spec_init`, `hyq_fmap_npairs`, `hyq_fmap_nfeatures_expanded`, `hyq_fmap_nparams`, `hyq_fmap_expand_features` (required for bilinear pair features in `ZZ`, `IQP`, and 2-letter `PAULI`), `hyq_fmap_new`.
+- **Extended kernel runner (`hyq_qkernel_ext_new`):** modes `HYQ_QKERNEL_EXT_ADJOINT = 1`, `HYQ_QKERNEL_EXT_DESTRUCTIVE_SWAP = 2`, `HYQ_QKERNEL_EXT_SWAP_TEST = 3`, `HYQ_QKERNEL_EXT_PQK_EXACT = 4`, `HYQ_QKERNEL_EXT_PQK_SHADOW = 5`, `HYQ_QKERNEL_EXT_HELSTROM = 6`. Defaults (`hyq_qkernel_ext_options_init`): `clip_psd = 1`, `fidelity_copies = 1`, `rdm_order = 1`, `mom_k = 1`, `rbf_gamma = 1.0`, `reg_lambda = 1e-3`, `n_snapshots = 1000`, `shadow_reps = 1`, `seed = 1`.
+- **Helpers & QAOA / VQLS ansatz:**
+  - `hyq_prep_bitstring_new(nqubits, mask, out)`.
+  - `hyq_prep_amplitudes_new(nqubits, vec, is_complex, out)` (Mottonen Gray-code tree, `1 <= nqubits <= 16`).
+  - `hyq_trotter_circuit_new(nqubits, H, dt, steps, order, out)` (order `1` or symmetric Strang order `2`).
+  - `hyq_qaoa_ansatz_options_init`, `hyq_ansatz_qaoa_new` (mixers `HYQ_QAOA_ANSATZ_MIXER_X = 1`, `XY_RING = 2`, `XY_CUSTOM = 3`, `WARM_START = 4`).
+  - `hyq_vqls_ansatz_new(A, b, custom_ansatz, opts)` (caller real-valued ansatz using `H, X, Z, CX, CZ, SWAP, RY`, each param once with `scale +-1`).

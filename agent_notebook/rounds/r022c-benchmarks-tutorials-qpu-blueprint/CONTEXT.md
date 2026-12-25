@@ -1,7 +1,7 @@
 ---
 title: "r022c: Phase 12C Fair CPU vs GPU Tutorial, Cloud QPU Blueprint & Shadows/Ansatz Docs"
 description: "Wave 1 (parallel with Opus r022a/b): wiki/10 Cloud QPU orchestration blueprint + Tutorial 4.10 fair CPU vs GPU benchmark. Wave 2 (after r022a+b): wiki/09 + glossary + Tutorial 4.9"
-status: in-strike
+status: done
 phase: "12"
 target_dir: "wiki"
 strike_agent: "helium-writer"
@@ -17,6 +17,6 @@ Two zero-conflict waves:
 | Stage | Owner | Gate Artifact |
 |---|---|---|
 | [01_brief](01_brief/CONTEXT.md) | Orchestrator (Neon) | [01_brief/output/check.md](01_brief/output/check.md) |
-| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | `02_strike/output/check.md` |
-| [03_polemos](03_polemos/CONTEXT.md) | Carbon (High) | `03_polemos/output/check.md` |
-| [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | `04_aufhebung/output/check.md` |
+| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | [02_strike/output/check.md](02_strike/output/check.md) |
+| [03_polemos](03_polemos/CONTEXT.md) | Carbon (High) | [03_polemos/output/check.md](03_polemos/output/check.md) |
+| [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | [04_aufhebung/output/check.md](04_aufhebung/output/check.md) |

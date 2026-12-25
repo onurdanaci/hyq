@@ -27,6 +27,8 @@ Sources: [examples/CONTEXT.md](../examples/CONTEXT.md), [acceptance/CONTEXT.md](
 | `4.6` | [06_qkd_skqd_vqe_h2o_8q.ipynb](../wiki/jupyter_tutorials/06_qkd_skqd_vqe_h2o_8q.ipynb) | 8Q H2O HF vs VQE vs SKQD vs QKD |
 | `4.7` | [07_qml_pqk_kriging_voronoi_bo.ipynb](../wiki/jupyter_tutorials/07_qml_pqk_kriging_voronoi_bo.ipynb) | 6Q PQK Kriging + Voronoi-IVR Bayesian optimization |
 | `4.8` | [08_qml_pqk_mnist_pca_svm.ipynb](../wiki/jupyter_tutorials/08_qml_pqk_mnist_pca_svm.ipynb) | 6Q PQK MNIST PCA-6 SVM (`C SMO == sklearn`) |
+| `4.9` | [09_shadows_hadamard_ansatz_library.ipynb](../wiki/jupyter_tutorials/09_shadows_hadamard_ansatz_library.ipynb) | Classical shadows, Hadamard/SWAP primitives, ansatz & extended kernel library (`r022a`+`r022b`) |
+| `4.10` | [10_cpu_vs_gpu_fair_benchmark.ipynb](../wiki/jupyter_tutorials/10_cpu_vs_gpu_fair_benchmark.ipynb) | Fair CPU vs. CUDA GPU benchmark (`NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N`, `TRAJECTORIES`) |
 
 ## 3. Acceptance Suite (`acceptance/run_acceptance.py`)
 

@@ -1,6 +1,6 @@
 # hyq
 
-`hyq` is a standalone C/C++ hybrid quantum algorithm engine built around a frozen C99 ABI (`HYQ_ABI = 3`) with 7 hybrid algorithms (`VQE`, `VQLS`, `SKQD`, `RT-QKLS`, `HHL`, `QKernel`, `QAOA`), 5 simulator backends (`SV`, `PTM_PAULI`, `SUPEROP_2N`, `DENSITY_MAT`, `TRAJECTORIES`), and a pure-C99 calibration and noisy-gate superoperator cache (`cal/`). It ships with thin stdlib-only Python `ctypes` bindings (`py/hyq`) and 8 executed, verified Jupyter tutorials (`4.1`–`4.8`).
+`hyq` is a standalone C/C++ hybrid quantum algorithm engine built around a frozen C99 ABI (`HYQ_ABI = 3`) with 7 hybrid algorithms (`VQE`, `VQLS`, `SKQD`, `RT-QKLS`, `HHL`, `QKernel`, `QAOA`), 5 simulator backends (`SV`, `PTM_PAULI`, `SUPEROP_2N`, `DENSITY_MAT`, `TRAJECTORIES`), a pure-C99 calibration and noisy-gate superoperator cache (`cal/`), and additive classical-shadow, Hadamard/SWAP-test primitive, and ansatz/kernel libraries (`r022a`+`r022b`). It ships with thin stdlib-only Python `ctypes` bindings (`py/hyq`) and 10 executed, verified Jupyter tutorials (`4.1`–`4.10`).
 
 ## Architecture & Module Firewalls
 
@@ -69,9 +69,17 @@ print(hyq.gpu_info())  # reports device/VRAM on CUDA hosts, available=False on C
 
 **Live `RTX 3050 Ti` headline numbers** (idle hot medians, [bench2-idle](runs/20261225T000200Z-laptop-01-bench2-idle-laptop01/summary.md)): `NATIVE_SV 22Q` **`51.76×`** vs. 1T CPU (`26Q` in **`2.291 s`**), `PTM_PAULI 12Q` noisy **`2.61×`** vs. 16T CPU (`13Q` clean **`2.84×`**), `SUPEROP_2N 12Q` noisy **`2.75×`** vs. 16T CPU (`11Q` **`364.9×`** vs. `DENSITY_MAT`, `fold 5 / fold 1 = 1.016`), `TRAJECTORIES 18Q` 1024-shot **`2.31×`** vs. 16T CPU (128-shot in **`0.0331 s` = `5.88×`**).
 
+## Shadows, Hadamard/SWAP Primitives & Ansatz/Kernel Library (`r022a`+`r022b`)
+
+Additive C99 headers (`HYQ_ABI = 3` untouched) and stdlib-only Python wrappers:
+
+- **Classical Shadows** ([include/hyq/shadows.h](include/hyq/shadows.h), [py/hyq/shadows.py](py/hyq/shadows.py)): local-Clifford random Pauli shadows (`{1:X, 2:Y, 3:Z}`), universal `ShadowCollector` / `shadow_collect`, median-of-means Pauli/observable estimators with optional local readout inverse, `1-RDM`/`k-RDM`, U-statistic purity/Rényi-2/overlap, and dense reconstruction.
+- **Hadamard & SWAP Primitives** ([include/hyq/primitives.h](include/hyq/primitives.h), [py/hyq/primitives.py](py/hyq/primitives.py)): content-hashed `OwnedCircuit`, exact controlled lowering & adjoint, Hadamard tests, matrix-element Pauli tests, ancilla/destructive/multi-copy SWAP tests, Helstrom classifier, and one-request `eval_*` helpers.
+- **Ansatz, Feature-Map & Extended Kernel Library** ([include/hyq/ansatz.h](include/hyq/ansatz.h), [py/hyq/ansatz.py](py/hyq/ansatz.py)): `hea`, Trap `#1` single-bond `ry_cz`, `np_fabric`, `uccsd`, `FeatureMap` (`angle`/`reupload`/`zz`/`iqp`/`pauli`), `QKernelExt`, `prep_bitstring`/`prep_amplitudes`, `trotter_circuit`, `qaoa_ansatz`, and `VQLSAnsatz`.
+
 ## Learn & Explore
 
-- **Concept Wiki:** [wiki/CONTEXT.md](wiki/CONTEXT.md) (GPU roofline & benchmarks: [wiki/08](wiki/08-gpu-acceleration-and-benchmarks.md))
+- **Concept Wiki:** [wiki/CONTEXT.md](wiki/CONTEXT.md) (GPU roofline & benchmarks: [wiki/08](wiki/08-gpu-acceleration-and-benchmarks.md); shadows/primitives/ansatz: [wiki/09](wiki/09-shadows-hadamard-ansatz-library.md); **Cloud QPU Orchestration Blueprint:** [wiki/10](wiki/10-cloud-qpu-orchestration-blueprint.md))
 - **Glossary:** [glossary/CONTEXT.md](glossary/CONTEXT.md)
 - **Runnable Examples:** [examples/README.md](examples/README.md) (start with [examples/py_quickstart.py](examples/py_quickstart.py); GPU quickstart in [examples/py_gpu_quickstart.py](examples/py_gpu_quickstart.py))
-- **Jupyter Tutorials (`4.1`–`4.8`):** [wiki/jupyter_tutorials/CONTEXT.md](wiki/jupyter_tutorials/CONTEXT.md)
+- **Jupyter Tutorials (`4.1`–`4.10`):** [wiki/jupyter_tutorials/CONTEXT.md](wiki/jupyter_tutorials/CONTEXT.md) (`4.9` [09_shadows_hadamard_ansatz_library.ipynb](wiki/jupyter_tutorials/09_shadows_hadamard_ansatz_library.ipynb); `4.10` [10_cpu_vs_gpu_fair_benchmark.ipynb](wiki/jupyter_tutorials/10_cpu_vs_gpu_fair_benchmark.ipynb))
