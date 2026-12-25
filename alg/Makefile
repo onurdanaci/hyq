@@ -2,13 +2,14 @@
 CC ?= cc
 CFLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O2 -I../include
 ASAN_FLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -I../include
+UBSAN_FLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all -I../include
 
 BUILD := ../build
-ALG_SRC := src/vqls.c src/vqe.c src/skqd.c src/rtqkls.c src/hhl.c src/qkernel.c src/qaoa.c
+ALG_SRC := src/vqls.c src/vqe.c src/skqd.c src/rtqkls.c src/hhl.c src/qkernel.c src/qaoa.c src/shadows.c src/primitives.c
 ALG_OBJ := $(patsubst src/%.c,$(BUILD)/alg_%.o,$(ALG_SRC))
 DEP_SRC := ../opt/src/hyq_opt.c ../opt/src/cmaes_cobyla.c ../core/src/hyq_run.c ../core/src/ref_sim.c ../core/src/wrappers.c
 
-.PHONY: all lib test test-asan test-vqls test-vqls-asan test-vqe-skqd test-vqe-skqd-asan test-rtqkls test-rtqkls-asan test-hhl test-hhl-asan test-qkernel test-qkernel-asan test-qaoa test-qaoa-asan clean
+.PHONY: all lib test test-asan test-vqls test-vqls-asan test-vqe-skqd test-vqe-skqd-asan test-rtqkls test-rtqkls-asan test-hhl test-hhl-asan test-qkernel test-qkernel-asan test-qaoa test-qaoa-asan test-shadows test-shadows-asan test-shadows-ubsan test-primitives test-primitives-asan test-primitives-ubsan clean
 
 all: lib
 
@@ -86,6 +87,8 @@ test: lib
 	@if [ -f tests/test_hhl.c ]; then $(MAKE) test-hhl; fi
 	@if [ -f tests/test_qkernel.c ]; then $(MAKE) test-qkernel; fi
 	@if [ -f tests/test_qaoa.c ]; then $(MAKE) test-qaoa; fi
+	@if [ -f tests/test_shadows.c ]; then $(MAKE) test-shadows; fi
+	@if [ -f tests/test_primitives.c ]; then $(MAKE) test-primitives; fi
 
 test-asan:
 	@if [ -f tests/test_vqls.c ]; then $(MAKE) test-vqls-asan; fi
@@ -94,6 +97,40 @@ test-asan:
 	@if [ -f tests/test_hhl.c ]; then $(MAKE) test-hhl-asan; fi
 	@if [ -f tests/test_qkernel.c ]; then $(MAKE) test-qkernel-asan; fi
 	@if [ -f tests/test_qaoa.c ]; then $(MAKE) test-qaoa-asan; fi
+	@if [ -f tests/test_shadows.c ]; then $(MAKE) test-shadows-asan; fi
+	@if [ -f tests/test_primitives.c ]; then $(MAKE) test-primitives-asan; fi
 
 clean:
-	rm -f $(ALG_OBJ) $(BUILD)/libhyq_alg.a $(BUILD)/test_vqls $(BUILD)/test_vqls_asan $(BUILD)/test_vqe_skqd $(BUILD)/test_vqe_skqd_asan $(BUILD)/test_rtqkls $(BUILD)/test_rtqkls_asan $(BUILD)/test_hhl $(BUILD)/test_hhl_asan $(BUILD)/test_qkernel $(BUILD)/test_qkernel_asan $(BUILD)/test_qaoa $(BUILD)/test_qaoa_asan
+	rm -f $(ALG_OBJ) $(BUILD)/libhyq_alg.a $(BUILD)/test_vqls $(BUILD)/test_vqls_asan $(BUILD)/test_vqe_skqd $(BUILD)/test_vqe_skqd_asan $(BUILD)/test_rtqkls $(BUILD)/test_rtqkls_asan $(BUILD)/test_hhl $(BUILD)/test_hhl_asan $(BUILD)/test_qkernel $(BUILD)/test_qkernel_asan $(BUILD)/test_qaoa $(BUILD)/test_qaoa_asan $(BUILD)/test_shadows $(BUILD)/test_shadows_asan $(BUILD)/test_shadows_ubsan $(BUILD)/test_primitives $(BUILD)/test_primitives_asan $(BUILD)/test_primitives_ubsan
+
+# r022a: shadows kill gate (reference statevector oracle); -ubsan for hosts without ASan (Air, Trap #23)
+test-shadows:
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) tests/test_shadows.c src/shadows.c $(DEP_SRC) -lm -o $(BUILD)/test_shadows
+	$(BUILD)/test_shadows
+
+test-shadows-asan:
+	@mkdir -p $(BUILD)
+	$(CC) $(ASAN_FLAGS) tests/test_shadows.c src/shadows.c $(DEP_SRC) -lm -o $(BUILD)/test_shadows_asan
+	$(BUILD)/test_shadows_asan
+
+test-shadows-ubsan:
+	@mkdir -p $(BUILD)
+	$(CC) $(UBSAN_FLAGS) tests/test_shadows.c src/shadows.c $(DEP_SRC) -lm -o $(BUILD)/test_shadows_ubsan
+	$(BUILD)/test_shadows_ubsan
+
+# r022a: primitives kill gate (reference statevector oracle); -ubsan for hosts without ASan (Air, Trap #23)
+test-primitives:
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) tests/test_primitives.c src/primitives.c $(DEP_SRC) -lm -o $(BUILD)/test_primitives
+	$(BUILD)/test_primitives
+
+test-primitives-asan:
+	@mkdir -p $(BUILD)
+	$(CC) $(ASAN_FLAGS) tests/test_primitives.c src/primitives.c $(DEP_SRC) -lm -o $(BUILD)/test_primitives_asan
+	$(BUILD)/test_primitives_asan
+
+test-primitives-ubsan:
+	@mkdir -p $(BUILD)
+	$(CC) $(UBSAN_FLAGS) tests/test_primitives.c src/primitives.c $(DEP_SRC) -lm -o $(BUILD)/test_primitives_ubsan
+	$(BUILD)/test_primitives_ubsan

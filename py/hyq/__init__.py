@@ -18,6 +18,14 @@ from . import draw  # the submodule, callable: hyq.draw(snap, output) == hyq.dra
 from .draw import AffineAngle, AngleExpr, CircuitSnapshot, NativeSnapshot, OpRecord, draw_mpl, draw_svg, draw_text
 from .tap import CircuitTap, peek_circuits
 from .gpu import GpuInfo, GpuNoiselessSim, GpuNoisySim, gpu_available, gpu_info  # r021a CUDA backends
+from .shadows import (HYQ_SHADOW_X, HYQ_SHADOW_Y, HYQ_SHADOW_Z, Renyi2Result, ShadowCollector, ShadowData,  # r022a
+                      ShadowEstimate, sample_bases, shadow_collect)
+from . import primitives  # r022a Hadamard / SWAP-test builders and evaluators (also re-exported below)
+from .primitives import (OwnedCircuit, PrimValue, adjoint, controlled, destructive_swap, destructive_swap_parity,
+                         eval_destructive_swap, eval_hadamard_unitary, eval_helstrom, eval_matrix_element,
+                         eval_multicopy_swap, eval_overlap, eval_swap_test, hadamard_pauli, hadamard_pauli_rot,
+                         hadamard_unitary, helstrom_classifier, matrix_element_pauli, multicopy_swap,
+                         overlap_hadamard, swap_test)
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
@@ -27,4 +35,10 @@ __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapsh
            "Hardware", "HyqError", "HyqOpt", "ItemResult", "NoiselessSim", "NoisySim", "Observable",
            "PythonQpuBackend", "QAOA", "QKernel", "RTQKLS", "ReadoutFix", "Record", "RefStatevector",
            "Replay", "Report", "Request", "SKQD", "SPSA", "TransientBackendError", "VQE", "VQLS", "ZNE", "copy_reply",
-           "forward_to", "gpu_available", "gpu_info", "param", "promote_log", "pauli_label", "qaoa_eval_cost", "run", "run_python_loop"]
+           "forward_to", "gpu_available", "gpu_info", "param", "promote_log", "pauli_label", "qaoa_eval_cost", "run", "run_python_loop",
+           # r022a classical shadows + Hadamard / SWAP primitives
+           "HYQ_SHADOW_X", "HYQ_SHADOW_Y", "HYQ_SHADOW_Z", "OwnedCircuit", "PrimValue", "Renyi2Result", "ShadowCollector",
+           "ShadowData", "ShadowEstimate", "adjoint", "controlled", "destructive_swap", "destructive_swap_parity",
+           "eval_destructive_swap", "eval_hadamard_unitary", "eval_helstrom", "eval_matrix_element", "eval_multicopy_swap",
+           "eval_overlap", "eval_swap_test", "hadamard_pauli", "hadamard_pauli_rot", "hadamard_unitary", "helstrom_classifier",
+           "matrix_element_pauli", "multicopy_swap", "overlap_hadamard", "primitives", "sample_bases", "shadow_collect", "swap_test"]
