@@ -1,0 +1,1 @@
+pass: r022b-ansatz-kernel-library closed (status: done). Carbon RE-AUDIT #1 PASS (0/0/0) on 509bccd, 3-host + CUDA + ASan/UBSan/LSan green (C 1,201/0, Py 105/0 CPU / 109/0 CUDA), zero edits to frozen HYQ_ABI = 3 headers.

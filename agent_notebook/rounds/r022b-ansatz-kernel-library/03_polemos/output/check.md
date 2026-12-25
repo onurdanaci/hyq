@@ -1,3 +1,3 @@
-fail: Carbon-High (1fb95869) 03_polemos audit of r022b (a1eca57/f3c14d4/744c55e) found 4 BLOCKERs (BLOCKER-01 Trap #38 sample_weights len OOB read; BLOCKER-02 Trap #48 bound-angle +Inf NaN-CDF shot collapse; BLOCKER-03 Trap #47 bool/truthy/c_int32 mod-2^32 wrap & prep_amplitudes imag drop; BLOCKER-04 Trap #34 dup-row snap & SWAP_TEST >1.0 overshoot corrupting SMO), 2 MEDIUMs (fmap_expand overflow/aliasing; _pairs_array iterator & *_nparams -1), and 3 NON-BLOCKINGs. Ansatz algebra/ABI/banned-word firewalls verified clean.
+pass: Carbon-High (1fb95869) 03_polemos RE-AUDIT #1 of r022b Re-Strike #1 (509bccd) PASSED with 0 BLOCKER, 0 MEDIUM, and 0 NON-BLOCKING findings surviving; all 3 hosts (Air, laptop-02, laptop-01 RTX 3050 Ti CUDA + ASan/UBSan/LSan) verified green (test_ansatz 1,201/0, test_ansatz.py 105/0 CPU / 109/0 CUDA).
 
-See [audit.md](audit.md) for exact live reproducers, citations, and minimal fix prescriptions for Re-Strike #1.
+See [audit.md](audit.md) for full initial audit (FAIL, 501490a) and RE-AUDIT #1 (PASS, 509bccd) disposition.

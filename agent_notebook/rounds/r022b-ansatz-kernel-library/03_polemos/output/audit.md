@@ -49,3 +49,26 @@
 - Frozen `HYQ_ABI = 3` headers & `py/hyq/_abi.py`: **0 edits**; `primitives.h` `hyq_owned_circuit_new` cleanly additive.
 - `check_boundaries.py`: **`pass`** (zero banned words); `links.py`: **`0 broken`**.
 - All ansatz algebra (`HEA`, `RY-CZ`, `NP-Fabric` `QUBIT_GIVENS` & spin-adapted `QNP`, algebraic-JW `UCCSD`, Möttönen prep, Trotter, Warm-Start `QAOA`, `hyq_vqls_ansatz_new`), import-time `struct_size` checks (`48, 48, 56, 104, 48`), and `Handle`/deep-copy lifecycles verified sound.
+
+---
+
+## RE-AUDIT #1 (`501490a..509bccd`) — **`PASS`**
+
+- **Auditor:** Carbon (High) (`1fb95869`) — cold read-only audit + live adversarial probes
+- **Findings Remaining:** `0 BLOCKER`, `0 MEDIUM`, `0 NON-BLOCKING`
+- **All Fixes Verified:**
+  - `BLOCKER-01`: `QKernelExt` materializes `sample_weights` and enforces `len == n_train` before calling C (`py/hyq/ansatz.py:357-362`).
+  - `BLOCKER-02`: `qx_angles_ok(s)` checks `scale * theta + shift` finite across all `N` rows & ops in all 6 modes incl. `EXACT_STATE` & `N == 1` (`HYQ_E_NUMERIC`, `alg/src/qkernel_ext.c:128-152`).
+  - `BLOCKER-03`: strict `_flag`/`_flag01`, exact `ctypes` field-type ranges (`c_int32` vs `c_uint64`/`c_size_t`), and `prep_amplitudes` `numbers.Complex` validation (`np.complex64` `<Y> = -1.0` preserved).
+  - `BLOCKER-04`: `qx_exact(s, flags)` snaps identical rows to `1.0` & clamps `[0, 1]` strictly on exact-noiseless runs (`shots == 0 && (EXACT | NOISELESS)`), leaving noisy/shot runs untouched.
+  - `MEDIUM-01`: `hyq_fmap_expand_features` `w > SIZE_MAX / sizeof(double) / N` overflow & half-open overlap guard (`alg/src/ansatz.c:498-503`).
+  - `MEDIUM-02`: `_pairs_array` materializes iterators once; `paulis` type check; `*_nparams` raise `HyqError`.
+  - `NB-01..03`: `sqrt(diag[i]) * sqrt(diag[j])` + 4 new permanent regression checks (`HEA U3+ECR`, `P_i <= 0`, `PQK_SHADOW mom_k=5`, held-out `SVM`).
+
+### Independent 3-Host Verification (`509bccd`)
+
+| Host | `make test` / `py_bindings` | `test_ansatz` (C) | `py/tests/test_ansatz.py` | Other CUDA Suites |
+|---|---|---|---|---|
+| `Air` (`HYQ_CUDA=0`) | PASS / `149/0` | `1,201/0` | `105/0` | n/a |
+| `laptop-02` (`HYQ_CUDA=0`) | PASS / `149/0` | `1,201/0` (plain + ASan+UBSan) | `105/0` | n/a |
+| `laptop-01` **CUDA `sm_86`** | PASS / `149/0` | **`1,201/0`** (plain + ASan+UBSan+LSan) | **`109/0`** CUDA (`|d| 2.50e-16`) | `shadows 157/0`, `primitives 146/0` (`|d| 3.24e-16`) |
