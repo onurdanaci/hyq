@@ -1,0 +1,1 @@
+pass: r023c brief references verified existing headers (core.h, opt.h, shadows.h, primitives.h, abi-rules.md, traps.md) with zero ABI edits, dual CMake registration requirement, and unambiguous kill gates.

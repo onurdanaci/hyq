@@ -1,0 +1,1 @@
+pass: r023b brief references verified existing headers/files (core.h, opt.h, primitives.h, ansatz.py, abi-rules.md, traps.md) with zero ABI edits, dual CMake registration requirement, and unambiguous kill gates.
