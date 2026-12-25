@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T092948Z-laptop-01-cmake-targets-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r022a-shadows-primitives",
+  "commit": "5dad2e9",
+  "exit_code": 0,
+  "elapsed_seconds": 2.688,
+  "command": "set -o pipefail; export PATH=$HOME/hyq_work/.venv-cmake/bin:$PATH CC=gcc CXX=g++; B=/tmp/r022a_cmake; cmake -S . -B $B -DCMAKE_BUILD_TYPE=Release >/dev/null && cmake --build $B -j 8 --target hyq_shared test_shadows test_primitives 2>&1 | tail -3 && cd $B && ctest -R 'alg_(shadows|primitives)' --output-on-failure 2>&1 | grep -E 'Test +#|tests passed|Failed'"
+}

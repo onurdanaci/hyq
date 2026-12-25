@@ -1,0 +1,14 @@
+---
+title: "20261225T093107Z-laptop-02-final-laptop02"
+description: "laptop-02 (r022a-shadows-primitives): final-laptop02 [6.431s]"
+status: pass
+target: "laptop-02"
+round: "r022a-shadows-primitives"
+commit: "5bc4b1c"
+---
+
+# 20261225T093107Z-laptop-02-final-laptop02 — hardware execution record
+
+- **Summary:** [summary.md](summary.md)
+- **Check Verdict:** [check.md](check.md)
+- **Metrics JSON:** `metrics.json`

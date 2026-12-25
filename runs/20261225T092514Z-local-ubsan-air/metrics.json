@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T092514Z-local-ubsan-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r022a-shadows-primitives",
+  "commit": "1668cc2",
+  "exit_code": 0,
+  "elapsed_seconds": 4.763,
+  "command": "set -o pipefail; make -s -C alg test-shadows-ubsan test-primitives-ubsan 2>&1 | grep -E 'checks|18 gates|destructive|Helstrom|runtime error|FAIL'"
+}
