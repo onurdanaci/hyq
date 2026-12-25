@@ -800,7 +800,8 @@ def gate_6(sim) -> None:
             "('qiskit', 'qiskit_ibm_runtime', 'braket', 'iqm', 'numpy', 'requests', 'boto3')); print(bad)"
             % (str(ROOT / "py"), str(ROOT / "_tools" / "fetch_ibm_cal.py")))
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
-                         env={"HYQ_LIB": os.environ.get("HYQ_LIB", ""), "PATH": os.environ.get("PATH", "")})
+                         env={k: os.environ[k] for k in ("HYQ_LIB", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
+                                                         "ASAN_OPTIONS", "UBSAN_OPTIONS") if k in os.environ})
     check(out.returncode == 0 and out.stdout.strip() == "[]", "stdlib-only import of hyq.providers + fetcher (%s %s)"
           % (out.stdout.strip(), out.stderr.strip()[-200:]))
     try:
