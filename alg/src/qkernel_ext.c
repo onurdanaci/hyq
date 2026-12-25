@@ -257,7 +257,7 @@ static int qx_feed(void *self, const hyq_reply *rep) {
     } else if (mode == HYQ_QKERNEL_EXT_PQK_EXACT || mode == HYQ_QKERNEL_EXT_PQK_SHADOW) {
         const size_t n = s->nq;
         const size_t fdim = (mode == HYQ_QKERNEL_EXT_PQK_EXACT || s->o.rdm_order == 1) ? 3 * n : 32 * (n * (n - 1) / 2);
-        double *feat = (double *)malloc((s->N * fdim ? s->N * fdim : 1) * sizeof(double));
+        double *feat = (double *)malloc(((s->N * fdim) > 0 ? s->N * fdim : 1) * sizeof(double));
         if (!feat) return qx_fail(s, HYQ_E_MEMORY, "out of memory");
         if (mode == HYQ_QKERNEL_EXT_PQK_EXACT) {
             for (i = 0; i < s->N; ++i) for (k = 0; k < 3; ++k) for (j = 0; j < n; ++j) feat[i * fdim + 3 * j + k] = rep->results[3 * i + k].mean[j];
