@@ -1,6 +1,6 @@
 # Jupyter Tutorials — `r018` + `r019` Hands-On Series (`4.1`–`4.8`)
 
-This folder holds the **`r018` + `r019` 8-notebook tutorial series (`4.1`–`4.8`)**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
+This folder holds the **`r018` + `r019` + `r022c` hands-on tutorial series (`4.1`–`4.8`, `4.10`)**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
 
 > **Status:** **All 8 of 8 tutorials (`4.1`–`4.8`) + `_tutorial_utils.py` are executed, verified, and Carbon `PASS`.** Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
 
@@ -28,6 +28,7 @@ This folder holds the **`r018` + `r019` 8-notebook tutorial series (`4.1`–`4.8
 | `4.6` | [`06_qkd_skqd_vqe_h2o_8q.ipynb`](06_qkd_skqd_vqe_h2o_8q.ipynb) (**`PASS`**) | 8Q | $\text{H}_2\text{O}$ CAS(4e, 4o) `HF` vs `VQE` vs `SKQD` vs `QKD`, $C=70$ QWC `qpu_equivalent=True`, Trap #17 saturation, Trap #41 $\sqrt{5}$ check |
 | `4.7` | [`07_qml_pqk_kriging_voronoi_bo.ipynb`](07_qml_pqk_kriging_voronoi_bo.ipynb) (**`PASS`**) | 6Q | 2D trig Kriging + mirror-clipped Voronoi-IVR (`N=9→20`, `sum(areas)=1.0`), 6Q 3-layer data-reuploading PQK (`0.4143→0.0854` = `4.85x`, `2.56x` vs Random Infill, `SUPEROP_2N DD+Twirl+RO 0.1113`, `TRAJECTORIES DD+Twirl+RO 0.1027`), eq-shot vs `2x`-shot ZNE |
 | `4.8` | [`08_qml_pqk_mnist_pca_svm.ipynb`](08_qml_pqk_mnist_pca_svm.ipynb) (**`PASS`**) | 6Q | 10-digit `load_digits` (`250/100`), zero-leakage `X/16→PCA(6)→StandardScaler` (`61.69%`), shared 6Q PQK (`0.0` noisy parity), `SVC` (`93%` ideal, `DD+Twirl+RO 94%`), `C SMO == sklearn` `100%` (`95%`), eq-shot Trap #41 vs `0.0007` exact bias |
+| `4.10` | [`10_cpu_vs_gpu_fair_benchmark.ipynb`](10_cpu_vs_gpu_fair_benchmark.ipynb) (**live RTX 3050 Ti + Air CPU**) | 4Q–24Q | Brutally fair CPU vs. GPU benchmark: `1T` `NATIVE_SV` disclosure + `~1T→16T` band, cold vs. warm (median of 5), `max \|G-C\| = 3.97e-15`, live RTX 3050 Ti vs. 16T CPU (`SV 22Q 126.9×`, `PTM 12Q 3.99×`, `SO 11Q 3.07×`, `TRAJ 18Q 2.38×`, `VQE 5.8×`), empirical crossovers (`SV ~8Q`, `TRAJ ~15–16Q`), `fold=5/fold=1` (`1.035×`), VRAM / `HYQ_E_MEMORY` envelope |
 
 ## Unified 8-Arm ZNE / DD / Twirl Ablation Matrix
 

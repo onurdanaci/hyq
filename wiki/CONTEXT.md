@@ -25,10 +25,11 @@ flowchart LR
     C6 --> C7["07 Honesty & Reproducibility"]
     C4 --> C8["08 GPU Acceleration & Benchmarks"]
     C7 --> C8
-    C8 --> JT["Jupyter Tutorials (4.1–4.8)"]
+    C8 --> C10["10 Cloud QPU Orchestration Blueprint"]
+    C8 --> JT["Jupyter Tutorials (4.1–4.8, 4.10)"]
 ```
 
-Chapters `01`–`08` map directly to the hands-on notebooks `4.1`–`4.8` in [jupyter_tutorials/](jupyter_tutorials/CONTEXT.md). For quick definitions and runnable domain scripts, see the [ICM Glossary](../glossary/CONTEXT.md) and [Examples](../examples/CONTEXT.md).
+Chapters `01`–`08` and `10` map to the hands-on notebook series (`4.1`–`4.8`, `4.10`) in [jupyter_tutorials/](jupyter_tutorials/CONTEXT.md). For quick definitions and runnable domain scripts, see the [ICM Glossary](../glossary/CONTEXT.md) and [Examples](../examples/CONTEXT.md).
 
 | Chapter | What you will learn | Primary sources |
 |---|---|---|
@@ -40,7 +41,8 @@ Chapters `01`–`08` map directly to the hands-on notebooks `4.1`–`4.8` in [ju
 | [06 — Optimizers & Hybrid Algorithms](06-optimizers-and-algorithms.md) | Derivative-free optimizers (`SPSA`, `CMA-ES`, `COBYLA`), damped Gauss-Newton, and intuition for `VQE`, `SKQD`, `VQLS`, `RT-QKLS`, `HHL`, `QKernel`, and `QAOA` | [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h) |
 | [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) | Honesty flags (`EXACT`, `SYNTHETIC_SHOTS`, `MITIGATED`, `ZNE_FALLBACK`), equal-budget classical controls, keyed stateless RNG, record/replay logs | [honesty-rules.md](../_shared/honesty-rules.md), [core.h](../include/hyq/core.h) |
 | [08 — GPU Acceleration & Benchmarks](08-gpu-acceleration-and-benchmarks.md) | Additive CUDA FP64 backend (`r021a` `done`), 1:64 consumer-GPU roofline (`RTX 3050 Ti sm_86`), live `bench2-idle` numbers, low-bit warp-coalesced padding, 4 GPU engines & `128 MiB` VRAM guard, Python fallback preview | [gpu.h](../include/hyq/gpu.h), [sim.h](../include/hyq/sim.h), [py/hyq/gpu.py](../py/hyq/gpu.py) |
-| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | 8-notebook hands-on series (`4.1`–`4.6` core algorithms + `4.7`–`4.8` QML PQK Kriging & MNIST PCA+SVM) in `jupyter_tutorials/` and ZNE/DD/Twirl/RO ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
+| [10 — Cloud QPU Orchestration Blueprint](10-cloud-qpu-orchestration-blueprint.md) | Phase 13 architecture bridging frozen `HYQ_ABI = 3` C/C++/CUDA core to cloud QPUs (IBM, Braket, IonQ, IQM, Quantinuum, Azure): verified `path:line` assets, 5 contact-point gaps, `mitigation_owner`, GPU warm-start sequence, `py/hyq/providers/` layout | [core.h](../include/hyq/core.h), [backends.py](../py/hyq/backends.py), [fetch_ibm_cal.py](../_tools/fetch_ibm_cal.py) |
+| [Jupyter Tutorials Landing Card](jupyter_tutorials/CONTEXT.md) | Hands-on notebook series (`4.1`–`4.8`, `4.10`: core algorithms, QML PQK Kriging & MNIST PCA+SVM, and benchmarks/extras) in `jupyter_tutorials/` and ZNE/DD/Twirl/RO ablation matrix | [honesty-rules.md](../_shared/honesty-rules.md), [traps.md](../_shared/traps.md) |
 
 ## Suggested Paths by Reader
 
