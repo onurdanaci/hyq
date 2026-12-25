@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T235316Z-laptop-01-regress-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r021a-sim-gpu-cuda-py",
+  "commit": "1e45488",
+  "exit_code": 0,
+  "elapsed_seconds": 271.358,
+  "command": "export PATH=/usr/local/cuda/bin:$PATH CC=gcc CXX=g++; make -s all >/dev/null && make -s test-cal 2>&1 | grep -E 'checks|PASS|FAIL' ; make -s test-qaoa 2>&1 | grep -E 'checks|PASS|FAIL'; make -s test-draw 2>&1 | grep -E 'checks|PASS|FAIL'; make -s -C sim test-asan 2>&1 | grep -E 'PASS|FAIL|ERROR|checks' | tail -4; echo done"
+}

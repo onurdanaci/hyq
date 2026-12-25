@@ -1,0 +1,10 @@
+{
+  "run_id": "20261224T234537Z-local-g1-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r021a-sim-gpu-cuda-py",
+  "commit": "1e45488",
+  "exit_code": 0,
+  "elapsed_seconds": 13.139,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r021a_gates.sh g1"
+}
