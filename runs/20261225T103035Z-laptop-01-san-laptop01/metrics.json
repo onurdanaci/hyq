@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T103035Z-laptop-01-san-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r022b-ansatz-kernel-library",
+  "commit": "a1eca57",
+  "exit_code": 2,
+  "elapsed_seconds": 11.535,
+  "command": "sh ~/hyq_work/r022b_gates.sh san"
+}

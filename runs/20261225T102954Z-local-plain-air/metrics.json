@@ -1,0 +1,10 @@
+{
+  "run_id": "20261225T102954Z-local-plain-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r022b-ansatz-kernel-library",
+  "commit": "a1eca57",
+  "exit_code": 0,
+  "elapsed_seconds": 40.252,
+  "command": "set -o pipefail; cd /private/tmp/claude-501/s/305095304063/scratchpad/r022b_air && TMPDIR=/private/tmp/claude-501/s/305095304063/scratchpad/r022b_air_tmp sh /private/tmp/claude-501/s/305095304063/scratchpad/r022b_gates.sh plain"
+}
