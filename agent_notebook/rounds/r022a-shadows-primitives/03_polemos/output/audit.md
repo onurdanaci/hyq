@@ -40,3 +40,26 @@
 - All 18 `core.h` controlled gates: exact zero relative-phase error.
 - Overlap (`CTRL_BOTH` & `CTRL_UDAG_U`), matrix-element QWC, destructive SWAP (`2n`), ancilla SWAP (`2n+1`), multi-copy SWAP, generalized Helstrom (`<= 62Q`): algebraically exact.
 - Shadows `{1,2,3}` encoding, unbiased mod-3 `SplitMix64`, CSR/Trap #19/#31/#35/#48/#49, per-snapshot linear-sum MoM, local readout inverse, `1-RDM`/`k-RDM`/SGS, `s < t` pairing, and dense `m <= 10` fast transform: mathematically sound.
+
+---
+
+## RE-AUDIT #1 (`dc78c6a..7ecbc87`) — **`PASS`**
+
+- **Auditor:** Carbon (High) (`732c349b`) — cold read-only audit on exact `7ecbc87` blobs (`git show`)
+- **Fleet Verification:** Helium Fleet Runner (`748c075e`) — clean `git archive 7ecbc87` across `Air`, `laptop-02`, and `laptop-01` (RTX 3050 Ti `sm_86` CUDA + ASan/UBSan/LSan)
+- **Findings Remaining:** `0 BLOCKER`, `0 MEDIUM`, `0 NON-BLOCKING`
+
+| ID | Status | Verification in `7ecbc87` |
+|---|---|---|
+| `BLOCKER-01` | **RESOLVED** | `shared_bases`, `_imag`, `_mode` enforce exact `str` or non-`bool` `int` (`TypeError` on `bool`/`float`); `project_cptp`, `clamp_physical`, `use_averages` enforce `isinstance(..., bool)`. |
+| `BLOCKER-02` | **RESOLVED** | `purity`/`renyi2`/`overlap` return `INFINITY` at 0 DOF, between-block variance when any block is too small, and exact Sen/Hoeffding/Lehmann leave-one-setting-out jackknife (`(nb - 2)^{-2}`) otherwise (`1e-12` vs brute force). |
+| `MEDIUM-01` | **RESOLVED** | `cl_next`/`pr_angles_ok` validate `isfinite(theta[i])` across all `0..nparams-1`; `hyq_shadow_collector_new` scrubs `param < 0 => scale = 0.0`; exact `struct_size != sizeof(...)` (and `0 || exact` in `hyq_shadow_data_info`). |
+| `NON-BLOCKING-01` | **RESOLVED** | `OwnedCircuit(Handle)` provides `.closed`, `with`, and Trap `#38` borrow counting; `hyq_shadow_renyi2` maps `purity_used >= 1.0` to `+0.0`. |
+
+### Independent 3-Host Verification (`7ecbc87`)
+
+| Host | `make test` / `py_bindings` | `test_shadows` (C) | `test_primitives` (C) | `py/tests/test_shadows.py` | `py/tests/test_primitives.py` |
+|---|---|---|---|---|---|
+| `Air` (`HYQ_CUDA=0`) | PASS / `149/0` | `30,277/0` (plain + UBSan) | `234/0` (plain + UBSan) | `151/0` | `141/0` |
+| `laptop-02` (`HYQ_CUDA=0`) | PASS / `149/0` | `30,277/0` (ASan+UBSan) | `234/0` (ASan+UBSan) | `151/0` | `141/0` |
+| `laptop-01` **CUDA `sm_86`** | PASS / `149/0` | **`30,277/0`** (ASan+UBSan+LSan) | **`234/0`** (ASan+UBSan+LSan) | **`157/0`** CUDA | **`146/0`** CUDA (`|d| 3.24e-16`) |
