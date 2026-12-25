@@ -1,0 +1,1 @@
+pass: r021a-sim-gpu-cuda-py closed (status: done). Carbon RE-AUDIT #1 PASS on b96c14f, 3-host + CUDA + compute-sanitizer green, G5 bench 9/9 PASS (bench2-idle), Trap #50 promoted, zero edits to frozen HYQ_ABI = 3 headers.

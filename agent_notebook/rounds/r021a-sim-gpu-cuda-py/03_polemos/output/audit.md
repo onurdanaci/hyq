@@ -56,3 +56,27 @@
 
 ## 2. Re-Strike #1 Pass Gate
 Fix `BLOCKER-01` and `MEDIUM-01` (plus `NON-BLOCKING-01/02` optionally), add the cross-twirl regression test in `sim/tests/test_gpu.c`, re-verify `test-gpu`, `test-gpu-memcheck`, `test_gpu.py`, `HYQ_CUDA=0`, and CPU-only macOS builds.
+
+---
+
+## RE-AUDIT #1 (`128ccc5..b96c14f`) — **`PASS`**
+
+- **Auditor:** Carbon (High) (`732c349b`) — cold read-only code audit
+- **Fleet Verification:** Helium Fleet Runner (`748c075e`) — clean `git archive b96c14f` across `Air`, `laptop-02`, and `laptop-01` (`HYQ_CUDA=0` + RTX 3050 Ti CUDA)
+- **Findings Remaining:** `0 BLOCKER`, `0 MEDIUM`, `0 NON-BLOCKING`
+
+| ID | Resolution in `b96c14f` | Status |
+|---|---|---|
+| `BLOCKER-01` | `TwirlShape` (`act == act0 && layout == layout0`) in `cost_of`, `simulate`, `gpu_traj_item`, and `traj_item` (`hyq_sim.cpp:1105-1111, 1360-1367, 1425-1432, 1483-1490`; `trajectories.hpp:613-620`) + `hyq_gpu_accumulate` state machine (`gpu_kernels.cu:918-920, 940-941, 1330-1363`) + `R1` tests (`test_gpu.c:662-754`, verified under `compute-sanitizer`). | **RESOLVED** |
+| `MEDIUM-01` | `G4(b)` dynamically sizes `maxb = (int)(inf.free_vram_bytes >> 30) + 3` (`test_gpu.c:616-660`), skipping physical exhaustion cleanly above `60 GiB` free VRAM with zero leaks. | **RESOLVED** |
+| `NON-BLOCKING-01` | `py/hyq/gpu.py:99-140` validates `device_id`, `method`, `seed`, and `**sim_options` before `_require_device` (`test_gpu.py:130-136`, `12/12` stub checks + adversarial probes). | **RESOLVED** |
+| `NON-BLOCKING-02` | `HYQ_GPU_INTERNAL` hidden visibility in `sim/src/sim_gpu_iface.h:25-31, 46-130`; `nm -D` on `laptop-01` (`libhyq.so`) and `nm -gU` on `Air` (`libhyq.dylib`) export zero internal `sim_gpu_iface.h` C API symbols. | **RESOLVED** |
+
+### Independent 3-Host Verification (`b96c14f`)
+
+| Host | `make test` | `test-gpu` | `memcheck` | `test-asan` | `py` / `draw` / `cal` / `qaoa` | `py/tests/test_gpu.py` |
+|---|---|---|---|---|---|---|
+| `Air` (`HYQ_CUDA=0`) | PASS | `10/0` | n/a | n/a | `149/0` / `184/0` / `517+67` / `591+59` | `12/0` |
+| `laptop-02` (`HYQ_CUDA=0`) | PASS | `10/0` | n/a | n/a | `149/0` / `184/0` / `517+67` / `591+59` | `12/0` |
+| `laptop-01` (`HYQ_CUDA=0`) | PASS | `10/0` | n/a | n/a | `149/0` / `184/0` / `517+67` / `591+59` | `12/0` |
+| `laptop-01` **CUDA `sm_86`** | PASS | **`29,092/0`** (`35.1 s`) | **`6,112/0`, 0 errors, 0 leaks** | **`48,552/0`** | `149/0` / `184/0` / `517+67` / `591+59` | **`83/0`** (`scqt_again`) |
