@@ -211,3 +211,31 @@ make test-adaptive                  # C kill gate + Python kill gate
 make -C alg test-adaptive-ubsan     # Air (Trap #23: no ASan)
 make -C alg test-adaptive-asan      # laptops
 ```
+
+## 8. Re-Strike #1 (answers Carbon FAIL `b990bf1`; code `69ed62c`)
+
+### Findings and fixes
+
+| Finding | Fix (owned files only) | Regression (`alg/tests/test_adaptive.c` `test_restrike1`) |
+|---|---|---|
+| BLOCKER-01: U == 0 and H = c0·I build zero items, and `feed` takes `rep->results + 0` on NULL | `qn_build` allocates ≥ 1 item and ≥ 1 theta slot. `qn_feed` reads a static zero `hyq_result` when `rep->nitems == 0`, so an empty reply is never offset | U == 0 with H = 0.75·I for metric modes 1–3 and VarQITE, through a scripted backend that answers empty replies with `results = NULL`. Old code: UBSan "applying zero offset to null pointer" abort |
+| BLOCKER-02: Trap #48 — pool coefficient 2c overflows, and inner/shadow bound angles go non-finite | Construction refuses `!isfinite(2c)`. New `sa_req_finite` checks every forwarded collector/inner item (circuit + tail) with `hyq__ex_angles_finite`; on failure it sets `*out = NULL` and returns HYQ_E_NUMERIC | Pool 1.5e308 refused. Pool 5e307·Y with sampled inner shots (1000) and rhobeg 4: COBYLA → HYQ_E_NUMERIC; SPSA → HYQ_E_NUMERIC or an all-finite OK |
+| BLOCKER-03: COUNTS overlap replies used unvalidated (Traps #19 / #31) | `qn_overlap_value` validates the whole reply first: nbits = 2nq for the swap test (nq otherwise), nkeys > 0, non-NULL arrays, key < 2^nbits, strictly ascending keys, count ≥ 1, overflow-safe total == shots. Any violation, or a negative DSWAP parity, → HYQ_E_BACKEND | COUNTS cmodes 1–5 (key out of range, zero count, total ≠ shots, descending keys, empty) for overlap modes 1 and 2 → HYQ_E_BACKEND; cmode 0 (valid) → OK |
+| MEDIUM-01: clip_psd had no discriminating test | Scripted metric [[0.1, 0.2], [0.2, 0.1]] (indefinite), grad (0.3, −0.1), λ = 0.05, η = 0.1, FULL and SWAP_TEST: clip_psd 0 and 1 give the two hand-computed steps | Kills the mutant that survived Strike 1 |
+| NB-01 | `report` gives NaN energy before the first feed | Checked |
+| NB-02 | `adaptive.h` trajectory lifetime: "valid until the next feed or destroy: the array grows by realloc" | Doc only |
+
+Header edits are confined to my own `include/hyq/adaptive.h` (trajectory lifetime; pool contract "non-identity terms, each coefficient c != 0 with 2c finite"). HYQ_ABI stays 3; no frozen header was touched.
+
+### Evidence
+
+- **Old code fails the new tests:** 13 failures plain, plus the UBSan abort for BLOCKER-01.
+- **Mutation score:** 24/24 killed, up from 23/24.
+- **gcc 11 `-Werror`:** clean at -O0 to -O3 on laptop-01.
+
+| Host | Result | Record |
+|---|---|---|
+| laptop-01 (CUDA sm_86): C ×3 (plain, UBSan, ASan+UBSan+LSan), GPU parity, Python, ctest | 264/0 ×3; GPU parity worst 4.27e-15; py 90/0 | `runs/20261226T092136Z-laptop-01-adaptive-rs1-laptop01` |
+| laptop-01: Python against an ASan+UBSan libhyq | 88/0, no sanitizer report | `runs/20261226T092354Z-laptop-01-adaptive-rs1-pyasan-laptop01` |
+| Air: C (plain, UBSan, Guard Malloc), Python ×3 interpreters, ctest, links | 264/0; py 88/0 ×3; ctest 21/21; links 0 broken | `runs/20261226T092454Z-local-adaptive-rs1-air` |
+| laptop-02 (ASan+UBSan) | **pending**: host unreachable since about 09:25 UTC (ssh timeout) | — |

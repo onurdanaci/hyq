@@ -1,13 +1,8 @@
-pass
+blocked: r023a Re-Strike #1 (code `c0bc799`) fixes all 5 BLOCKER and 3 MEDIUM findings of Carbon FAIL `4d64c26`. Every gate passes on Air and laptop-01; only the brief's third host, laptop-02, is still to run (unreachable since about 09:25 UTC on 2026-12-26).
 
-r023a 02_strike (claude-opus-hitman), code `f3c3e8e`, test harness `88367bb`.
-
-- **Delivered:** `py/hyq/providers/` (translate, manifest, base, ibm_runtime, braket, ionq, iqm) and the upgrades to `_tools/fetch_ibm_cal.py`. Stdlib only; HYQ_ABI 3; no frozen header changed.
-- **Kill gates 1–6** in `py/tests/test_providers.py`: 524/0 checks. The 3.12 run with qiskit installed has 522/0, because two "SDK absent" checks are skipped.
-- **Fleet:** 5/5 pass on `88367bb`.
-  - Air: Python 3.9.6, 3.12.0 and 3.13.4.
-  - laptop-01: Python 3.10.12, plus an ASan/UBSan libhyq.
-  - laptop-02: Python 3.12, plus an ASan/UBSan libhyq.
-- **Other checks:** existing py suites clean; check_boundaries pass; links 0 broken; 12/12 mutants killed.
-- **Worst lowering error:** 1.9e-14 (< 1e-12). Physical readout slicing beats naive slicing 513× (1.35e-3 vs 0.691).
-- **Deviations D1–D16 and the NOT-tested list:** see strike-report.md §5–§6. There was no real cloud submission and no credentials were used.
+- **Regressions:** `test_providers.py` `gate_7`, one section per finding. Old code gives 64 failures; fixed code gives 616–618/0.
+- **Mutation score:** 30/30 killed.
+- **laptop-01:** 618/0, and 618/0 against an ASan+UBSan libhyq.
+- **Air:** py 3.9 / 3.12 / 3.13 all 0 failures; neighbouring suites, boundaries and links clean.
+- **Details:** strike-report §8.
+- **Next:** this file flips to `pass` when the laptop-02 gates + pyasan legs pass on `c0bc799` or later.

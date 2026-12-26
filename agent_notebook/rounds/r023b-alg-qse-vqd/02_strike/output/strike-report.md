@@ -162,3 +162,34 @@ make test-excited                  # C kill gate + Python kill gate
 make -C alg test-excited-ubsan     # Air (Trap #23: no ASan)
 make -C alg test-excited-asan      # laptops
 ```
+
+## Re-Strike #1 (answers Carbon FAIL `f668370`; code `c53d8c1`)
+
+### Findings and fixes
+
+| Finding | Fix (owned files only) | Regression (`alg/tests/test_excited.c` `test_restrike1`, `py/tests/test_excited.py`) |
+|---|---|---|
+| BLOCKER-01: identity-only H builds zero items, `feed` offsets NULL; `vq_concat` int32 shift overflow; K·np in int | ≥ 1 item slot, and a static zero `hyq_result` when `rep->nitems == 0`. `vq_concat` refuses `vshift < 0` or `nparams + vshift > INT32_MAX` and checks each shifted param → HYQ_E_ARG. K·np loops and init-theta indexing use size_t | Identity H for VQD and SSVQE through a scripted backend answering empty replies with `results = NULL`. Old code: UBSan "src/vqd.c:228:62 applying zero offset to null pointer" |
+| BLOCKER-02: GEVP threshold relative to max sigma, and S not PSD accepted | τ uses `max|σ|`. Any σ < −τ (S not PSD) → HYQ_E_NUMERIC | Negative-semidefinite and indefinite S, plus 20 random ±vv† cases |
+| BLOCKER-03: residual and sigma overflow at large scale | Residual accumulated in units of max(‖H‖, ‖S‖·|E|), and sigma as a scaled 2-norm (t_k = |g_k|·√v_k). A non-finite value → HYQ_E_NUMERIC (no more HUGE_VAL) | QSE exact and sampled at a 1e180 scale: E and sigma scale exactly, residual finite |
+| BLOCKER-04: VQD COUNTS overlap replies unvalidated (Traps #19 / #31) | Whole reply validated first (key range, ascending, count ≥ 1, total == shots) → HYQ_E_BACKEND | Malformed COUNTS cmodes → HYQ_E_BACKEND |
+| MEDIUM-01: unused theta slots unchecked | `hyq__ex_angles_finite` checks every theta[0..nparams−1] | NaN in an unused ref_theta slot → HYQ_E_NUMERIC |
+| MEDIUM-02: `max_overlap` readable mid-run | Only after the run (`VQ_DONE`); the doc in `excited.h` says so | Before the run → error (C and Python) |
+| MEDIUM-03: incomplete or shared optimizer vtables; default beta can overflow | `vq_opt_ok` requires abi, ask, tell, best and error, and duplicate optimizers are refused (C, and Python by id and address). The default beta must be finite and > 0 | Duplicate, no-best and no-error optimizers refused; a single 1e308 term refused for the default beta |
+| NB-01: QSE / NO-QKD / SSVQE ignore `opts->seed` | **Declined.** Mixing the seed into request ids would shift every seeded sampled stream the calibrated sigma / z-score tests depend on. The seed still selects the RNG wherever the algorithm draws its own numbers | — |
+| NB-02: hide `hyq__ex_*`, even-length check in `subspace_split`, off-diagonal S checks | Deferred: the symbols follow the existing internal-export pattern (`qk_internal.h`); the other two are test-only additions for a later round | — |
+
+Header edits are confined to my own `include/hyq/excited.h` (GEVP τ rule and S not PSD; max_overlap "or the run has not finished"; VQD optimizers "borrowed, distinct, complete vtable"). HYQ_ABI stays 3; no frozen header was touched.
+
+### Evidence
+
+- **Old code fails the new tests:** 22 failures, plus the UBSan report above.
+- **Mutation score:** 16/16 killed.
+- **gcc 11 `-Werror`:** clean at -O0 to -O3 on laptop-01.
+
+| Host | Result | Record |
+|---|---|---|
+| laptop-01 (CUDA sm_86): C ×3 (plain, UBSan, ASan+UBSan+LSan), GPU parity, Python, ctest | 144/0 ×3; GPU parity worst 8.20e-12; py 156/0 | `runs/20261226T093854Z-laptop-01-excited-rs1-laptop01` |
+| laptop-01: Python against an ASan+UBSan libhyq | 155/0, no sanitizer report | `runs/20261226T094024Z-laptop-01-excited-rs1-pyasan-laptop01` |
+| Air: C (plain, UBSan), Python ×3 interpreters, ctest, links | 144/0; py 155/0 ×3; ctest 21/21; links 0 broken | `runs/20261226T094124Z-local-excited-rs1-air` |
+| laptop-02 (ASan+UBSan) | **pending**: host unreachable since about 09:25 UTC (ssh timeout) | — |

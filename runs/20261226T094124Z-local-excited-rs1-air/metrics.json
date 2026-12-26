@@ -1,0 +1,10 @@
+{
+  "run_id": "20261226T094124Z-local-excited-rs1-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r023b-alg-qse-vqd",
+  "commit": "c53d8c1",
+  "exit_code": 0,
+  "elapsed_seconds": 153.961,
+  "command": "HYQ_DIR=/Users/odanaci/Dropbox/SURF/qiskit_scaluq_c CMAKE=/private/tmp/claude-501/s/305095304063/scratchpad/cmkvenv/bin sh /private/tmp/claude-501/s/305095304063/scratchpad/r023b_gates.sh /usr/bin/python3 /Users/odanaci/.pyenv/versions/3.12.0/bin/python3 /opt/homebrew/bin/python3.13 && echo 'guard malloc:' && DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 build/test_excited_ubsan | tail -1"
+}

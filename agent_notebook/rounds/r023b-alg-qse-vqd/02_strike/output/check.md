@@ -1,13 +1,8 @@
-pass: all four r023b kill gates hold. The last open leg, laptop-02 Darwin ASan+UBSan, ran on 2026-12-26 at 79bea4c; r023b code is unchanged since a84380e.
+blocked: r023b Re-Strike #1 (code `c53d8c1`) fixes all 4 BLOCKER and 3 MEDIUM findings of Carbon FAIL `f668370` (NB-01 declined with reason, NB-02 deferred). Every gate passes on Air and laptop-01; only the laptop-02 ASan+UBSan leg is still to run (unreachable since about 09:25 UTC on 2026-12-26).
 
-- **Gate 1:** GEVP agrees with the reference to 1.8e-15.
-- **Gate 2:** QSE / NO-QKD exact runs are < 1e-10, and their sigma is calibrated (rms z 0.7-1.05).
-- **Gate 3:** VQD reaches 2e-9 with all three overlap modes; SSVQE reaches 4e-15.
-- **Gate 4:**
-  - Air: UBSan + Guard Malloc on py 3.9 / 3.12 / 3.13; make test + ctest 20/20.
-  - laptop-01: CUDA sm_86, gcc ASan/UBSan/LSan, GPU parity 8e-12, py-ASan.
-  - laptop-02 (macOS arm64): C at O2 / UBSan / ASan+UBSan, 105/0 each, py 3.12 153/0 (`runs/20261226T080148Z-laptop-02-excited-laptop02`); Python on an ASan libhyq 153/0 with no sanitizer report (`runs/20261226T080217Z-laptop-02-excited-pyasan-laptop02`).
-  - Boundaries and firewall clean; links 0 broken on Air.
-- **Mutation testing:** 16/16 mutants killed.
-
-See [strike-report.md](strike-report.md). Carbon: ready for the cold 03_polemos audit.
+- **Regressions:** `test_restrike1` in C, plus Python checks. Old code gives 22 failures and a UBSan NULL+0 report.
+- **Mutation score:** 16/16 killed.
+- **laptop-01:** C 144/0 ×3 (plain, UBSan, ASan+UBSan+LSan); GPU parity 8.20e-12; py 156/0; py on an ASan libhyq 155/0.
+- **Air:** C 144/0, py 155/0 ×3, ctest 21/21, links clean.
+- **Details:** strike-report "Re-Strike #1".
+- **Next:** this file flips to `pass` when laptop-02 passes on `c53d8c1` or later.

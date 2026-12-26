@@ -116,3 +116,37 @@ All are below the brief's 1e-12. The brief asks `lower_pauli_rot` to match ref_s
 - The mock used only `NoiselessSim` as its simulator backend. NoisySim inside the mock, and `WarmStartPipeline(local_alg=…)` with the `theta_from` path, are untested.
 - Concurrent writers to one manifest file were not tested; one process per manifest is assumed. SQLite crash safety relies on WAL + FULL. The JSON format rewrites the whole table per transition, which is O(n) per write.
 - No CUDA or GPU path is involved: there is no C change and this is a pure-Python round. Air has no ASan (Trap #23); both laptops ran Python on an ASan/UBSan libhyq.
+
+## 8. Re-Strike #1 (answers Carbon FAIL `4d64c26`; code `c0bc799`)
+
+### Findings and fixes
+
+All regressions are in `py/tests/test_providers.py` `gate_7`, one section per finding. An exception inside a section counts as one FAIL, so a crash in one section never hides the rest.
+
+| Finding | Fix (owned files only) | Regression |
+|---|---|---|
+| BLOCKER-1: 32-byte `calibration_timestamp`; `datetime` objects crash the raw JSON dump | `_utc_timestamp_31(val)` emits a 20-byte UTC `YYYY-MM-DDTHH:MM:SSZ` from None (now), a datetime (naive = UTC) or an ISO string (Z accepted). It is used in `normalize_props`, `normalize_target` and `build_hardware`. `raw_props.json` is dumped with `default=str` | ISO with offset and microseconds; aware datetime; datetime-bearing props → loads as `Hardware`; a 32-byte isoformat normalized; `main` with a stubbed live fetch writes `raw_props.json` |
+| BLOCKER-2: T2 > 2·T1 qubits kept; k ignores split components | `calibrated_tables` excludes negative errors (each entry independently, so a negative SX falls back to a calibrated X), T1/T2 not finite > 0, T2 > 2·T1, invalid T2star (finite, > 0, ≤ 2·T1), ro_u / ro_d outside [0, 1) or ro_u + ro_d ≥ 1. `build_hardware` validates max_qubits (int ≥ 1, bool refused), sets k = min(max_qubits, largest healthy component), and raises "no calibrated, non-faulty qubits exist" | q7 with T2 = 5.31·T1 (the FakeSherbrooke case), negative SX+X, ro_u + ro_d ≥ 1 and T2star > 2·T1 are excluded; a 5Q device with components {0,1} and {2,3,4} gives k = 3; max_qubits 0 / −1 / True / 2.0 refused; an all-faulty device gives the message |
+| BLOCKER-3: `build_request` over-read, uint64 wrap, bool/float coercion (Traps #38 / #47) | `_abi.check_int` for req_id (0..2^64−1), kind (1..5), fold (1..2^31−1) and shots (0..2^64−1). The circuit is required, the tail must be parameter-free, and theta goes through `backends._theta_values` (exact length, finite) | 16 malformed items and 4 bad req_ids → ValueError; NaN theta → HYQ_E_ARG |
+| BLOCKER-4: twirled Estimator variance collapses to 0; mock RNG fixed (Trap #8) | `_aggregate` adds the unbiased weighted one-way ANOVA term sw2·τ̂², with τ̂² = max(0, (S − Σw(1−w)v)/(1 − sw2)). `MockCloudTransport` keys both its sampler and `eval_averages(req_id=…)` on sha256(fingerprint:seed) | 20 twirls × 1 shot on Bell ⟨Z0⟩: the means differ and var tracks (1 − m²)/(N − 1); the exact two-instance ANOVA value 0.04 (the biased form gives 0.045); τ̂² is clamped at 0 when instances agree; bit-identical across adapters; a different transport seed gives a different draw |
+| BLOCKER-5: IonQ resume fails across processes; IBM `poll` drops the token | `IonQRestTransport.bind_job(job_id, layout, shots)` is called by `_run_job` for every resumed "submitted" job (any transport with `bind_job`). `IbmRuntimeTransport` caches one `QiskitRuntimeService` (built with the env token when set; never logged) and the job handles from `submit` | A REST double whose first poll dies: a second transport and reopened manifest resume the job without resubmitting; `bind_job` shots ≥ 1; one cached service built with the token, token absent from repr |
+| MEDIUM-1: manifest encoding and atomicity | `_d64` refuses bool and non-finite values and maps −0.0 to +0.0. kind, fold, twirl_instance, shots and occurrence are strict ints. `options_sha256` hashes a canonical copy (finite floats, −0.0 → 0.0, str keys, tuples as lists) and refuses other types (no `default=str`, Trap #49). `mark_submitted` validates shots / gates / usd. JSON rows are replaced through `_commit_row`, which restores memory if the flush fails. A manifest without a `jobs` table → ValueError | NaN / Inf / bool / negative fingerprint inputs refused; −0.0 == +0.0 in theta and options; a non-JSON option refused; refused rows never enter memory; a failed flush leaves memory == disk; three corrupt files → ValueError |
+| MEDIUM-2: false HYQ_FLAG_MITIGATED for dropped switches | Each adapter declares `HONORED_MITIGATION_KEYS`: base = all; Braket and IQM = none; IonQ = {error_mitigation, debias}; IBM = {dynamical_decoupling, twirling} plus the resilience keys when the Estimator is used. Under the provider owner, an active switch the adapter would drop → HYQ_E_UNSUPPORTED. IonQ now always sends `error_mitigation`: `{"debias": false}` under hyq, and the provider's dict / debias flag under the provider owner | Braket, IQM and IonQ refuse resilience_level; the IonQ hyq body has debias off; provider debias and the error_mitigation dict are forwarded (MITIGATED is then true) |
+| MEDIUM-3: `lower_native` tol 1e-12; generator layout consumed twice | Default tol 1e-15. `slice_physical_readout` materializes `raw = tuple(layout)` once | 2000 × ry(9e-13) kept by all three native targets (P(1) within 1e-3 relative); a generator layout slices correctly |
+| NB-1, NB-2, NB-3 | Not changed: NB-1 is outside r023a scope (`backends.py`); NB-2 (identity-only observable leaves `last_layouts == [()]`) is cosmetic; NB-3 is a test refactor | — |
+
+HYQ_ABI stays 3. No header, `_abi.py` or non-r023a file changed. The domain-word firewall is clean.
+
+### Evidence
+
+- **Old code fails the new tests:** HEAD before the fix gives 64 failures, at least one in every section.
+- **Mutation score:** 30/30 killed (12 Strike-1 mutants, re-pinned where lines changed, plus 18 aimed at the Re-Strike guards). The "biased τ²" and "no rollback" mutants survived a first pass; the exact ANOVA check and the records-level rollback check now kill them.
+- **Boundaries:** check_boundaries clean.
+- **Links:** 0 broken on Air. laptop-01 reports 1, which is `blueprint.md`'s absolute path to an image that exists only on the Mac (environment-only, not an r023a file).
+
+| Host | Result | Record |
+|---|---|---|
+| laptop-01 (Ubuntu, py 3.10): gates + neighbouring suites | test_providers 618/0; cal 67, qaoa 59, shadows 157, primitives 146, ansatz 109, draw 184, bindings 149, 0 failures | `runs/20261226T095717Z-laptop-01-providers-rs1-laptop01` |
+| laptop-01: Python against an ASan+UBSan libhyq | 618/0 + bindings 149/0, no sanitizer report | `runs/20261226T095842Z-laptop-01-providers-rs1-pyasan-laptop01` |
+| Air: py 3.9.6 / 3.12 / 3.13 + neighbouring suites, boundaries, links | 618/0, 616/0, 618/0 (the count differs by SDK-presence branch); all suites 0 failures; links 0 broken | `runs/20261226T095921Z-local-providers-rs1-air` |
+| laptop-02 | **pending**: host unreachable since about 09:25 UTC (ssh timeout) | — |
