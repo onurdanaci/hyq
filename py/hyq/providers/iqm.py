@@ -96,5 +96,7 @@ class IqmAdapter(CloudQpuAdapter):
             transport = IqmClientTransport(url, **(client_kw or {}))
         super().__init__(transport, backend_name=backend_name, mitigation_owner=mitigation_owner, **kw)
 
+    HONORED_MITIGATION_KEYS = frozenset()  # iqm_program carries no provider mitigation switch
+
     def build_program(self, ir, shots, observables=()):
         return iqm_program(ir, qubit_names=self.qubit_names)

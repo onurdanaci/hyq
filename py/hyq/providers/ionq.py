@@ -89,6 +89,10 @@ class IonQRestTransport:
         self._layouts[jid] = (job.ir.layout, job.shots)
         return jid
 
+    def bind_job(self, job_id: str, layout, shots: int) -> None:
+        """Layout / shots of a job submitted earlier (e.g. by another process, resumed from a JobManifest)."""
+        self._layouts[str(job_id)] = (tuple(layout), _abi.check_int("shots", shots, 1, (1 << 63) - 1))
+
     def poll(self, job_id: str) -> JobStatus:
         info = self._req("GET", "/jobs/%s" % job_id)
         state = self._STATE.get(str(info.get("status")), "queued")
@@ -111,5 +115,22 @@ class IonQAdapter(CloudQpuAdapter):
         super().__init__(transport if transport is not None else IonQRestTransport(api_key), backend_name=target,
                          mitigation_owner=mitigation_owner, **kw)
 
+    HONORED_MITIGATION_KEYS = frozenset({"error_mitigation", "debias"})
+
     def build_program(self, ir, shots, observables=()):
-        return ionq_program(ir, shots, self.target, self.noise_model)
+        body = ionq_program(ir, shots, self.target, self.noise_model)
+        # IonQ debiasing is on by default on some targets: hyq-owned mitigation switches it off explicitly; the
+        # provider owner forwards error_mitigation (dict) and / or debias (bool)
+        em = {"debias": False}
+        if self.mitigation_owner == "provider":
+            po = self.provider_options
+            if isinstance(po.get("error_mitigation"), dict):
+                em = dict(po["error_mitigation"])
+            elif po.get("error_mitigation") not in (None, False, 0):
+                em = {"debias": True}
+            if "debias" in po:
+                if not isinstance(po["debias"], bool):
+                    raise ValueError("provider_options['debias'] must be a bool")
+                em["debias"] = po["debias"]
+        body["error_mitigation"] = em
+        return body

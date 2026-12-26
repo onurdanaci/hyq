@@ -351,7 +351,8 @@ def slice_physical_readout(cal_bundle, layout: Sequence[int]) -> Tuple[List[floa
     ro_u, ro_d = _readout_tables(cal_bundle)
     if len(ro_u) != len(ro_d):
         raise HyqError(_abi.HYQ_E_CALIBRATION, "ro_u / ro_d lengths differ (%d vs %d)" % (len(ro_u), len(ro_d)))
-    lay = check_readout_layout(layout, len(tuple(layout)), len(ro_u))
+    raw = tuple(layout)  # materialize once: a generator layout must not be consumed twice
+    lay = check_readout_layout(raw, len(raw), len(ro_u))
     return [ro_u[p] for p in lay], [ro_d[p] for p in lay]
 
 
@@ -476,7 +477,7 @@ def _canon_prx(theta: float, phi: float) -> Tuple[float, float]:
     return t, math.remainder(phi, 2 * _P)
 
 
-def lower_native(ir: TranslatedCircuit, target: str, *, tol: float = 1e-12) -> NativeProgram:
+def lower_native(ir: TranslatedCircuit, target: str, *, tol: float = 1e-15) -> NativeProgram:
     """Provider-native program, exact up to global phase on the measured Z distribution (frames before Z readout are
     dropped). Targets:
       "prx_cz"  (IQM):      prx(theta, phi) + cz, virtual Z tracked as a phase frame: PRX(t, p) RZ(f) = RZ(f) PRX(t, p - f)

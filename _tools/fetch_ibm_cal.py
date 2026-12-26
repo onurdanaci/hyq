@@ -22,6 +22,7 @@ Never reads or writes credentials on disk; live mode uses IBM_QUANTUM_TOKEN / QI
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import subprocess
 import sys
@@ -153,6 +154,32 @@ def _ghz(value, unit):
     return {"Hz": v * 1e-9, "kHz": v * 1e-6, "MHz": v * 1e-3, "GHz": v}.get(unit or "GHz", v)
 
 
+def _utc_timestamp_31(val=None):
+    """UTC "YYYY-MM-DDTHH:MM:SSZ" (20 bytes: fits Hardware.calibration_timestamp, char[32] = <= 31 bytes).
+    val: None (now), a datetime (naive = UTC) or an ISO-8601 string (a trailing Z is accepted)."""
+    if val is None:
+        d = dt.datetime.now(dt.timezone.utc)
+    elif isinstance(val, dt.datetime):
+        d = val
+    elif isinstance(val, str):
+        s = val.strip()
+        if s.endswith("Z") or s.endswith("z"):
+            s = s[:-1] + "+00:00"
+        try:
+            d = dt.datetime.fromisoformat(s)
+        except ValueError:
+            raise SystemExit("unparseable calibration timestamp %r" % (val,))
+    else:
+        raise SystemExit("calibration timestamp must be a string or datetime, got %s" % type(val).__name__)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return d.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _date_or_none(val):
+    return None if val is None else _utc_timestamp_31(val)
+
+
 def normalize_props(props_dict):
     """IBM BackendProperties dict -> {"n", "qubits": {q: {...}}, "gates": [(NAME, qubits, error, length_us)], "date"}."""
     qubits = {}
@@ -188,7 +215,7 @@ def normalize_props(props_dict):
             elif prm.get("name") == "operational" and _num(prm.get("value")) == 0:
                 err = None
         gates.append((str(g.get("gate", "")).upper(), tuple(int(q) for q in g.get("qubits", [])), err, length))
-    return {"n": len(qubits), "qubits": qubits, "gates": gates, "date": props_dict.get("last_update_date")}
+    return {"n": len(qubits), "qubits": qubits, "gates": gates, "date": _date_or_none(props_dict.get("last_update_date"))}
 
 
 def target_to_dict(target, backend_name=""):
@@ -228,7 +255,7 @@ def normalize_target(td):
                 qubits[qs[0]]["ro"] = _num(props.get("error"))
                 continue
             gates.append((name.upper(), qs, _num(props.get("error")), _us(props.get("duration"), "s")))
-    return {"n": n, "qubits": qubits, "gates": gates, "date": td.get("last_update_date")}
+    return {"n": n, "qubits": qubits, "gates": gates, "date": _date_or_none(td.get("last_update_date"))}
 
 
 def detect_schema(data):
@@ -239,6 +266,10 @@ def detect_schema(data):
     raise SystemExit("offline JSON is neither IBM BackendProperties (qubits + gates) nor %s" % TARGET_SCHEMA)
 
 
+def _pos(v):
+    return v is not None and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+
+
 def calibrated_tables(norm, max_readout_error=0.2, max_1q_error=0.05, max_2q_error=0.1):
     """Per-qubit 1Q data and per-directed-pair best calibrated entangler; faulty / uncalibrated entries excluded."""
     q1 = {}
@@ -246,7 +277,7 @@ def calibrated_tables(norm, max_readout_error=0.2, max_1q_error=0.05, max_2q_err
         if len(qs) == 1 and name in ("SX", "X", "RX"):
             cur = q1.get(qs[0])
             rank = {"SX": 0, "X": 1, "RX": 2}[name]
-            if err is None:  # Trap #47: null error (e.g. Heron rx) never overrides / never counts as calibrated
+            if err is None or not (err >= 0.0):  # Trap #47: null (e.g. Heron rx) / negative error never counts
                 continue
             if cur is None or rank < cur[0]:
                 q1[qs[0]] = (rank, err, length)
@@ -255,7 +286,7 @@ def calibrated_tables(norm, max_readout_error=0.2, max_1q_error=0.05, max_2q_err
         if len(qs) != 2 or name not in TWO_Q_PREFERENCE:
             continue
         offered.add(name)
-        if err is None or qs[0] == qs[1]:  # rzz "error": null on Heron: the pair's cz carries the calibration
+        if err is None or not (err >= 0.0) or qs[0] == qs[1]:  # rzz "error": null on Heron: cz carries it
             continue
         cur = edges.get(qs)
         rank = TWO_Q_PREFERENCE.index(name)
@@ -268,10 +299,16 @@ def calibrated_tables(norm, max_readout_error=0.2, max_1q_error=0.05, max_2q_err
         reason = None
         if not d["operational"]:
             reason = "not operational"
-        elif d["T1"] is None or d["T2"] is None or d["T1"] <= 0 or d["T2"] <= 0:
-            reason = "T1/T2 missing"
-        elif ro_u is None or ro_d is None or max(ro_u, ro_d) > max_readout_error:
-            reason = "readout error %s > %g" % (max(ro_u or 1, ro_d or 1), max_readout_error)
+        elif not (_pos(d["T1"]) and _pos(d["T2"])):
+            reason = "T1/T2 missing or not finite > 0"
+        elif d["T2"] > 2.0 * d["T1"]:
+            reason = "T2 = %g > 2 * T1 = %g (unphysical)" % (d["T2"], 2.0 * d["T1"])
+        elif d.get("T2star") is not None and not (_pos(d["T2star"]) and d["T2star"] <= 2.0 * d["T1"]):
+            reason = "T2star = %s invalid (must be finite, > 0, <= 2 * T1)" % d["T2star"]
+        elif ro_u is None or ro_d is None or not (0.0 <= ro_u < 1.0 and 0.0 <= ro_d < 1.0) or ro_u + ro_d >= 1.0:
+            reason = "readout error (%s, %s) invalid (each in [0, 1), sum < 1)" % (ro_u, ro_d)
+        elif max(ro_u, ro_d) > max_readout_error:
+            reason = "readout error %s > %g" % (max(ro_u, ro_d), max_readout_error)
         elif q not in q1 or q1[q][1] >= max_1q_error:
             reason = "1Q gate uncalibrated or error >= %g" % max_1q_error
         if reason:
@@ -328,8 +365,31 @@ def select_connected_subgraph(n, good_edges, bad_qubits, k):
 
 def build_hardware(norm, device_name, max_qubits, max_readout_error=0.2, max_1q_error=0.05, max_2q_error=0.1):
     """(hardware.json dict, fetch_meta dict) for the selected connected subgraph."""
+    if isinstance(max_qubits, bool) or not isinstance(max_qubits, int) or max_qubits < 1:
+        raise SystemExit("--max-qubits must be an integer >= 1")
     q1, good_edges, bad_q, why, bad_edges, offered = calibrated_tables(norm, max_readout_error, max_1q_error, max_2q_error)
-    k = min(max_qubits, norm["n"] - len(bad_q))
+    good = [q for q in range(norm["n"]) if q not in bad_q]
+    adj = {q: set() for q in good}
+    for (u, v) in good_edges:
+        adj[u].add(v)
+        adj[v].add(u)
+    max_comp, seen = 0, set()
+    for q in good:  # largest connected component of calibrated, non-faulty qubits
+        if q in seen:
+            continue
+        size, stack = 0, [q]
+        seen.add(q)
+        while stack:
+            x = stack.pop()
+            size += 1
+            for w in adj[x]:
+                if w not in seen:
+                    seen.add(w)
+                    stack.append(w)
+        max_comp = max(max_comp, size)
+    if max_comp == 0:
+        raise SystemExit("no calibrated, non-faulty qubits exist")
+    k = min(max_qubits, max_comp)
     sub = select_connected_subgraph(norm["n"], good_edges, bad_q, k)
     idx = {q: i for i, q in enumerate(sub)}
     Q = norm["qubits"]
@@ -346,7 +406,7 @@ def build_hardware(norm, device_name, max_qubits, max_readout_error=0.2, max_1q_
     native = sorted({"RZ", "SX", "X"} | set(used2q or ["CZ"]) | ({"RZZ"} if "RZZ" in offered else set()))
     hw = {
         "device_name": device_name,
-        "calibration_timestamp": norm["date"] or dt.datetime.now(dt.timezone.utc).isoformat(),
+        "calibration_timestamp": _utc_timestamp_31(norm["date"]),
         "native_gates": native,
         "native_mask": mask_for(native),
         "virtual_rz": 1,
@@ -448,7 +508,7 @@ def main(argv=None):
     rec_dir = parent / slug
     rec_dir.mkdir(parents=True, exist_ok=True)
     if raw_props is not None:
-        (rec_dir / "raw_props.json").write_text(json.dumps(raw_props, indent=2) + "\n", encoding="utf-8")
+        (rec_dir / "raw_props.json").write_text(json.dumps(raw_props, indent=2, default=str) + "\n", encoding="utf-8")
     (rec_dir / "hardware.json").write_text(json.dumps(hw, indent=2) + "\n", encoding="utf-8")
     if meta is not None:
         (rec_dir / "fetch_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

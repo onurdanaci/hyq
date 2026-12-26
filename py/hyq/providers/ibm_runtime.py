@@ -68,11 +68,10 @@ class IbmRuntimeTransport:  # pragma: no cover - needs qiskit-ibm-runtime and an
             import qiskit_ibm_runtime  # noqa: F401
         except ImportError as exc:
             raise ImportError("IbmRuntimeAdapter needs qiskit + qiskit-ibm-runtime: pip install 'hyq[ibm]'") from exc
-        from qiskit_ibm_runtime import QiskitRuntimeService
+        self._service = None
+        self._jobs: dict = {}  # job_id -> job handle from submit (local / fake PrimitiveJobs exist only here)
         if isinstance(backend, str):
-            token = os.environ.get("IBM_QUANTUM_TOKEN") or os.environ.get("QISKIT_IBM_TOKEN")
-            service = QiskitRuntimeService(token=token) if token else QiskitRuntimeService()
-            backend = service.backend(backend)
+            backend = self._get_service().backend(backend)
         self._backend = backend
         self._opts = ibm_runtime_options(mitigation_owner, provider_options)
         self._map = None if physical_qubit_map is None else list(physical_qubit_map)
@@ -80,6 +79,14 @@ class IbmRuntimeTransport:  # pragma: no cover - needs qiskit-ibm-runtime and an
 
     def __repr__(self) -> str:
         return "IbmRuntimeTransport()"
+
+    def _get_service(self):
+        """One cached QiskitRuntimeService, built with the env token when set (never logged or serialized)."""
+        if self._service is None:
+            from qiskit_ibm_runtime import QiskitRuntimeService
+            token = os.environ.get("IBM_QUANTUM_TOKEN") or os.environ.get("QISKIT_IBM_TOKEN")
+            self._service = QiskitRuntimeService(token=token) if token else QiskitRuntimeService()
+        return self._service
 
     def _isa(self, ir: TranslatedCircuit, measure: bool):
         from qiskit import QuantumCircuit
@@ -111,14 +118,20 @@ class IbmRuntimeTransport:  # pragma: no cover - needs qiskit-ibm-runtime and an
                 obs.append(SparsePauliOp.from_list(labels).apply_layout(isa.layout))
             est = EstimatorV2(mode=self._backend, options=self._opts["estimator"])
             est.options.default_shots = job.shots
-            return est.run([(isa, obs)]).job_id()
-        isa = self._isa(job.ir, measure=True)
-        smp = SamplerV2(mode=self._backend, options=self._opts["sampler"])
-        return smp.run([isa], shots=job.shots).job_id()
+            h = est.run([(isa, obs)])
+        else:
+            isa = self._isa(job.ir, measure=True)
+            smp = SamplerV2(mode=self._backend, options=self._opts["sampler"])
+            h = smp.run([isa], shots=job.shots)
+        jid = h.job_id()
+        self._jobs[jid] = h
+        return jid
 
     def poll(self, job_id: str) -> JobStatus:
-        from qiskit_ibm_runtime import QiskitRuntimeService
-        job = QiskitRuntimeService().job(job_id)
+        job = self._jobs.get(job_id)
+        if job is None:  # submitted by another process: look it up through the (token-carrying) cached service
+            job = self._get_service().job(job_id)
+            self._jobs[job_id] = job
         st = str(job.status()).upper()
         if "DONE" in st:
             res = job.result()[0]
@@ -150,6 +163,9 @@ class IbmRuntimeAdapter(CloudQpuAdapter):
             transport = IbmRuntimeTransport(backend, mitigation_owner, provider_options, physical_qubit_map,
                                             use_estimator=bool(use_expectations))
         self.physical_qubit_map = None if physical_qubit_map is None else tuple(physical_qubit_map)
+        # SamplerV2 takes DD / twirling only; resilience is an EstimatorV2 option
+        self.honored_mitigation_keys = frozenset({"dynamical_decoupling", "twirling"} |
+                                                 ({"resilience", "resilience_level"} if use_expectations else set()))
         super().__init__(transport, backend_name=name, mitigation_owner=mitigation_owner,
                          provider_options=provider_options, use_expectations=use_expectations, **kw)
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import struct
@@ -31,8 +32,10 @@ STATUSES = ("submitted", "completed", "failed")
 
 # ------------------------------------------------------------------ canonical encoding
 def _d64(v) -> bytes:
-    v = float(v)
-    return struct.pack(">d", 0.0 if v == 0.0 else v)
+    v = _abi.check_float("fingerprint value", v)  # bool rejected
+    if not math.isfinite(v):
+        raise ValueError("fingerprint values must be finite, got %r" % v)
+    return struct.pack(">d", 0.0 if v == 0.0 else v)  # -0.0 and +0.0 hash alike
 
 
 def _str(s: str) -> bytes:
@@ -89,10 +92,33 @@ def _terms(ob) -> Tuple[Tuple[int, int, float], ...]:
     return tuple((int(x), int(z), float(c)) for x, z, c in ob)
 
 
+def _canon(v, path: str = "options"):
+    """JSON-safe canonical copy: finite floats with -0.0 -> 0.0, str keys, lists for tuples. Any other type is
+    refused (Trap #49: default=str would hash reprs that can carry per-process addresses)."""
+    if v is None or isinstance(v, (bool, str)):
+        return v
+    if isinstance(v, int):
+        return int(v)
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            raise ValueError("%s: non-finite float %r" % (path, v))
+        return 0.0 if v == 0.0 else v
+    if isinstance(v, (list, tuple)):
+        return [_canon(x, "%s[%d]" % (path, i)) for i, x in enumerate(v)]
+    if isinstance(v, dict):
+        out = {}
+        for k, x in v.items():
+            if not isinstance(k, str):
+                raise TypeError("%s: keys must be str, got %s" % (path, type(k).__name__))
+            out[k] = _canon(x, "%s.%s" % (path, k))
+        return out
+    raise TypeError("%s: unsupported option type %s (use JSON scalars, lists and dicts)" % (path, type(v).__name__))
+
+
 def options_sha256(options: Optional[dict]) -> str:
     """Digest of provider options as canonical JSON (sorted keys, no whitespace); never include credentials."""
-    return hashlib.sha256(json.dumps(options or {}, sort_keys=True, separators=(",", ":"), allow_nan=False,
-                                     default=str).encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps(_canon(options or {}), sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode("utf-8")).hexdigest()
 
 
 def compute_item_fingerprint(provider_name: str, backend_name: str, mitigation_owner: str, options_digest: str,
@@ -105,11 +131,12 @@ def compute_item_fingerprint(provider_name: str, backend_name: str, mitigation_o
     h.update(_circuit_bytes(tail))
     th = list(theta) if theta is not None else []
     h.update(struct.pack(">Q", len(th)) + b"".join(_d64(v) for v in th))
-    h.update(struct.pack(">ii", int(kind), int(fold)))
-    h.update(struct.pack(">QQ", int(twirl_instance), int(shots)))
+    U64 = (1 << 64) - 1
+    h.update(struct.pack(">ii", _abi.check_int("kind", kind, 0, (1 << 31) - 1), _abi.check_int("fold", fold, 1, (1 << 31) - 1)))
+    h.update(struct.pack(">QQ", _abi.check_int("twirl_instance", twirl_instance, 0, U64), _abi.check_int("shots", shots, 0, U64)))
     if int(kind) == _abi.HYQ_AVERAGES:
         h.update(_observables_bytes(observables))
-    h.update(struct.pack(">Q", int(occurrence)))
+    h.update(struct.pack(">Q", _abi.check_int("occurrence", occurrence, 0, (1 << 64) - 1)))
     return h.hexdigest()
 
 
@@ -170,7 +197,10 @@ class JobManifest:
                 data = json.load(fh)
             if not isinstance(data, dict) or data.get("format") != "hyq-cloud-manifest-v1":
                 raise ValueError("%s is not a hyq cloud manifest" % self.path)
-            self._rows = {fp: dict(r) for fp, r in data["jobs"].items()}
+            jobs = data.get("jobs")
+            if not isinstance(jobs, dict) or not all(isinstance(r, dict) for r in jobs.values()):
+                raise ValueError("%s: corrupt hyq cloud manifest (no 'jobs' table)" % self.path)
+            self._rows = {fp: dict(r) for fp, r in jobs.items()}
 
     # ---- persistence
     def _flush_json(self) -> None:
@@ -180,6 +210,19 @@ class JobManifest:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, self.path)
+
+    def _commit_row(self, fingerprint: str, row: dict) -> None:
+        """Replace one JSON row and flush; on a failed flush the in-memory table is restored (never half-updated)."""
+        old = self._rows.get(fingerprint)
+        self._rows[fingerprint] = row
+        try:
+            self._flush_json()
+        except BaseException:
+            if old is None:
+                del self._rows[fingerprint]
+            else:
+                self._rows[fingerprint] = old
+            raise
 
     def get(self, fingerprint: str) -> Optional[dict]:
         if self._db is not None:
@@ -200,6 +243,11 @@ class JobManifest:
                        two_qubit_gates: int, estimated_usd: float) -> None:
         if not isinstance(job_id, str) or not job_id:
             raise ValueError("job_id must be a non-empty str")
+        shots = _abi.check_int("shots", shots, 0, (1 << 63) - 1)
+        two_qubit_gates = _abi.check_int("two_qubit_gates", two_qubit_gates, 0, (1 << 63) - 1)
+        estimated_usd = _abi.check_float("estimated_usd", estimated_usd)
+        if not (math.isfinite(estimated_usd) and estimated_usd >= 0.0):
+            raise ValueError("estimated_usd must be finite and >= 0, got %r" % estimated_usd)
         now = _now()
         if self._db is not None:
             self._db.execute(
@@ -210,12 +258,11 @@ class JobManifest:
                 (fingerprint, provider, backend, job_id, int(shots), int(two_qubit_gates), float(estimated_usd), now, now))
             return
         old = self._rows.get(fingerprint, {})
-        self._rows[fingerprint] = dict(fingerprint=fingerprint, provider=provider, backend=backend, job_id=job_id,
-                                       status="submitted", shots=int(shots), two_qubit_gates=int(two_qubit_gates),
-                                       estimated_usd=float(estimated_usd), queue_seconds=None, billed_qpu_seconds=None,
-                                       flags=None, payload_json=None, error_text=None,
-                                       created_utc=old.get("created_utc", now), updated_utc=now)
-        self._flush_json()
+        self._commit_row(fingerprint, dict(fingerprint=fingerprint, provider=provider, backend=backend, job_id=job_id,
+                                           status="submitted", shots=shots, two_qubit_gates=two_qubit_gates,
+                                           estimated_usd=estimated_usd, queue_seconds=None, billed_qpu_seconds=None,
+                                           flags=None, payload_json=None, error_text=None,
+                                           created_utc=old.get("created_utc", now), updated_utc=now))
 
     def mark_completed(self, fingerprint: str, *, payload: dict, queue_seconds: float = 0.0,
                        billed_qpu_seconds: float = 0.0, flags: int = 0) -> None:
@@ -232,9 +279,10 @@ class JobManifest:
         rec = self._rows.get(fingerprint)
         if rec is None or rec["status"] != "submitted":
             raise RuntimeError("manifest: %s is not in state 'submitted'" % fingerprint[:16])
-        rec.update(status="completed", payload_json=text, queue_seconds=float(queue_seconds),
+        new = dict(rec)
+        new.update(status="completed", payload_json=text, queue_seconds=float(queue_seconds),
                    billed_qpu_seconds=float(billed_qpu_seconds), flags=int(flags), updated_utc=now)
-        self._flush_json()
+        self._commit_row(fingerprint, new)
 
     def mark_failed(self, fingerprint: str, error_text: str) -> None:
         now = _now()
@@ -244,8 +292,9 @@ class JobManifest:
             return
         rec = self._rows.get(fingerprint)
         if rec is not None:
-            rec.update(status="failed", error_text=str(error_text)[:2000], updated_utc=now)
-            self._flush_json()
+            new = dict(rec)
+            new.update(status="failed", error_text=str(error_text)[:2000], updated_utc=now)
+            self._commit_row(fingerprint, new)
 
     def entry(self, fingerprint: str) -> Optional[ManifestEntry]:
         rec = self.get(fingerprint)

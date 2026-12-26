@@ -415,6 +415,9 @@ class CloudQpuAdapter(PythonQpuBackend):
 
     provider_name = "cloud"
 
+    #: provider mitigation switches this adapter forwards (generic transports: the caller's transport owns them)
+    HONORED_MITIGATION_KEYS = PROVIDER_MITIGATION_KEYS
+
     def __init__(self, transport, *, backend_name: str, mitigation_owner: str, manifest: Optional[JobManifest] = None,
                  compiler=None, layout: Optional[Sequence[int]] = None, nphysical: Optional[int] = None,
                  twirl_samples: int = 1, rate_card: Optional[RateCard] = None, max_usd: Optional[float] = None,
@@ -446,6 +449,15 @@ class CloudQpuAdapter(PythonQpuBackend):
             opts["optimization_level"] = 0
         elif _abi.check_int("twirl_samples", twirl_samples, 1, 1 << 20) != 1:
             raise HyqError(_abi.HYQ_E_ARG, "twirl_samples > 1 under mitigation_owner='provider' (provider twirling owns it)")
+        if mitigation_owner == "provider":
+            # HYQ_FLAG_MITIGATED is stamped only for switches this adapter actually forwards to the provider:
+            # an active switch it would silently drop is refused instead of reported as applied
+            honored = frozenset(getattr(self, "honored_mitigation_keys", self.HONORED_MITIGATION_KEYS))
+            ignored = sorted(k for k in opts if k in PROVIDER_MITIGATION_KEYS and opts[k] not in (None, False, 0)
+                             and k not in honored)
+            if ignored:
+                raise HyqError(_abi.HYQ_E_UNSUPPORTED, "%s does not forward provider mitigation options %s (honored: %s)"
+                               % (type(self).__name__, ignored, sorted(honored) or "none"))
         self.transport = transport
         self.backend_name, self.mitigation_owner = backend_name, mitigation_owner
         self.provider_options = opts
@@ -560,6 +572,9 @@ class CloudQpuAdapter(PythonQpuBackend):
                                                "submission" % (rec["job_id"], rec["error_text"]))
         if rec is not None and rec["status"] == "submitted":
             job_id = rec["job_id"]  # never resubmit an in-flight paid job
+            bind = getattr(self.transport, "bind_job", None)
+            if callable(bind):  # a resumed job (possibly another process): hand the transport its layout / shots
+                bind(job_id, j.ir.layout, j.shots)
         else:
             obs = self._physical_observables(plan, j.ir) if j.expect else ()
             job = CloudJob(j.fingerprint, self.provider_name, self.backend_name, j.ir, j.shots,
@@ -621,11 +636,22 @@ class CloudQpuAdapter(PythonQpuBackend):
             W = float(plan.shots)
             mean = [0.0] * nobs
             var = [0.0] * nobs
-            for j, p in zip(plan.jobs, payloads):
-                w = j.shots / W
+            ws = [j.shots / W for j in plan.jobs]
+            sw2 = math.fsum(w * w for w in ws)
+            for w, p in zip(ws, payloads):
                 for o in range(nobs):
                     mean[o] += w * p["mean"][o]
                     var[o] += w * w * p["var"][o]
+            if len(payloads) >= 2 and sw2 < 1.0:
+                # between-instance (twirl) variance, one-way ANOVA with weights w_j: with m_j = mu + b_j + e_j,
+                # E[sum_j w_j (m_j - m)^2] = tau^2 (1 - sum w_j^2) + sum_j w_j (1 - w_j) v_j, so tau^2 is estimated
+                # unbiasedly (then clamped at 0) and adds sum_j w_j^2 tau^2 to the variance of the mean. This keeps
+                # the error honest when per-instance variances are degenerate (e.g. 1 shot per twirl).
+                for o in range(nobs):
+                    S = math.fsum(w * (p["mean"][o] - mean[o]) ** 2 for w, p in zip(ws, payloads))
+                    within = math.fsum(w * (1.0 - w) * p["var"][o] for w, p in zip(ws, payloads))
+                    tau2 = max(0.0, (S - within) / (1.0 - sw2))
+                    var[o] += sw2 * tau2
             return ItemResult(status=0, flags=flags, mean=mean, var=var)
         # COUNTS-estimated: pool every twirl instance of a clique, then sum independent cliques
         per_clique: Dict[int, Dict[int, int]] = {}
@@ -672,19 +698,29 @@ class CloudQpuAdapter(PythonQpuBackend):
 # ================================================================== request builder (quotes, tests, scripts)
 def build_request(items: Sequence[dict], req_id: int = 1) -> Tuple[Request, list]:
     """Request from dicts {circuit, theta=None, tail=None, kind, fold=1, shots, observables=()}; keep `pins` alive."""
-    from ..backends import _circuit_ptr
+    from ..backends import _circuit_ptr, _theta_values
+    # Traps #38 / #47: every integer is range-checked (no modulo-2^64 wrap, bool / float rejected) and theta has
+    # exactly nparams finite values, so the C side never reads past the theta array.
+    req_id = _abi.check_int("req_id", req_id, 0, (1 << 64) - 1)
     pins: list = []
     arr = (_abi.HyqItem * max(1, len(items)))()
     for i, d in enumerate(items):
+        if d.get("circuit") is None:
+            raise ValueError("items[%d]: circuit is required" % i)
         bp = _circuit_ptr(d["circuit"], pins)
         tp = _circuit_ptr(d.get("tail"), pins)
-        th = d.get("theta")
-        tharr = _abi.doubles(th) if th is not None else None
+        if tp and tp.contents.nparams != 0:
+            raise ValueError("items[%d]: tail must be parameter-free (nparams = %d)" % (i, tp.contents.nparams))
+        thv = _theta_values(d.get("theta"), int(bp.contents.nparams))
+        tharr = _abi.doubles(thv) if thv is not None else None
         pins.append(tharr)
+        kind = _abi.check_int("items[%d].kind" % i, d.get("kind"), _abi.HYQ_AVERAGES, _abi.HYQ_ANALOG)
+        fold = _abi.check_int("items[%d].fold" % i, d.get("fold", 1), 1, (1 << 31) - 1)
+        shots = _abi.check_int("items[%d].shots" % i, d.get("shots"), 0, (1 << 64) - 1)
         it = arr[i]
         it.circuit, it.tail = bp, tp
         it.theta = ctypes.cast(tharr, ctypes.POINTER(ctypes.c_double)) if tharr is not None else None
-        it.kind, it.fold, it.shots = int(d["kind"]), int(d.get("fold", 1)), int(d["shots"])
+        it.kind, it.fold, it.shots = kind, fold, shots
         obs = list(d.get("observables", ()))
         if obs:
             oarr = (_abi.HyqObservable * len(obs))(*[o._obs for o in obs])
@@ -785,7 +821,8 @@ class MockCloudTransport:
         self._tick()
         self.submit_count += 1
         self.submitted.append(job)
-        rng = random.Random(int.from_bytes(hashlib.sha256(("%s:%d" % (job.fingerprint, self.seed)).encode()).digest()[:8], "big"))
+        key = int.from_bytes(hashlib.sha256(("%s:%d" % (job.fingerprint, self.seed)).encode()).digest()[:8], "big")
+        rng = random.Random(key)
         rec = {"ticks": 0, "shots": job.shots}
         if job.observables:
             if not self.supports_expectations:
@@ -799,7 +836,8 @@ class MockCloudTransport:
                     out |= ((mask >> p) & 1) << i
                 return out
             obs = [Observable([(remap(x), remap(z), c) for x, z, c in ob]) for ob in job.observables]
-            mean, var, flags, _c = self.sim.eval_averages(circ, obs, shots=job.shots)
+            # Trap #8: shot noise keyed per job (fingerprint, seed), never one fixed request id for every job
+            mean, var, flags, _c = self.sim.eval_averages(circ, obs, shots=job.shots, req_id=key or 1)
             rec.update(mean=list(mean), var=list(var),
                        flags=int(flags) & (_abi.HYQ_FLAG_NOISELESS | _abi.HYQ_FLAG_SYNTHETIC_SHOTS | _abi.HYQ_FLAG_EXACT))
         else:

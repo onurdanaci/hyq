@@ -921,6 +921,283 @@ def gate_6(sim) -> None:
     raises(_abi.HYQ_E_UNSUPPORTED, lambda: hp.emit_qasm3(ir, stdgates=False), "no stdgates and no native cx -> E_UNSUPPORTED")
 
 
+# ================================================================== gate 7: r023a Re-Strike #1 regressions (Carbon FAIL)
+def mini_target(n, edges, t2_over_t1=0.8, ro=0.01):
+    qp = [{"t1": 100e-6, "t2": t2_over_t1 * 100e-6, "frequency": 5e9} for _ in range(n)]
+    ops = {"sx": {}, "x": {}, "rz": {}, "measure": {}, "cz": {}}
+    for q in range(n):
+        ops["sx"][str(q)] = {"error": 3e-4, "duration": 3.2e-8}
+        ops["x"][str(q)] = {"error": 3e-4, "duration": 3.2e-8}
+        ops["rz"][str(q)] = {"error": 0.0, "duration": 0.0}
+        ops["measure"][str(q)] = {"error": ro, "duration": 1.6e-6}
+    for u, v in edges:
+        for a, b in ((u, v), (v, u)):
+            ops["cz"]["%d,%d" % (a, b)] = {"error": 4e-3, "duration": 6.8e-8}
+    return {"schema": "hyq-qiskit-target-v1", "backend_name": "mini", "num_qubits": n,
+            "last_update_date": "2026-12-25T00:00:00Z", "qubit_properties": qp, "operations": ops}
+
+
+class _FakeIonQ(pi.IonQRestTransport):
+    """IonQ REST double: one shared 'server' dict, so a second transport object plays a second process."""
+
+    def __init__(self, server, crash_first_get=False):
+        super().__init__(api_key="test-key", base_url="https://ionq.invalid")
+        self.server, self.crash = server, crash_first_get
+
+    def _req(self, method, path, body=None):
+        if method == "POST":
+            jid = "ion-%d" % (len(self.server) + 1)
+            self.server[jid] = body
+            return {"id": jid}
+        if self.crash:
+            self.crash = False
+            raise hp.SimulatedCrash("process died while polling")
+        if path.endswith("/results"):
+            return {"0": 0.5, "3": 0.5}  # Bell histogram on physical wires 0, 1
+        return {"status": "completed", "execution_time": 10}
+
+
+def gate_7(sim, hw, tmp: Path) -> None:
+    """One section per Carbon finding; an exception inside a section is one FAIL (the others still run)."""
+    import datetime as dt
+    fic = load_fetch()
+    bell = Circuit(2, 0).h(0).cx(0, 1)
+    c1 = Circuit(1, 1).ry(0, param(0))
+
+    # ---- BLOCKER-1: <= 31-byte UTC timestamps, datetime-safe raw dump
+    def blocker_1():
+        check(fic._utc_timestamp_31("2026-12-25T00:00:00.123456+01:00") == "2026-12-24T23:00:00Z", "B1: ISO offset -> 20-byte UTC Z")
+        d0 = dt.datetime(2026, 12, 25, 6, 30, 1, 999999, tzinfo=dt.timezone(dt.timedelta(hours=-2)))
+        check(fic._utc_timestamp_31(d0) == "2026-12-25T08:30:01Z", "B1: aware datetime -> UTC Z")
+        check(len(fic._utc_timestamp_31()) == 20, "B1: now() stamp is 20 bytes")
+        props = synth_props(synth_target())
+        props["last_update_date"] = d0  # BackendProperties.to_dict() carries datetime objects
+        hwp, _m = fic.build_hardware(fic.normalize_props(props), "dt_dev", 6)
+        check(hwp["calibration_timestamp"] == "2026-12-25T08:30:01Z", "B1: datetime props -> 20-byte timestamp")
+        check(Hardware(hwp).nqubits == 6, "B1: hardware.json with datetime source loads (char[32])")
+        td32 = synth_target()
+        td32["last_update_date"] = "2026-12-25T00:00:00.123456+00:00"  # 32 bytes: isoformat() overflow of char[32]
+        hwt, _m = fic.build_hardware(fic.normalize_target(td32), "iso_dev", 6)
+        check(len(hwt["calibration_timestamp"]) <= 31 and Hardware(hwt).nqubits == 6, "B1: 32-byte isoformat normalized")
+        real = fic.fetch_live_ibm
+        fic.fetch_live_ibm = lambda dev, mq, **th: (dict(props), *fic.build_hardware(fic.normalize_props(props), dev, mq))
+        try:
+            rc = fic.main(["--device", "dt_dev", "--out-dir", str(tmp / "b1"), "--slug", "live", "--max-qubits", "6"])
+        finally:
+            fic.fetch_live_ibm = real
+        rawp = tmp / "b1" / "live" / "raw_props.json"
+        check(rc == 0 and rawp.exists() and "2026-12-25 06:30:01" in rawp.read_text(), "B1: raw_props.json dumps datetime (rc %s)" % rc)
+    # ---- BLOCKER-2: unphysical / invalid qubits excluded; largest healthy component; empty device refused
+    def blocker_2():
+        td = synth_target()
+        td["qubit_properties"][7]["t2"] = 5.31 * td["qubit_properties"][7]["t1"]  # FakeSherbrooke q7: T2 = 5.31 T1
+        td["operations"]["sx"]["9"]["error"] = -1e-4  # negative SX and X: never used as a 1Q calibration
+        td["operations"]["x"]["9"]["error"] = -1e-4
+        td["operations"]["sx"]["10"]["error"] = -1e-4  # negative SX alone: falls back to the calibrated X entry
+        norm = fic.normalize_target(td)
+        norm["qubits"][11]["ro_u"], norm["qubits"][11]["ro_d"] = 0.06, 0.95  # each < max readout, sum >= 1
+        norm["qubits"][12]["T2star"] = 3.0 * norm["qubits"][12]["T1"]
+        _q1, _g, bad_q, why, _be, _off = fic.calibrated_tables(norm)
+        for q, what in ((7, "T2 > 2 T1"), (9, "negative 1Q error"), (11, "ro_u + ro_d >= 1"), (12, "T2star > 2 T1")):
+            check(q in bad_q, "B2: q%d excluded (%s): %s" % (q, what, why.get(q)))
+        check(10 not in bad_q and _q1[10][1] == td["operations"]["x"]["10"]["error"], "B2: q10 negative SX skipped, X used")
+        hw7, meta7 = fic.build_hardware(norm, "s27", 14)
+        check(not {7, 9, 11, 12} & set(meta7["physical_qubit_map"]) and hw7["nqubits"] == 14, "B2: 14Q subgraph avoids them")
+        split = fic.normalize_target(mini_target(5, [(0, 1), (2, 3), (3, 4)]))
+        hws, ms = fic.build_hardware(split, "split", 5)
+        check(hws["nqubits"] == 3 and sorted(ms["physical_qubit_map"]) == [2, 3, 4], "B2: k = largest healthy component (3)")
+        check(fic.build_hardware(split, "split", 2)[0]["nqubits"] == 2, "B2: max_qubits below the component honored")
+        for bad in (0, -1, True, 2.0):
+            raises_py(SystemExit, lambda b=bad: fic.build_hardware(split, "split", b), "B2: max_qubits %r refused" % (bad,))
+        allbad = fic.normalize_target(mini_target(3, [(0, 1), (1, 2)], t2_over_t1=2.5))
+        try:
+            fic.build_hardware(allbad, "allbad", 3)
+            check(False, "B2: all-faulty device refused")
+        except SystemExit as e:
+            check("no calibrated, non-faulty qubits exist" in str(e), "B2: all-faulty message (%s)" % e)
+    # ---- BLOCKER-3: build_request strict ints, theta length, tail, circuit
+    def blocker_3():
+        ok = {"circuit": c1, "theta": [0.3], "kind": _abi.HYQ_COUNTS, "shots": 10}
+        _r, _p = hp.build_request([ok])
+        check(True, "B3: valid item builds")
+        for what, patch in (("short theta", {"theta": []}), ("long theta", {"theta": [0.1, 0.2]}), ("no theta", {"theta": None}),
+                            ("shots -1", {"shots": -1}), ("shots 2^64", {"shots": 1 << 64}), ("shots True", {"shots": True}),
+                            ("shots 10.0", {"shots": 10.0}), ("fold 0", {"fold": 0}), ("fold 1.5", {"fold": 1.5}),
+                            ("fold True", {"fold": True}), ("kind 0", {"kind": 0}), ("kind 6", {"kind": 6}),
+                            ("kind missing", {"kind": None}), ("circuit None", {"circuit": None}),
+                            ("theta bool", {"theta": [True]}),
+                            ("param tail", {"tail": Circuit(1, 1).rz(0, param(0))})):
+            raises_py(ValueError, lambda d=dict(ok, **patch): hp.build_request([d]), "B3: %s refused" % what)
+        raises(_abi.HYQ_E_ARG, lambda: hp.build_request([dict(ok, theta=[float("nan")])]), "B3: NaN theta -> E_ARG")
+        for rid in (-1, 1 << 64, True, 1.0):
+            raises_py(ValueError, lambda r=rid: hp.build_request([ok], req_id=r), "B3: req_id %r refused" % (rid,))
+    # ---- BLOCKER-4: 1-shot twirls keep an honest variance; mock shot noise keyed per job
+    def blocker_4():
+        te = hp.MockCloudTransport(sim, poll_ticks_before_ready=0, supports_expectations=True)
+        ae = make_adapter(te, compiler=Compiler(hw, pauli_twirl_2q=1), twirl_samples=20, use_expectations=True)
+        m4, v4, _f, _c = ae.eval_averages(bell, [Observable([("IZ", 1.0)])], shots=20)
+        check([j.shots for j in te.submitted] == [1] * 20, "B4: 20 twirls x 1 shot")
+        check(-1.0 < m4[0] < 1.0, "B4: 1-shot twirl means differ (mean %.3f, not all one draw)" % m4[0])
+        check(v4[0] > 0.0 and abs(v4[0] - (1.0 - m4[0] ** 2) / 19.0) < 0.05,
+              "B4: var %.4f > 0 tracks the shot variance (1 - m^2)/(N - 1) = %.4f" % (v4[0], (1.0 - m4[0] ** 2) / 19.0))
+        # exact weighted one-way ANOVA: w = (1/2, 1/2), m = (0.2, 0.6), v = (0.01, 0.01): S = 0.04, within = 0.005,
+        # tau^2 = (S - within) / (1 - sw2) = 0.07, var = sum w^2 v + sw2 tau^2 = 0.005 + 0.035 = 0.04
+        from types import SimpleNamespace as NS
+        plan = NS(kind=_abi.HYQ_AVERAGES, shots=200, observables=[[(0, 1, 1.0)]],
+                  jobs=[NS(expect=True, shots=100), NS(expect=True, shots=100)])
+        agg = hp.CloudQpuAdapter._aggregate(NS(provider_mitigation_active=False), plan,
+                                            [{"mean": [0.2], "var": [0.01]}, {"mean": [0.6], "var": [0.01]}])
+        check(abs(agg.mean[0] - 0.4) < 1e-15 and abs(agg.var[0] - 0.04) < 1e-15, "B4: unbiased tau^2 term (var %r)" % agg.var)
+        agg0 = hp.CloudQpuAdapter._aggregate(NS(provider_mitigation_active=False), plan,
+                                             [{"mean": [0.4], "var": [0.01]}, {"mean": [0.4], "var": [0.01]}])
+        check(agg0.var[0] == 0.005, "B4: tau^2 clamped at 0 when instances agree (var %r)" % agg0.var)
+        te2 = hp.MockCloudTransport(sim, poll_ticks_before_ready=0, supports_expectations=True)
+        m4b, v4b, _f, _c = make_adapter(te2, compiler=Compiler(hw, pauli_twirl_2q=1), twirl_samples=20,
+                                        use_expectations=True).eval_averages(bell, [Observable([("IZ", 1.0)])], shots=20)
+        check(m4b == m4 and v4b == v4, "B4: same fingerprints + seed -> bit-identical (any process)")
+        te3 = hp.MockCloudTransport(sim, poll_ticks_before_ready=0, supports_expectations=True, seed=7)
+        m4c, _v, _f, _c = make_adapter(te3, use_expectations=True).eval_averages(bell, [Observable([("IZ", 1.0)])], shots=4000)
+        te4 = hp.MockCloudTransport(sim, poll_ticks_before_ready=0, supports_expectations=True, seed=8)
+        m4d, _v, _f, _c = make_adapter(te4, use_expectations=True).eval_averages(bell, [Observable([("IZ", 1.0)])], shots=4000)
+        check(m4c != m4d and abs(m4c[0]) < 0.08 and abs(m4d[0]) < 0.08, "B4: transport seed changes the draw (%r vs %r)" % (m4c, m4d))
+    # ---- BLOCKER-5: cross-process IonQ resume (bind_job) + IBM cached, token-carrying service
+    def blocker_5():
+        srv: dict = {}
+        path = tmp / "ionq.sqlite"
+        m1 = hp.JobManifest(path)
+        a1 = pi.IonQAdapter(transport=_FakeIonQ(srv, crash_first_get=True), manifest=m1, sleep_fn=lambda s: None)
+        raises(_abi.HYQ_E_BACKEND, lambda: a1.eval_counts(bell, shots=100), "B5: process 1 dies after submit")
+        m1.close()
+        m2 = hp.JobManifest(path)
+        t2 = _FakeIonQ(srv)
+        a2 = pi.IonQAdapter(transport=t2, manifest=m2, sleep_fn=lambda s: None)
+        try:
+            cts, _f, _c = a2.eval_counts(bell, shots=100)
+            check(cts == {0: 50, 3: 50} and len(srv) == 1, "B5: process 2 resumes the IonQ job without resubmitting (%r)" % cts)
+        except HyqError as e:
+            check(False, "B5: IonQ resume across processes (%s)" % e)
+        m2.close()
+        raises_py(ValueError, lambda: t2.bind_job("x", (0,), 0), "B5: bind_job shots >= 1")
+        made = []
+
+        class _Svc:
+            def __init__(self, token=None):
+                made.append(token)
+
+            def job(self, jid):
+                return "handle-" + jid
+
+        fake_mod = type(sys)("qiskit_ibm_runtime")
+        fake_mod.QiskitRuntimeService = _Svc
+        saved = {k: sys.modules.get(k) for k in ("qiskit_ibm_runtime",)}
+        old_env = os.environ.get("IBM_QUANTUM_TOKEN")
+        sys.modules["qiskit_ibm_runtime"] = fake_mod
+        os.environ["IBM_QUANTUM_TOKEN"] = "tok-123"
+        try:
+            it = object.__new__(pr.IbmRuntimeTransport)
+            it._service, it._jobs = None, {}
+            s1, s2 = it._get_service(), it._get_service()
+            check(s1 is s2 and made == ["tok-123"], "B5: one cached QiskitRuntimeService built with the env token")
+            check("tok-123" not in repr(it), "B5: token never in repr")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+            if old_env is None:
+                os.environ.pop("IBM_QUANTUM_TOKEN", None)
+            else:
+                os.environ["IBM_QUANTUM_TOKEN"] = old_env
+    # ---- MEDIUM-1: manifest canonical encoding + atomic JSON rows + corrupt file
+    def medium_1():
+        base = dict(provider_name="p", backend_name="b", mitigation_owner="hyq", options_digest="d", body=c1, theta=[0.25],
+                    kind=_abi.HYQ_COUNTS, fold=1, twirl_instance=0, shots=10)
+        f0 = hp.compute_item_fingerprint(**base)
+        check(hp.compute_item_fingerprint(**dict(base, theta=[-0.0 + 0.25])) == f0, "M1: fingerprint stable")
+        check(hp.compute_item_fingerprint(**dict(base, theta=[0.0])) == hp.compute_item_fingerprint(**dict(base, theta=[-0.0])),
+              "M1: -0.0 and +0.0 theta hash alike")
+        for what, patch in (("NaN theta", {"theta": [float("nan")]}), ("Inf theta", {"theta": [float("inf")]}),
+                            ("bool theta", {"theta": [True]}), ("bool shots", {"shots": True}), ("shots -1", {"shots": -1}),
+                            ("fold 0", {"fold": 0}), ("float kind", {"kind": 2.0}), ("twirl -1", {"twirl_instance": -1}),
+                            ("occurrence -1", {"occurrence": -1})):
+            raises_py(ValueError, lambda d=dict(base, **patch): hp.compute_item_fingerprint(**d), "M1: %s refused" % what)
+        check(hp.options_sha256({"a": 0.0}) == hp.options_sha256({"a": -0.0}), "M1: options -0.0 == +0.0")
+        check(hp.options_sha256({"a": (1, 2)}) == hp.options_sha256({"a": [1, 2]}), "M1: tuple == list")
+        raises_py(TypeError, lambda: hp.options_sha256({"a": object()}), "M1: non-JSON option refused (no default=str repr)")
+        raises_py(ValueError, lambda: hp.options_sha256({"a": float("nan")}), "M1: NaN option refused")
+        raises_py(TypeError, lambda: hp.options_sha256({1: 2}), "M1: non-str key refused")
+        jp = tmp / "m1.json"
+        mj = hp.JobManifest(jp, fmt="json")
+        mj.mark_submitted("f" * 64, provider="p", backend="b", job_id="j1", shots=10, two_qubit_gates=1, estimated_usd=0.5)
+        for what, kw in (("NaN usd", {"estimated_usd": float("nan")}), ("bool shots", {"shots": True}),
+                         ("negative gates", {"two_qubit_gates": -1}), ("Inf usd", {"estimated_usd": float("inf")})):
+            args = dict(provider="p", backend="b", job_id="j2", shots=10, two_qubit_gates=1, estimated_usd=0.5)
+            args.update(kw)
+            raises_py(ValueError, lambda a=args: mj.mark_submitted("e" * 64, **a), "M1: mark_submitted %s refused" % what)
+            check(mj.get("e" * 64) is None, "M1: refused row never enters memory (%s)" % what)
+        real_flush = mj._flush_json
+        mj._flush_json = lambda: (_ for _ in ()).throw(OSError("disk full"))
+        raises_py(OSError, lambda: mj.mark_submitted("d" * 64, provider="p", backend="b", job_id="j3", shots=1,
+                                                      two_qubit_gates=0, estimated_usd=0.0), "M1: failed flush surfaces")
+        raises_py(OSError, lambda: mj.mark_completed("f" * 64, payload={"counts": [[0, 10]]}), "M1: failed completion flush")
+        mj._flush_json = real_flush
+        check(mj.get("d" * 64) is None and mj.get("f" * 64)["status"] == "submitted" and len(mj) == 1
+              and [r["fingerprint"] for r in mj.records()] == ["f" * 64],
+              "M1: failed flush leaves memory == disk (no new row, no half-completed row)")
+        mj.close()
+        bad = tmp / "m1_bad.json"
+        for txt in ('{"format": "hyq-cloud-manifest-v1"}', '{"format": "hyq-cloud-manifest-v1", "jobs": []}',
+                    '{"format": "hyq-cloud-manifest-v1", "jobs": {"x": 3}}'):
+            bad.write_text(txt, encoding="utf-8")
+            raises_py(ValueError, lambda: hp.JobManifest(bad, fmt="json"), "M1: corrupt manifest %s -> ValueError" % txt[-14:])
+    # ---- MEDIUM-2: provider mitigation switches are forwarded or refused (never a false MITIGATED stamp)
+    def medium_2():
+        tm = hp.MockCloudTransport(sim, poll_ticks_before_ready=0)
+        for cls, kw in ((pb.BraketAdapter, {}),
+                        (pq.IqmAdapter, {})):
+            try:
+                cls(transport=tm, mitigation_owner="provider", provider_options={"resilience_level": 1}, sleep_fn=lambda s: None, **kw)
+                check(False, "M2: %s refuses an unforwarded mitigation switch" % cls.__name__)
+            except HyqError as e:
+                check(e.rc == _abi.HYQ_E_UNSUPPORTED, "M2: %s unforwarded switch -> E_UNSUPPORTED" % cls.__name__)
+            except TypeError as e:
+                check(False, "M2: %s constructor (%s)" % (cls.__name__, e))
+        raises(_abi.HYQ_E_UNSUPPORTED, lambda: pi.IonQAdapter(transport=tm, mitigation_owner="provider",
+                                                               provider_options={"resilience_level": 1}),
+               "M2: IonQ refuses resilience_level")
+        ion_ir = hp.translate_item(bell)
+        hyq_body = pi.IonQAdapter(transport=tm).build_program(ion_ir, 100)
+        check(hyq_body["error_mitigation"] == {"debias": False}, "M2: hyq owner switches IonQ debiasing off explicitly")
+        pv = pi.IonQAdapter(transport=tm, mitigation_owner="provider", provider_options={"debias": True})
+        check(pv.build_program(ion_ir, 100)["error_mitigation"] == {"debias": True} and pv.provider_mitigation_active,
+              "M2: IonQ provider debias forwarded (MITIGATED is true)")
+        pv2 = pi.IonQAdapter(transport=tm, mitigation_owner="provider", provider_options={"error_mitigation": {"debias": True}})
+        check(pv2.build_program(ion_ir, 100)["error_mitigation"] == {"debias": True}, "M2: IonQ error_mitigation dict forwarded")
+    # ---- MEDIUM-3: tight native-lowering tolerance; generator layouts read once
+    def medium_3():
+        small = TranslatedCircuit(nphysical=1, nlogical=1, layout=(0,), two_qubit_gates=0,
+                                  ops=tuple(IROp(gate=_abi.HYQ_RY, name="ry", qubits=(0,), angles=(9e-13,)) for _ in range(2000)))
+        for target in ("prx_cz", "gpi_ms", "rx_rz_cz"):
+            nat = hp.lower_native(small, target)
+            sv = SV(1)
+            for o in nat.ops:
+                sv.apply(o.name, o.qubits, o.params)
+            p1 = abs(sv.a[1]) ** 2
+            want = math.sin(2000 * 9e-13 / 2) ** 2
+            check(abs(p1 - want) <= 1e-3 * want, "M3: %s keeps 2000 x ry(9e-13): P(1) %.3e vs %.3e" % (target, p1, want))
+        cal = {"ro_u": [0.01, 0.02, 0.03, 0.04], "ro_d": [0.05, 0.06, 0.07, 0.08]}
+        su, sd = hp.slice_physical_readout(cal, (q for q in (3, 1)))
+        check(su == [0.04, 0.02] and sd == [0.08, 0.06], "M3: generator layout sliced (got %s %s)" % (su, sd))
+
+    for name, fn in (("blocker_1", blocker_1), ("blocker_2", blocker_2), ("blocker_3", blocker_3),
+                     ("blocker_4", blocker_4), ("blocker_5", blocker_5), ("medium_1", medium_1), ("medium_2", medium_2),
+                     ("medium_3", medium_3)):
+        try:
+            fn()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - an unexpected exception is a failed regression
+            check(False, "%s raised %s: %s" % (name, type(e).__name__, e))
+
 def main() -> int:
     t_all = time.perf_counter()
     sim = NoiselessSim()
@@ -928,7 +1205,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         for name, fn, args in (("gate_1", gate_1, (sim, tmp)), ("gate_2", gate_2, (sim, hw)), ("gate_3", gate_3, (sim,)),
-                               ("gate_4", gate_4, (sim,)), ("gate_5", gate_5, (tmp,)), ("gate_6", gate_6, (sim,))):
+                               ("gate_4", gate_4, (sim,)), ("gate_5", gate_5, (tmp,)), ("gate_6", gate_6, (sim,)),
+                               ("gate_7", gate_7, (sim, hw, tmp))):
             t0 = time.perf_counter()
             fn(*args)
             TIMES[name] = time.perf_counter() - t0

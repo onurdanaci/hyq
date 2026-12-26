@@ -121,5 +121,7 @@ class BraketAdapter(CloudQpuAdapter):
         super().__init__(transport if transport is not None else BraketTransport(arn), backend_name=preset,
                          mitigation_owner=mitigation_owner, **kw)
 
+    HONORED_MITIGATION_KEYS = frozenset()  # braket_program carries no provider mitigation switch
+
     def build_program(self, ir, shots, observables=()):
         return braket_program(ir, self.preset, self.verbatim)
