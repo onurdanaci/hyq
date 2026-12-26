@@ -290,3 +290,8 @@
 - [20261226T125344Z-laptop-02-excited-rs1-pyasan-laptop02](20261226T125344Z-laptop-02-excited-rs1-pyasan-laptop02/CONTEXT.md) - laptop-02 (r023b-alg-qse-vqd): excited-rs1-pyasan-laptop02 [21.705s] (pass)
 - [20261226T125406Z-laptop-02-adaptive-rs1-laptop02](20261226T125406Z-laptop-02-adaptive-rs1-laptop02/CONTEXT.md) - laptop-02 (r023c-alg-qng-adapt): adaptive-rs1-laptop02 [46.976s] (pass)
 - [20261226T125453Z-laptop-02-adaptive-rs1-pyasan-laptop02](20261226T125453Z-laptop-02-adaptive-rs1-pyasan-laptop02/CONTEXT.md) - laptop-02 (r023c-alg-qng-adapt): adaptive-rs1-pyasan-laptop02 [20.764s] (pass)
+- [20261226T132314Z-laptop-01-providers-rs2-laptop01](20261226T132314Z-laptop-01-providers-rs2-laptop01/CONTEXT.md) - laptop-01 (r023a-cloud-qpu-providers): providers-rs2-laptop01 [79.654s] (pass)
+- [20261226T132434Z-laptop-01-providers-rs2-pyasan-laptop01](20261226T132434Z-laptop-01-providers-rs2-pyasan-laptop01/CONTEXT.md) - laptop-01 (r023a-cloud-qpu-providers): providers-rs2-pyasan-laptop01 [35.086s] (pass)
+- [20261226T132510Z-local-providers-rs2-air](20261226T132510Z-local-providers-rs2-air/CONTEXT.md) - local (r023a-cloud-qpu-providers): providers-rs2-air [44.369s] (pass)
+- [20261226T133915Z-laptop-02-providers-rs2-laptop02](20261226T133915Z-laptop-02-providers-rs2-laptop02/CONTEXT.md) - laptop-02 (r023a-cloud-qpu-providers): providers-rs2-laptop02 [59.816s] (pass)
+- [20261226T134016Z-laptop-02-providers-rs2-pyasan-laptop02](20261226T134016Z-laptop-02-providers-rs2-pyasan-laptop02/CONTEXT.md) - laptop-02 (r023a-cloud-qpu-providers): providers-rs2-pyasan-laptop02 [15.745s] (pass)

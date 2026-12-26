@@ -150,3 +150,24 @@ HYQ_ABI stays 3. No header, `_abi.py` or non-r023a file changed. The domain-word
 | laptop-01: Python against an ASan+UBSan libhyq | 618/0 + bindings 149/0, no sanitizer report | `runs/20261226T095842Z-laptop-01-providers-rs1-pyasan-laptop01` |
 | Air: py 3.9.6 / 3.12 / 3.13 + neighbouring suites, boundaries, links | 618/0, 616/0, 618/0 (the count differs by SDK-presence branch); all suites 0 failures; links 0 broken | `runs/20261226T095921Z-local-providers-rs1-air` |
 | laptop-02 (macOS arm64, py 3.12.16): gates + neighbouring suites; Python against an ASan+UBSan libhyq | 618/0; cal 67, qaoa 59, shadows 151, primitives 141, ansatz 105, draw 184, bindings 149, 0 failures; ASan 618/0 + bindings 149/0, no sanitizer report; links: only `blueprint.md`'s Mac-only path | `runs/20261226T125152Z-laptop-02-providers-rs1-laptop02`, `runs/20261226T125259Z-laptop-02-providers-rs1-pyasan-laptop02` (on 7b3ec3e) |
+
+## 9. Re-Strike #2 (answers Carbon RE-AUDIT #1 `4eabafd`; code `c725e30`)
+
+RE-AUDIT #1 confirmed all 8 Audit #1 findings fixed and found one new BLOCKER on real Qiskit `FakeTorino`.
+
+| Finding | Fix | Regression (`gate_7` `blocker_new_1`) |
+|---|---|---|
+| BLOCKER-NEW-1: IBM Heron redacts `frequency = 0`; `build_hardware` wrote `freq_ghz: [0.0, …]`, which `CalBundle.from_file` and `Compiler` refuse | `freq_ghz` is written only when every selected qubit's frequency passes `_pos` (finite, > 0); otherwise the key is omitted. The same rule now covers gate durations: a 0 (or invalid) 1Q / 2Q length falls back to the defaults 0.036 / 0.08 instead of being written | Every frequency redacted to 0 and every SX / X / CZ duration 0, through both the Target and the BackendProperties schema: `freq_ghz` omitted, durations > 0, then `CalBundle.from_file`, `Compiler` and `NoisySim(cp_policy=HYQ_CP_STRICT)` run a Bell circuit. One redacted qubit inside the subgraph drops `freq_ghz` rather than writing a 0 |
+| NB-NEW-1: a generator `layout` given to `CloudQpuAdapter` was consumed by the options digest, leaving the planner an empty layout | `layout = tuple(layout)` once, before both uses | Generator layout: same digest as the tuple, and the run uses layout (1, 0) |
+
+### Evidence
+
+- **Old code (HEAD `7fffe35`):** the new section fails 3 checks (redacted frequency kept, zero durations kept, `CalBundle` refuses the file).
+- **Mutation score:** 4/4 new mutants killed, one per guard: frequency, 1Q duration, 2Q duration, generator layout.
+- **Domain-word firewall and boundaries:** clean.
+
+| Host | Result | Record |
+|---|---|---|
+| laptop-01 (py 3.10): gates + neighbouring suites; Python against an ASan+UBSan libhyq | 629/0 and 629/0, no sanitizer report | `runs/20261226T132314Z-laptop-01-providers-rs2-laptop01`, `runs/20261226T132434Z-laptop-01-providers-rs2-pyasan-laptop01` |
+| Air: py 3.9.6 / 3.12 / 3.13 + neighbouring suites, boundaries, links | 629/0, 627/0, 629/0; all suites 0 failures | `runs/20261226T132510Z-local-providers-rs2-air` |
+| laptop-02 (macOS arm64, py 3.12.16): gates + neighbouring suites; Python against an ASan+UBSan libhyq | 629/0; cal 67, qaoa 59, shadows 151, primitives 141, ansatz 105, draw 184, 0 failures; ASan 629/0, no sanitizer report; links: only `blueprint.md`'s Mac-only path | `runs/20261226T133915Z-laptop-02-providers-rs2-laptop02`, `runs/20261226T134016Z-laptop-02-providers-rs2-pyasan-laptop02` |
