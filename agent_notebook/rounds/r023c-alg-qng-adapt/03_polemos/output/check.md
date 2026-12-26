@@ -1,0 +1,1 @@
+fail: 3 BLOCKER (qng_varqite UBSan NULL+0 SIGABRT when U==0 & H=c0*I, shadow_adapt Trap #48 scale*theta overflow inside inner hyq_vqe returning HYQ_OK, qng_varqite qn_overlap_value Trap #19/#31 missing key-range/zero-count/shot-total checks & wrong error codes) and 1 MEDIUM (surviving clip_psd mutant in test_adaptive.c). See audit.md for exact path:line fixes.
