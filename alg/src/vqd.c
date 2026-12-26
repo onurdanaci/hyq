@@ -84,10 +84,11 @@ static int vq_ensure(vq_t *s, size_t npts) {
         s->var_tmp = d;
         s->pcap = npts;
     }
-    if (ni > s->icap) {
-        hyq_item *p = (hyq_item *)realloc(s->items, ni * sizeof(hyq_item));
+    if (!s->items || ni > s->icap) { /* >= 1 slot: an identity-only H builds zero items, never NULL + 0 */
+        const size_t cap = ni ? ni : 1;
+        hyq_item *p = (hyq_item *)realloc(s->items, cap * sizeof(hyq_item));
         if (!p) return HYQ_E_MEMORY;
-        s->items = p; s->icap = ni;
+        s->items = p; s->icap = cap;
     }
     return HYQ_OK;
 }
@@ -118,6 +119,8 @@ static void vq_build(vq_t *s) {
     s->awaiting = 1;
 }
 
+static const hyq_result vq_no_result;
+
 /* overlap estimate from one reply item */
 static int vq_overlap(const vq_t *s, const hyq_result *r, double *F, double *VF) {
     if (r->status < 0) return r->status;
@@ -126,20 +129,24 @@ static int vq_overlap(const vq_t *s, const hyq_result *r, double *F, double *VF)
         *F = r->mean[0]; *VF = r->var ? r->var[0] : 0.0;
         return HYQ_OK;
     }
-    if (s->mode == HYQ_EXCITED_OVERLAP_DESTRUCTIVE_SWAP)
-        return hyq_prim_destructive_swap_parity(s->nq, r->nkeys, r->keys, r->counts, F, VF);
-    {   /* ADJOINT histogram: P(0...0) */
+    {   /* Traps #19 / #31: validate the whole COUNTS reply first; a malformed histogram is a backend fault */
+        const unsigned nbits = s->mode == HYQ_EXCITED_OVERLAP_DESTRUCTIVE_SWAP ? 2u * (unsigned)s->nq : (unsigned)s->nq;
+        const uint64_t km = nbits >= 64 ? ~0ULL : ((1ULL << nbits) - 1ULL);
         size_t q;
         uint64_t tot = 0, c0 = 0;
         double p, N;
-        if (r->nkeys && (!r->keys || !r->counts)) return HYQ_E_NUMERIC;
+        if (r->nkeys == 0 || !r->keys || !r->counts) return HYQ_E_BACKEND;
         for (q = 0; q < r->nkeys; ++q) {
-            if (q > 0 && !(r->keys[q] > r->keys[q - 1])) return HYQ_E_NUMERIC;
-            if (r->counts[q] > UINT64_MAX - tot) return HYQ_E_NUMERIC;
+            if ((r->keys[q] & ~km) != 0) return HYQ_E_BACKEND;
+            if (q > 0 && !(r->keys[q] > r->keys[q - 1])) return HYQ_E_BACKEND;
+            if (r->counts[q] == 0 || r->counts[q] > UINT64_MAX - tot) return HYQ_E_BACKEND;
             tot += r->counts[q];
             if (r->keys[q] == 0) c0 = r->counts[q];
         }
-        if (tot != s->ov_shots || tot == 0) return HYQ_E_NUMERIC;
+        if (tot != s->ov_shots) return HYQ_E_BACKEND;
+        if (s->mode == HYQ_EXCITED_OVERLAP_DESTRUCTIVE_SWAP)
+            return hyq_prim_destructive_swap_parity(s->nq, r->nkeys, r->keys, r->counts, F, VF) < 0 ? HYQ_E_BACKEND : HYQ_OK;
+        /* ADJOINT histogram: P(0...0) */
         N = (double)tot; p = (double)c0 / N;
         *F = p; *VF = tot > 1 ? p * (1.0 - p) / (N - 1.0) : 0.0;
         return HYQ_OK;
@@ -202,6 +209,7 @@ static int vq_feed(void *self, const hyq_reply *rep) {
     vq_t *s = (vq_t *)self;
     const size_t ne = hyq__ex_hplan_nitems(&s->hp), K = (size_t)s->K;
     size_t p, j, n = 0, k, it;
+    const hyq_result *R;
     int rc;
     char b[220];
     if (s->phase == VQ_FAILED) return s->status;
@@ -214,24 +222,25 @@ static int vq_feed(void *self, const hyq_reply *rep) {
             return vq_fail(s, rep->results[it].status, b);
         }
     s->awaiting = 0;
+    R = rep->nitems ? rep->results : &vq_no_result; /* identity-only H: empty reply, results may be NULL */
     for (p = 0; p < s->npts; ++p) {
         double L = 0.0, VL = 0.0, E, V;
         if (s->kind == VQ_SSVQE) {
             for (k = 0; k < K; ++k) {
-                if ((rc = hyq__ex_hplan_sum(&s->hp, rep->results + n, &E, &V, &s->flags)) < 0)
+                if ((rc = hyq__ex_hplan_sum(&s->hp, R + n, &E, &V, &s->flags)) < 0)
                     return vq_fail(s, rc, "missing or non-finite energy in the reply");
                 n += ne;
                 L += s->w[k] * E; VL += s->w[k] * s->w[k] * V;
                 if (s->phase == VQ_FINAL) { s->E[k] = E; s->V[k] = V; }
             }
         } else {
-            if ((rc = hyq__ex_hplan_sum(&s->hp, rep->results + n, &E, &V, &s->flags)) < 0)
+            if ((rc = hyq__ex_hplan_sum(&s->hp, R + n, &E, &V, &s->flags)) < 0)
                 return vq_fail(s, rc, "missing or non-finite energy in the reply");
             n += ne;
             L = E; VL = V;
             for (j = 0; j < (size_t)s->k; ++j) {
                 double F = 0.0, VF = 0.0;
-                const hyq_result *r = &rep->results[n++];
+                const hyq_result *r = &R[n++];
                 if ((rc = vq_overlap(s, r, &F, &VF)) < 0) return vq_fail(s, rc, "missing or invalid overlap estimate in the reply");
                 s->flags |= r->flags;
                 L += s->betas[j] * F; VL += s->betas[j] * s->betas[j] * VF;
@@ -324,6 +333,11 @@ static int vq_obs_ok(const hyq_observable *o, uint64_t qm) {
     return 1;
 }
 
+/* a borrowed optimizer must carry this ABI and every vtable entry the state machine calls */
+static int vq_opt_ok(const hyq_opt *q) {
+    return q && q->abi == HYQ_ABI && q->ask && q->tell && q->best && q->error;
+}
+
 /* U then V on the same register; theta = [theta_U..., theta_V...] */
 static int vq_concat(const hyq_circuit *U, const hyq_circuit *V, int32_t vshift, hyq_owned_circuit **out) {
     hyq_op *ops;
@@ -331,13 +345,18 @@ static int vq_concat(const hyq_circuit *U, const hyq_circuit *V, int32_t vshift,
     int a, rc;
     hyq_circuit c;
     *out = NULL;
+    /* shifted parameter indices stay int32_t: refuse any shift that would overflow */
+    if (vshift < 0 || (int64_t)V->nparams + (int64_t)vshift > INT32_MAX) return HYQ_E_ARG;
     ops = (hyq_op *)malloc((U->nops + V->nops + 1) * sizeof(hyq_op));
     if (!ops) return HYQ_E_MEMORY;
     if (U->nops) memcpy(ops, U->ops, U->nops * sizeof(hyq_op));
     for (i = 0; i < V->nops; ++i) {
         hyq_op *o = &ops[U->nops + i];
         *o = V->ops[i];
-        for (a = 0; a < 3; ++a) if (o->a[a].param >= 0) o->a[a].param += vshift;
+        for (a = 0; a < 3; ++a) if (o->a[a].param >= 0) {
+            if ((int64_t)o->a[a].param + (int64_t)vshift > INT32_MAX) { free(ops); return HYQ_E_ARG; }
+            o->a[a].param += vshift;
+        }
     }
     c.id = 1; c.nqubits = U->nqubits; c.nops = U->nops + V->nops; c.ops = ops;
     c.nparams = U->nparams > V->nparams + vshift ? U->nparams : V->nparams + vshift; /* max(U, shifted V) */
@@ -410,6 +429,7 @@ hyq_alg *hyq_vqd_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_opt
     hyq_owned_circuit *ans = NULL;
     const hyq_circuit *A;
     int32_t k, K, np, i;
+    size_t n_;
     uint64_t qm, rng;
     double *x0 = NULL;
     if (!ansatz || !H || !o || o->struct_size != sizeof(hyq_vqd_options)) return NULL;
@@ -425,9 +445,14 @@ hyq_alg *hyq_vqd_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_opt
     qm = A->nqubits >= 64 ? ~0ULL : (1ULL << A->nqubits) - 1ULL;
     if (!vq_obs_ok(H, qm)) { hyq_owned_circuit_destroy(ans); return NULL; }
     if (o->betas) for (k = 0; k + 1 < K; ++k) if (!(isfinite(o->betas[k]) && o->betas[k] > 0.0)) { hyq_owned_circuit_destroy(ans); return NULL; }
-    if (optimizers_optional) for (k = 0; k < K; ++k) if (!optimizers_optional[k] || optimizers_optional[k]->abi != HYQ_ABI) { hyq_owned_circuit_destroy(ans); return NULL; }
+    if (optimizers_optional) for (k = 0; k < K; ++k) {
+        const hyq_opt *q = optimizers_optional[k];
+        int32_t k2;
+        if (!vq_opt_ok(q)) { hyq_owned_circuit_destroy(ans); return NULL; }
+        for (k2 = 0; k2 < k; ++k2) if (optimizers_optional[k2] == q) { hyq_owned_circuit_destroy(ans); return NULL; } /* one state per optimizer */
+    }
     if (!optimizers_optional && o->init_thetas)
-        for (i = 0; i < K * np; ++i) if (!isfinite(o->init_thetas[i])) { hyq_owned_circuit_destroy(ans); return NULL; }
+        for (n_ = 0; n_ < (size_t)K * (size_t)np; ++n_) if (!isfinite(o->init_thetas[n_])) { hyq_owned_circuit_destroy(ans); return NULL; }
     s = vq_alloc(VQ_VQD, K, np);
     if (!s) { hyq_owned_circuit_destroy(ans); return NULL; }
     s->ans = ans; s->nq = A->nqubits; s->mode = o->overlap_mode;
@@ -437,14 +462,17 @@ hyq_alg *hyq_vqd_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_opt
     s->betas = (double *)calloc((size_t)K, sizeof(double));
     if (!s->betas) goto fail;
     for (k = 0; k + 1 < K; ++k)
+    {
         s->betas[k] = o->betas ? o->betas[k] : o->beta_default > 0.0 ? o->beta_default : 2.5 * s->hp.l1 + 1.0;
+        if (!(isfinite(s->betas[k]) && s->betas[k] > 0.0)) goto fail; /* e.g. 2.5 * l1 overflowing */
+    }
     x0 = (double *)malloc((size_t)np * sizeof(double));
     if (!x0) goto fail;
     rng = o->seed ^ 0x5851F42D4C957F2DULL;
     for (k = 0; k < K; ++k) {
         if (optimizers_optional) { s->opts[k] = optimizers_optional[k]; s->owned[k] = 0; continue; }
         for (i = 0; i < np; ++i)
-            x0[i] = o->init_thetas ? o->init_thetas[k * np + i] : 2.0 * ((double)(vq_mix(&rng) >> 11) * (1.0 / 9007199254740992.0)) - 1.0;
+            x0[i] = o->init_thetas ? o->init_thetas[(size_t)k * (size_t)np + (size_t)i] : 2.0 * ((double)(vq_mix(&rng) >> 11) * (1.0 / 9007199254740992.0)) - 1.0;
         if (o->default_opt_kind == 1) {
             hyq_cobyla_options co; hyq_cobyla_options_init(&co); co.max_evals = o->max_evals_per_state;
             s->opts[k] = hyq_cobyla_new((size_t)np, x0, &co);
@@ -470,7 +498,7 @@ int hyq_vqd_max_overlap(const hyq_alg *alg, double *max_offdiag_fidelity_out) {
     const vq_t *s;
     if (!alg || alg->next != vq_next || !alg->self) return HYQ_E_ARG;
     s = (const vq_t *)alg->self;
-    if (s->kind != VQ_VQD || !max_offdiag_fidelity_out) return HYQ_E_ARG;
+    if (s->kind != VQ_VQD || !max_offdiag_fidelity_out || s->phase != VQ_DONE) return HYQ_E_ARG; /* only after the run */
     *max_offdiag_fidelity_out = s->max_ov;
     return HYQ_OK;
 }
@@ -489,7 +517,7 @@ hyq_alg *hyq_ssvqe_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_o
     uint64_t qm;
     const hyq_circuit *A0;
     hyq_owned_circuit *a0 = NULL;
-    if (!ansatz || !H || !opt || opt->abi != HYQ_ABI || !o || o->struct_size != sizeof(hyq_ssvqe_options)) return NULL;
+    if (!ansatz || !H || !vq_opt_ok(opt) || !o || o->struct_size != sizeof(hyq_ssvqe_options)) return NULL;
     if (o->n_states < 1 || o->n_states > 1024 || (o->group_commuting != 0 && o->group_commuting != 1)) return NULL;
     if (hyq_owned_circuit_new(ansatz, &a0) < 0 || !a0) return NULL;
     A0 = hyq_owned_circuit_get(a0);

@@ -94,7 +94,8 @@ void hyq_ssvqe_options_init(hyq_ssvqe_options *opts);
 
 /* Regularized Hermitian generalized eigenproblem H c = E S c (row-major dim x dim; Hi / Si may be NULL = real).
    S and H are Hermitized, S is scaled by s_max = max |S_ij| (s_max == 0 => HYQ_E_NUMERIC), diagonalized by complex
-   Jacobi; eigen-directions with sigma > max(sv_tol, 1e-12) * sigma_max are kept (rank r, none => HYQ_E_NUMERIC);
+   Jacobi with tau = max(sv_tol, 1e-12) * max_a |sigma_a|: any sigma < -tau (S not PSD) => HYQ_E_NUMERIC;
+   eigen-directions with sigma > tau are kept (rank r, none => HYQ_E_NUMERIC);
    H is scaled by h_max = max |H_ij| (h_max == 0 => all E = 0). Outputs (dim-sized, only the first r entries /
    columns are meaningful, the rest are zero): eigvals_out ascending; eigvecs_*_out[i * dim + m] = component i of
    the S-orthonormal eigenvector m (optional, may be NULL); cond_s_out = sigma_max / sigma_min over the kept
@@ -114,7 +115,7 @@ hyq_alg *hyq_qse_new  (const hyq_circuit *ref_state, const double *ref_theta, co
 hyq_alg *hyq_noqkd_new(const hyq_circuit *const *states, const double *const *state_thetas, size_t n_states,
                        const hyq_observable *H, const hyq_noqkd_options *opts);
 /* VQD: state k minimizes E(theta) + sum_{j<k} beta_j |<psi(theta)|psi(theta_j*)>|^2 (overlap_mode), optimizer k from
-   optimizers_optional[k] (borrowed, nparams of the ansatz) or created internally (default_opt_kind,
+   optimizers_optional[k] (borrowed, distinct, complete vtable, nparams of the ansatz) or created internally (default_opt_kind,
    max_evals_per_state, x0 = init_thetas row k or a seeded uniform draw in [-1, 1]). nparams >= 1. */
 hyq_alg *hyq_vqd_new  (const hyq_circuit *ansatz, const hyq_observable *H,
                        hyq_opt *const *optimizers_optional, const hyq_vqd_options *opts);
@@ -124,7 +125,8 @@ hyq_alg *hyq_ssvqe_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_o
 
 /* After the GEVP of a finished QSE / NO-QKD: kept rank and cond(S). HYQ_E_ARG if alg is not a finished QSE / NO-QKD. */
 int hyq_qse_diagnostics(const hyq_alg *alg, size_t *kept_rank_out, double *cond_s_out);
-/* Largest |<psi_k*|psi_j*>|^2 (j < k) measured at the final VQD points (0.0 for K == 1). HYQ_E_ARG if not a VQD. */
+/* Largest |<psi_k*|psi_j*>|^2 (j < k) measured at the final VQD points (0.0 for K == 1). HYQ_E_ARG if not a VQD
+   or the run has not finished. */
 int hyq_vqd_max_overlap(const hyq_alg *alg, double *max_offdiag_fidelity_out);
 
 #ifdef __cplusplus

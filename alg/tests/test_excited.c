@@ -475,6 +475,202 @@ static void test_ssvqe(void) {
     hyq_owned_circuit_destroy(ans);
 }
 
+/* ================================================================== Re-Strike #1 regressions (Carbon r023b audit) */
+/* scripted backend: AVERAGES items get mean 0.1 / var 1e-4 per observable; COUNTS items get the reply cmode selects */
+typedef struct {
+    hyq_backend base;
+    int cmode; unsigned cbits;
+    double mv[64][16], vv[64][16];
+    uint64_t keys[64][2], cnts[64][2];
+    hyq_result res[64];
+    hyq_reply rep;
+} xs_be;
+static int xs_run(void *self, const hyq_request *req, const hyq_reply **out) {
+    xs_be *b = (xs_be *)self;
+    size_t i, o;
+    if (req->nitems > 64) return HYQ_E_ARG;
+    for (i = 0; i < req->nitems; ++i) {
+        const hyq_item *it = &req->items[i];
+        hyq_result *r = &b->res[i];
+        memset(r, 0, sizeof(*r));
+        if (it->kind == HYQ_COUNTS) {
+            const uint64_t sh = it->shots;
+            b->keys[i][0] = 0; b->keys[i][1] = 1; b->cnts[i][0] = sh - 10; b->cnts[i][1] = 10;
+            r->nkeys = 2; r->keys = b->keys[i]; r->counts = b->cnts[i];
+            if (b->cmode == 1) b->keys[i][1] = 1ULL << b->cbits;
+            if (b->cmode == 2) { b->cnts[i][0] = sh; b->cnts[i][1] = 0; }
+            if (b->cmode == 3) b->cnts[i][0] = sh - 11;
+            if (b->cmode == 4) { b->keys[i][0] = 1; b->keys[i][1] = 0; }
+            if (b->cmode == 5) { r->nkeys = 0; r->keys = NULL; r->counts = NULL; }
+        } else {
+            if (it->nobs > 16) return HYQ_E_ARG;
+            for (o = 0; o < it->nobs; ++o) { b->mv[i][o] = 0.1; b->vv[i][o] = 1e-4; }
+            r->mean = b->mv[i]; r->var = b->vv[i];
+        }
+    }
+    b->rep.request_id = req->id; b->rep.nitems = req->nitems; b->rep.results = req->nitems ? b->res : NULL; /* empty reply: NULL */
+    *out = &b->rep;
+    return HYQ_OK;
+}
+static const char *xs_err(void *self) { (void)self; return "scripted"; }
+static void xs_destroy(void *self) { (void)self; }
+
+static void test_restrike1(void) {
+    hyq_pauli ht[32]; hyq_observable H;
+    hyq_owned_circuit *ans = NULL; const hyq_circuit *A;
+    double vals[256];
+    hyq_report rep;
+    int rc;
+    size_t i;
+    const int32_t n = 2;
+    H.terms = ht; H.nterms = heis(n, 1.0, 0.7, 0.3, ht);
+    CHECK(hyq_ansatz_ry_cz_new(n, 2, 0, &ans) == HYQ_OK, "rs1: ry_cz ansatz");
+    A = hyq_owned_circuit_get(ans);
+    {   /* BLOCKER-01: identity-only H -> zero energy items; VQD / SSVQE run clean under UBSan (no NULL + 0) */
+        hyq_pauli id = {0, 0, 0.5}; hyq_observable Hi = {1, &id};
+        hyq_vqd_options o; hyq_alg *a;
+        hyq_vqd_options_init(&o); o.n_states = 2; o.max_evals_per_state = 20; o.beta_default = 1.0;
+        a = hyq_vqd_new(A, &Hi, NULL, &o);
+        rc = run_alg(a, &rep, vals, 256);
+        CHECK(rc == HYQ_OK && fabs(vals[0] - 0.5) < 1e-15 && fabs(vals[1] - 0.5) < 1e-15, "rs1: VQD with H = 0.5 I (rc %d)", rc);
+        if (a) a->destroy(a->self);
+        {   /* same through a backend that answers an empty request with results == NULL */
+            xs_be sb;
+            memset(&sb, 0, sizeof(sb));
+            sb.base.abi = HYQ_ABI; sb.base.self = &sb; sb.base.run = xs_run; sb.base.error = xs_err; sb.base.destroy = xs_destroy;
+            o.n_states = 1;
+            a = hyq_vqd_new(A, &Hi, NULL, &o);
+            rc = a ? hyq_run(a, &sb.base, NULL, NULL) : -99;
+            CHECK(rc == HYQ_OK && a->report(a->self, &rep) == HYQ_OK && fabs(rep.values[0] - 0.5) < 1e-15, "rs1: VQD H = 0.5 I, NULL empty reply (rc %d)", rc);
+            if (a) a->destroy(a->self);
+            o.n_states = 2;
+        }
+        {
+            hyq_ssvqe_options so; hyq_opt *op; hyq_cobyla_options co; double x0[16] = {0};
+            hyq_ssvqe_options_init(&so);
+            hyq_cobyla_options_init(&co); co.max_evals = 20;
+            op = hyq_cobyla_new((size_t)A->nparams, x0, &co);
+            a = op ? hyq_ssvqe_new(A, &Hi, op, &so) : NULL;
+            rc = run_alg(a, &rep, vals, 256);
+            CHECK(rc == HYQ_OK && fabs(vals[0] - 0.5) < 1e-15, "rs1: SSVQE with H = 0.5 I (rc %d)", rc);
+            if (a) a->destroy(a->self);
+            if (op) op->destroy(op->self);
+        }
+    }
+    {   /* BLOCKER-02: S negative semidefinite / indefinite is refused, never ghost eigenvalues */
+        const double I2[4] = {1, 0, 0, 1};
+        double E[3], c = 0.0; size_t r = 0;
+        const double S1[4] = {-1, 0, 0, 1e-11}, S2[4] = {1, 0, 0, -2}, S3[4] = {1, 0, 0, 1e-11};
+        int k, nsd_ok = 1, psd_ok = 1;
+        CHECK(hyq_gevp_solve_hermitian(2, I2, NULL, S1, NULL, 1e-8, &r, E, NULL, NULL, &c) == HYQ_E_NUMERIC, "rs1: S = diag(-1, 1e-11) refused");
+        CHECK(hyq_gevp_solve_hermitian(2, I2, NULL, S2, NULL, 1e-8, &r, E, NULL, NULL, &c) == HYQ_E_NUMERIC, "rs1: S = diag(1, -2) refused");
+        CHECK(hyq_gevp_solve_hermitian(2, I2, NULL, S3, NULL, 1e-8, &r, E, NULL, NULL, &c) == HYQ_OK && r == 1 && fabs(E[0] - 1.0) < 1e-14,
+              "rs1: S = diag(1, 1e-11) keeps rank 1");
+        for (k = 0; k < 20; ++k) { /* +-(v v^dag), v complex random, dim 3, rank 1 */
+            double vr[3], vi[3], Sr[9], Si[9], Hr[9], Hi[9]; size_t a2, b2;
+            for (a2 = 0; a2 < 3; ++a2) { vr[a2] = srnd(1.0); vi[a2] = srnd(1.0); }
+            for (a2 = 0; a2 < 3; ++a2)
+                for (b2 = 0; b2 < 3; ++b2) {
+                    Sr[a2 * 3 + b2] = vr[a2] * vr[b2] + vi[a2] * vi[b2]; Si[a2 * 3 + b2] = vi[a2] * vr[b2] - vr[a2] * vi[b2];
+                    Hr[a2 * 3 + b2] = a2 == b2 ? 1.0 + (double)a2 : 0.0; Hi[a2 * 3 + b2] = 0.0;
+                }
+            if (hyq_gevp_solve_hermitian(3, Hr, Hi, Sr, Si, 1e-8, &r, E, NULL, NULL, &c) != HYQ_OK || r != 1 || !(fabs(E[0]) < 10.0)) psd_ok = 0;
+            for (a2 = 0; a2 < 9; ++a2) { Sr[a2] = -Sr[a2]; Si[a2] = -Si[a2]; }
+            if (hyq_gevp_solve_hermitian(3, Hr, Hi, Sr, Si, 1e-8, &r, E, NULL, NULL, &c) != HYQ_E_NUMERIC) nsd_ok = 0;
+        }
+        CHECK(psd_ok, "rs1: 20 random rank-1 PSD S: rank 1, bounded E");
+        CHECK(nsd_ok, "rs1: 20 random rank-1 negative semidefinite S: HYQ_E_NUMERIC");
+    }
+    {   /* BLOCKER-03: QSE scale invariance at ||H|| = 1e180 (exact residual finite; sampled sigma scales, never 0) */
+        hyq_pauli h180[32]; hyq_observable H180; hyq_pauli t4[4] = {{0, 0, 1.0}, {1, 1, 1.0}, {2, 2, 1.0}, {3, 3, 1.0}};
+        hyq_observable o4[4]; hyq_qse_options o; double th[16], v0[8], v1[8]; int smp;
+        for (i = 0; i < H.nterms; ++i) { h180[i] = ht[i]; h180[i].coeff *= 1e180; }
+        H180.terms = h180; H180.nterms = H.nterms;
+        for (i = 0; i < 4; ++i) { o4[i].nterms = 1; o4[i].terms = &t4[i]; }
+        for (i = 0; i < (size_t)A->nparams; ++i) th[i] = 0.3 + 0.1 * (double)i;
+        for (smp = 0; smp < 2; ++smp) {
+            hyq_backend *b0 = hyq_ref_statevector_new(5), *b1 = hyq_ref_statevector_new(5);
+            hyq_alg *a0, *a1; hyq_report r0, r1; int rc0, rc1;
+            hyq_qse_options_init(&o); o.n_states = 2; o.shots_per_group = smp ? 8192 : 0;
+            a0 = hyq_qse_new(A, th, &H, o4, 4, &o); a1 = hyq_qse_new(A, th, &H180, o4, 4, &o);
+            rc0 = a0 ? hyq_run(a0, b0, NULL, NULL) : -99; rc1 = a1 ? hyq_run(a1, b1, NULL, NULL) : -99;
+            if (rc0 == HYQ_OK) rc0 = a0->report(a0->self, &r0);
+            if (rc1 == HYQ_OK) rc1 = a1->report(a1->self, &r1);
+            CHECK(rc0 == HYQ_OK && rc1 == HYQ_OK && r1.nvalues == 4, "rs1: QSE %s at 1 and 1e180 (rc %d, %d)", smp ? "sampled" : "exact", rc0, rc1);
+            if (rc0 == HYQ_OK && rc1 == HYQ_OK) {
+                memcpy(v0, r0.values, 4 * sizeof(double)); memcpy(v1, r1.values, 4 * sizeof(double));
+                CHECK(isfinite(r1.error), "rs1: %s residual at 1e180 finite (%.3e)", smp ? "sampled" : "exact", r1.error);
+                for (i = 0; i < 2; ++i) CHECK(relerr(v1[i], 1e180 * v0[i]) < 1e-12, "rs1: %s E_%lu scales by 1e180", smp ? "sampled" : "exact", (unsigned long)i);
+                if (smp) for (i = 2; i < 4; ++i)
+                    CHECK(v0[i] > 0.0 && isfinite(v1[i]) && relerr(v1[i], 1e180 * v0[i]) < 1e-12,
+                          "rs1: sampled sigma_%lu scales by 1e180 (%.6e vs %.6e)", (unsigned long)(i - 2), v1[i], 1e180 * v0[i]);
+            }
+            if (a0) a0->destroy(a0->self);
+            if (a1) a1->destroy(a1->self);
+            b0->destroy(b0->self); b1->destroy(b1->self);
+        }
+    }
+    {   /* BLOCKER-04: malformed COUNTS overlap replies are backend faults (Traps #19 / #31) */
+        static const char *nm[6] = {"valid", "key out of range", "zero count", "total != shots", "descending keys", "empty"};
+        int mode, cm;
+        for (mode = 1; mode <= 2; ++mode)
+            for (cm = 0; cm < 6; ++cm) {
+                xs_be sb; hyq_vqd_options o; hyq_alg *a;
+                memset(&sb, 0, sizeof(sb));
+                sb.base.abi = HYQ_ABI; sb.base.self = &sb; sb.base.run = xs_run; sb.base.error = xs_err; sb.base.destroy = xs_destroy;
+                sb.cmode = cm; sb.cbits = mode == 2 ? 2u * (unsigned)n : (unsigned)n;
+                hyq_vqd_options_init(&o); o.n_states = 2; o.max_evals_per_state = 8; o.shots_per_group = 200; o.overlap_mode = mode;
+                a = hyq_vqd_new(A, &H, NULL, &o);
+                rc = a ? hyq_run(a, &sb.base, NULL, NULL) : -99;
+                if (cm == 0) CHECK(rc == HYQ_OK, "rs1: VQD overlap mode %d COUNTS %s (rc %d)", mode, nm[cm], rc);
+                else CHECK(rc == HYQ_E_BACKEND, "rs1: VQD overlap mode %d COUNTS %s -> HYQ_E_BACKEND (rc %d)", mode, nm[cm], rc);
+                if (a) a->destroy(a->self);
+            }
+    }
+    {   /* MEDIUM-01: NaN in an unused ref_theta slot is refused */
+        hyq_op op1; hyq_circuit rc1; double th2[2] = {0.3, NAN};
+        hyq_pauli t1 = {0, 0, 1.0}; hyq_observable o1 = {1, &t1}; hyq_qse_options o;
+        memset(&op1, 0, sizeof(op1)); op1.gate = HYQ_RY; op1.q[0] = 0; op1.q[1] = -1;
+        op1.a[0].param = 0; op1.a[0].scale = 1.0; op1.a[1].param = -1; op1.a[2].param = -1;
+        rc1.id = 0x23B0001; rc1.nqubits = 2; rc1.nparams = 2; rc1.nops = 1; rc1.ops = &op1;
+        hyq_qse_options_init(&o);
+        CHECK(hyq_qse_new(&rc1, th2, &H, &o1, 1, &o) == NULL, "rs1: NaN in unused ref_theta slot refused");
+        th2[1] = 0.0;
+        { hyq_alg *a = hyq_qse_new(&rc1, th2, &H, &o1, 1, &o); CHECK(a != NULL, "rs1: same ref with finite unused slot accepted"); if (a) a->destroy(a->self); }
+    }
+    {   /* MEDIUM-02 / -03 */
+        hyq_vqd_options o; hyq_alg *a; double mo = -1.0, x0[16] = {0};
+        hyq_cobyla_options co; hyq_opt *op, crippled; hyq_opt *two[2];
+        hyq_vqd_options_init(&o); o.n_states = 2; o.max_evals_per_state = 10;
+        a = hyq_vqd_new(A, &H, NULL, &o);
+        CHECK(a && hyq_vqd_max_overlap(a, &mo) == HYQ_E_ARG, "rs1: max_overlap before the run -> HYQ_E_ARG");
+        if (a) a->destroy(a->self);
+        hyq_cobyla_options_init(&co); co.max_evals = 10;
+        op = hyq_cobyla_new((size_t)A->nparams, x0, &co);
+        two[0] = two[1] = op;
+        CHECK(op && hyq_vqd_new(A, &H, two, &o) == NULL, "rs1: the same optimizer for two states refused");
+        if (op) {
+            crippled = *op; crippled.best = NULL; two[1] = &crippled;
+            CHECK(hyq_vqd_new(A, &H, two, &o) == NULL, "rs1: optimizer without best() refused");
+            {
+                hyq_ssvqe_options so; hyq_alg *ok_;
+                hyq_ssvqe_options_init(&so);
+                ok_ = hyq_ssvqe_new(A, &H, op, &so);
+                CHECK(ok_ != NULL, "rs1: SSVQE with a complete optimizer accepted");
+                if (ok_) ok_->destroy(ok_->self);
+                crippled = *op; crippled.error = NULL;
+                CHECK(hyq_ssvqe_new(A, &H, &crippled, &so) == NULL, "rs1: SSVQE optimizer without error() refused");
+            }
+            op->destroy(op->self);
+        }
+        {
+            hyq_pauli big[1] = {{1, 0, 1e308}}; hyq_observable Hb = {1, big}; /* l1 finite, 2.5 * l1 overflows */
+            CHECK(hyq_vqd_new(A, &Hb, NULL, &o) == NULL, "rs1: default beta 2.5 * l1 + 1 overflowing refused");
+        }
+    }
+    hyq_owned_circuit_destroy(ans);
+}
+
 int main(void) {
     g_be = hyq_ref_statevector_new(7);
     test_pmul();
@@ -483,6 +679,7 @@ int main(void) {
     test_noqkd();
     test_vqd();
     test_ssvqe();
+    test_restrike1();
     g_be->destroy(g_be->self);
     printf("%s: %ld checks, %d failures\n", g_fail ? "FAIL" : "PASS", g_checks, g_fail);
     return g_fail ? 1 : 0;

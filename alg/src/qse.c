@@ -33,6 +33,7 @@ int hyq__ex_nangles(int32_t g) {
 int hyq__ex_angles_finite(const hyq_circuit *c, const double *theta) {
     size_t i;
     if (c->nparams > 0 && !theta) return 0;
+    for (i = 0; i < (size_t)(c->nparams > 0 ? c->nparams : 0); ++i) if (!isfinite(theta[i])) return 0; /* unused slots too */
     for (i = 0; i < c->nops; ++i) {
         const hyq_op *o = &c->ops[i];
         int a;
@@ -318,9 +319,12 @@ static int ex_gevp(size_t dim, const double *Hr, const double *Hi, const double 
         memcpy(tr, sr, n2 * sizeof(double)); memcpy(ti, si, n2 * sizeof(double));
         ex_jacobi(dim, tr, ti, ur, ui);
     }
-    for (a = 0; a < dim; ++a) { sig[a] = tr[a * dim + a]; if (a == 0 || sig[a] > sigmax) sigmax = sig[a]; }
+    /* the threshold is relative to max |sigma|: S must be PSD up to that tolerance (an indefinite or negative
+       semidefinite S is refused, never kept via rounding jitter above a signed maximum) */
+    for (a = 0; a < dim; ++a) { sig[a] = tr[a * dim + a]; if (a == 0 || fabs(sig[a]) > sigmax) sigmax = fabs(sig[a]); }
     if (!(sigmax > 0.0)) goto done;
     thr = (sv_tol > 1e-12 ? sv_tol : 1e-12) * sigmax;
+    for (a = 0; a < dim; ++a) if (sig[a] < -thr) goto done;
     for (a = 0; a < dim; ++a)
         if (sig[a] > thr) { keep[r++] = a; if (r == 1 || sig[a] < sigmin) sigmin = sig[a]; }
     if (r == 0) goto done; /* Trap #32 */
@@ -393,20 +397,26 @@ static int ex_gevp(size_t dim, const double *Hr, const double *Hi, const double 
                 if (cr) cr[i * dim + m] = xr[i];
                 if (ci) ci[i * dim + m] = xi[i];
             }
-            /* residual in scaled units: (H~ hmax) c - E (S~ smax) c */
-            for (i = 0; i < dim; ++i) {
-                double qr = 0.0, qi = 0.0;
-                for (j = 0; j < dim; ++j) {
-                    const double hrr = hmax == 0.0 ? 0.0 : hr[i * dim + j] * hmax, hii = hmax == 0.0 ? 0.0 : hi[i * dim + j] * hmax;
-                    const double srr = sr[i * dim + j] * smax * E[m], sii = si[i * dim + j] * smax * E[m];
-                    qr += (hrr - srr) * xr[j] - (hii - sii) * xi[j];
-                    qi += (hrr - srr) * xi[j] + (hii - sii) * xr[j];
+            /* residual (H~ hmax) c - E (S~ smax) c, accumulated in units of qs = max(hmax, smax |E|) so no
+               component is squared at its raw magnitude (Traps #30 / #32: scale invariance up to 1e300) */
+            {
+                const double sE = smax * fabs(E[m]);
+                const double qs = hmax > sE ? hmax : (sE > 0.0 ? sE : 1.0);
+                const double fh = hmax / qs, fe = (smax / qs) * E[m];
+                for (i = 0; i < dim; ++i) {
+                    double qr = 0.0, qi = 0.0;
+                    for (j = 0; j < dim; ++j) {
+                        const double hrr = hmax == 0.0 ? 0.0 : hr[i * dim + j] * fh, hii = hmax == 0.0 ? 0.0 : hi[i * dim + j] * fh;
+                        const double srr = sr[i * dim + j] * fe, sii = si[i * dim + j] * fe;
+                        qr += (hrr - srr) * xr[j] - (hii - sii) * xi[j];
+                        qi += (hrr - srr) * xi[j] + (hii - sii) * xr[j];
+                    }
+                    nr += qr * qr + qi * qi;
                 }
-                nr += qr * qr + qi * qi;
+                nr = sqrt(nr) * (qs / (fabs(E[m]) > 1.0 ? fabs(E[m]) : 1.0));
             }
-            nr = sqrt(nr) / (fabs(E[m]) > 1.0 ? fabs(E[m]) : 1.0);
-            if (isfinite(nr) && nr > res) res = nr; /* Trap #32: isfinite before the max */
-            else if (!isfinite(nr)) res = HUGE_VAL;
+            if (!isfinite(nr)) goto done; /* Trap #32: a non-finite residual is HYQ_E_NUMERIC, never error = +Inf */
+            if (nr > res) res = nr;
         }
         if (resid_out) *resid_out = res;
     }
@@ -527,8 +537,21 @@ static int ex_model_solve(ex_model *m, double sv_tol) {
             }
             m->g[t->u] += t->mat ? w : -m->E[c] * w;
         }
-        for (k = 0; k < m->nq_meas; ++k) var += m->g[k] * m->g[k] * m->qv[k];
-        m->sigma[c] = isfinite(var) && var > 0.0 ? sqrt(var) : 0.0;
+        { /* sigma = || (g_k sqrt(qv_k))_k ||_2 as a scaled 2-norm: no term is squared at raw magnitude (Trap #30),
+             and a non-finite sigma is an error, never a silent 0 (Trap #32) */
+            double tmax = 0.0, sigma;
+            for (k = 0; k < m->nq_meas; ++k) {
+                const double tk = fabs(m->g[k]) * sqrt(m->qv[k]);
+                if (!isfinite(tk)) return HYQ_E_NUMERIC;
+                if (tk > tmax) tmax = tk;
+            }
+            if (tmax > 0.0) {
+                for (k = 0; k < m->nq_meas; ++k) { const double r_ = fabs(m->g[k]) * sqrt(m->qv[k]) / tmax; var += r_ * r_; }
+                sigma = tmax * sqrt(var);
+            } else sigma = 0.0;
+            if (!isfinite(sigma)) return HYQ_E_NUMERIC;
+            m->sigma[c] = sigma;
+        }
     }
     m->solved = 1;
     return HYQ_OK;

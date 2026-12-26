@@ -296,6 +296,8 @@ class VQD(Algorithm):
                 raise ValueError("optimizers needs exactly n_states = %d HyqOpt objects" % K)
             if any(x.n != npar for x in opts):
                 raise ValueError("every optimizer must have nparams = %d (the ansatz)" % npar)
+            if len({id(x) for x in opts}) != K or len({_addr(x.ptr) for x in opts}) != K:
+                raise ValueError("optimizers must be distinct: one borrowed HyqOpt per state")
             oarr = (_P(_abi.HyqOpt) * K)(*[x.ptr for x in opts])
             deps = tuple(opts)
         super().__init__(lib.hyq_vqd_new(ap, H.ptr, oarr, byref(o)), "hyq_vqd_new",
@@ -309,6 +311,11 @@ class VQD(Algorithm):
         if rc < 0:
             raise HyqError(rc, "hyq_vqd_max_overlap failed")
         return v.value
+
+
+def _addr(p) -> int:
+    """Address behind a ctypes pointer (0 for NULL)."""
+    return ctypes.cast(p, ctypes.c_void_p).value or 0
 
 
 class SSVQE(Algorithm):
