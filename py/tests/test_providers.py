@@ -1190,9 +1190,48 @@ def gate_7(sim, hw, tmp: Path) -> None:
         su, sd = hp.slice_physical_readout(cal, (q for q in (3, 1)))
         check(su == [0.04, 0.02] and sd == [0.08, 0.06], "M3: generator layout sliced (got %s %s)" % (su, sd))
 
+    # ---- RE-AUDIT #1 BLOCKER-NEW-1: IBM Heron redacts frequency = 0 (FakeTorino); zero durations
+    def blocker_new_1():
+        from hyq import CalBundle
+        from hyq.backends import NoisySim
+        td0 = synth_target()
+        for qp in td0["qubit_properties"]:
+            qp["frequency"] = 0.0  # ibm_torino Target: frequency redacted to 0 on every qubit
+        for name in ("sx", "x"):
+            for e in td0["operations"][name].values():
+                e["duration"] = 0.0
+        for e in td0["operations"]["cz"].values():
+            e["duration"] = 0.0
+        for schema, src in (("target", td0), ("properties", synth_props(td0))):
+            norm0 = fic.normalize_target(src) if schema == "target" else fic.normalize_props(src)
+            hw0, _m = fic.build_hardware(norm0, "torino_like", 6)
+            check("freq_ghz" not in hw0, "B-NEW-1 %s: redacted frequency 0 -> freq_ghz omitted" % schema)
+            check(all(v > 0 for v in hw0["t1"]) and all(v > 0 for v in hw0["t2"]),
+                  "B-NEW-1 %s: zero gate durations -> defaults (t1 %s, t2 %s)" % (schema, hw0["t1"][:2], hw0["t2"][:2]))
+            path = tmp / ("torino_%s.json" % schema)
+            path.write_text(json.dumps(hw0), encoding="utf-8")
+            cb = CalBundle.from_file(str(path))
+            check(cb is not None, "B-NEW-1 %s: CalBundle.from_file loads" % schema)
+            h0 = Hardware(hw0)
+            with Compiler(h0) as comp0, NoisySim(h0, comp0, seed=3, cp_policy=_abi.HYQ_CP_STRICT) as ns0:
+                cts0, _f, _c = ns0.eval_counts(bell, shots=200)
+                check(sum(cts0.values()) == 200, "B-NEW-1 %s: Compiler + NoisySim (CP strict) run" % schema)
+        mixed = synth_target()
+        mixed["qubit_properties"][20]["frequency"] = 0.0
+        hwm, mm = fic.build_hardware(fic.normalize_target(mixed), "mixed", 27 - 4)
+        check(("freq_ghz" in hwm) == (20 not in mm["physical_qubit_map"]),
+              "B-NEW-1: one redacted frequency in the subgraph drops freq_ghz, never writes a 0")
+        # NB-NEW-1: a generator layout is read once (same digest and planner layout as the tuple)
+        tg = hp.MockCloudTransport(sim, poll_ticks_before_ready=0)
+        a_t = make_adapter(tg, layout=(1, 0), nphysical=2)
+        a_g = make_adapter(tg, layout=(q for q in (1, 0)), nphysical=2)
+        check(a_g.options_digest == a_t.options_digest, "NB-NEW-1: generator layout digest == tuple digest")
+        cg, _f, _c = a_g.eval_counts(bell, shots=50)
+        check(sum(cg.values()) == 50 and a_g.last_layouts == [(1, 0)], "NB-NEW-1: generator layout used (%s)" % a_g.last_layouts)
+
     for name, fn in (("blocker_1", blocker_1), ("blocker_2", blocker_2), ("blocker_3", blocker_3),
                      ("blocker_4", blocker_4), ("blocker_5", blocker_5), ("medium_1", medium_1), ("medium_2", medium_2),
-                     ("medium_3", medium_3)):
+                     ("medium_3", medium_3), ("blocker_new_1", blocker_new_1)):
         try:
             fn()
         except (Exception, SystemExit) as e:  # noqa: BLE001 - an unexpected exception is a failed regression

@@ -481,6 +481,7 @@ class CloudQpuAdapter(PythonQpuBackend):
         self.max_backoff_s = _nonneg("max_backoff_s", max_backoff_s)
         self.sleep_fn = sleep_fn
         self._rng = random.Random(_abi.check_int("seed", seed, 0, (1 << 64) - 1))
+        layout = None if layout is None else tuple(layout)  # a generator is read once (digest + planner)
         digest = options_sha256({"provider_options": opts, "layout": None if layout is None else list(layout),
                                  "nphysical": nphysical, "compiled": compiler is not None, "keep_rzz": keep_rzz,
                                  "expectations": bool(self.use_expectations)})

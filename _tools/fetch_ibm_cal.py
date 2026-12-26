@@ -401,7 +401,7 @@ def build_hardware(norm, device_name, max_qubits, max_readout_error=0.2, max_1q_
             _rank, _name, err, length = good_edges[(u, v)]
             pairs += [idx[u], idx[v]]
             eps2.append(err)
-            t2.append(length if length is not None else 0.08)
+            t2.append(length if _pos(length) else 0.08)
     used2q = sorted({good_edges[e][1] for e in good_edges if e[0] in idx and e[1] in idx} - {"RZZ"})
     native = sorted({"RZ", "SX", "X"} | set(used2q or ["CZ"]) | ({"RZZ"} if "RZZ" in offered else set()))
     hw = {
@@ -411,13 +411,13 @@ def build_hardware(norm, device_name, max_qubits, max_readout_error=0.2, max_1q_
         "native_mask": mask_for(native),
         "virtual_rz": 1,
         "temperature_k": 0.0,
-        "freq_ghz": [Q[q]["freq"] for q in sub] if all(Q[q]["freq"] is not None for q in sub) else None,
+        "freq_ghz": [Q[q]["freq"] for q in sub] if all(_pos(Q[q]["freq"]) for q in sub) else None,  # Heron redacts 0
         "nqubits": len(sub),
         "npairs": len(eps2),
         "T1": [round(Q[q]["T1"], 4) for q in sub],
         "T2": [round(Q[q]["T2"], 4) for q in sub],
         "eps1": [q1[q][1] for q in sub],
-        "t1": [q1[q][2] if q1[q][2] is not None else 0.036 for q in sub],
+        "t1": [q1[q][2] if _pos(q1[q][2]) else 0.036 for q in sub],
         "ro_u": [Q[q]["ro_u"] if Q[q]["ro_u"] is not None else Q[q]["ro"] for q in sub],
         "ro_d": [Q[q]["ro_d"] if Q[q]["ro_d"] is not None else Q[q]["ro"] for q in sub],
         "pairs": pairs,
