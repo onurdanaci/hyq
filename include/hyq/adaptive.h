@@ -117,12 +117,14 @@ hyq_alg *hyq_qng_new         (const hyq_circuit *ansatz, const hyq_observable *H
                               const hyq_qng_options *opts);
 hyq_alg *hyq_varqite_new     (const hyq_circuit *ansatz, const hyq_observable *H, const double *theta0,
                               const hyq_qng_options *opts);
-/* ref_circuit parameter-free (n <= 62); pool [pool_size >= 1] of commuting-term Hermitian Pauli sums. */
+/* ref_circuit parameter-free (n <= 62); pool [pool_size >= 1] of commuting-term Hermitian Pauli sums
+   (non-identity terms, each coefficient c != 0 with 2c finite). */
 hyq_alg *hyq_shadow_adapt_new(const hyq_circuit *ref_circuit, const hyq_observable *H,
                               const hyq_observable *pool, size_t pool_size,
                               const hyq_shadow_adapt_options *opts);
 
-/* Energies E_0 .. E_K at every accepted iterate (borrowed, valid until destroy). HYQ_E_ARG if alg is not a
+/* Energies E_0 .. E_K at every accepted iterate (borrowed, valid until the next feed or destroy: the array
+   grows by realloc). HYQ_E_ARG if alg is not a
    QNG / VarQITE object. */
 int hyq_qng_trajectory(const hyq_alg *alg, size_t *nsteps_out, const double **energies_out);
 /* Owned copy of the current ADAPT circuit (ref + appended rotations; nparams = appended count); free with

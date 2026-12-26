@@ -243,6 +243,8 @@ static int qn_overlap_setup(qn_t *s) {
     return HYQ_OK;
 }
 
+static const hyq_result qn_no_result;
+
 static int qn_overlap_value(const qn_t *s, const hyq_result *r, double *F) {
     if (r->status < 0) return r->status;
     if (!s->ov_counts) {
@@ -250,17 +252,23 @@ static int qn_overlap_value(const qn_t *s, const hyq_result *r, double *F) {
         *F = r->mean[0];
         return HYQ_OK;
     }
-    if (s->mode == 2) { double v = 0.0; return hyq_prim_destructive_swap_parity(s->nq, r->nkeys, r->keys, r->counts, F, &v); }
-    {
+    { /* Traps #19 / #31: validate the whole COUNTS reply before reading it; a malformed one is a backend fault */
+        const unsigned nbits = (s->mode == 2) ? 2u * (unsigned)s->nq : (unsigned)s->nq;
+        const uint64_t km = nbits >= 64 ? ~0ULL : ((1ULL << nbits) - 1ULL);
         size_t q; uint64_t tot = 0, c0 = 0;
-        if (r->nkeys && (!r->keys || !r->counts)) return HYQ_E_NUMERIC;
+        if (r->nkeys == 0 || !r->keys || !r->counts) return HYQ_E_BACKEND;
         for (q = 0; q < r->nkeys; ++q) {
-            if (q > 0 && !(r->keys[q] > r->keys[q - 1])) return HYQ_E_NUMERIC;
-            if (r->counts[q] > UINT64_MAX - tot) return HYQ_E_NUMERIC;
+            if ((r->keys[q] & ~km) != 0) return HYQ_E_BACKEND;
+            if (q > 0 && !(r->keys[q] > r->keys[q - 1])) return HYQ_E_BACKEND;
+            if (r->counts[q] == 0 || r->counts[q] > UINT64_MAX - tot) return HYQ_E_BACKEND;
             tot += r->counts[q];
             if (r->keys[q] == 0) c0 = r->counts[q];
         }
-        if (tot != s->mshots || tot == 0) return HYQ_E_NUMERIC;
+        if (tot != s->mshots) return HYQ_E_BACKEND;
+        if (s->mode == 2) {
+            double v = 0.0;
+            return hyq_prim_destructive_swap_parity(s->nq, r->nkeys, r->keys, r->counts, F, &v) < 0 ? HYQ_E_BACKEND : HYQ_OK;
+        }
         *F = (double)c0 / (double)tot;
         return HYQ_OK;
     }
@@ -372,15 +380,18 @@ static int qn_build(qn_t *s) {
     hyq_item *I;
     double *tp;
     size_t u, v, b;
-    if (ni > s->icap) {
-        hyq_item *p = (hyq_item *)realloc(s->items, ni * sizeof(hyq_item));
+    /* at least one slot each, so U == 0 with H = c0 I never offsets a NULL pointer */
+    if (!s->items || ni > s->icap) {
+        const size_t cap = ni ? ni : 1;
+        hyq_item *p = (hyq_item *)realloc(s->items, cap * sizeof(hyq_item));
         if (!p) return HYQ_E_MEMORY;
-        s->items = p; s->icap = ni;
+        s->items = p; s->icap = cap;
     }
-    if (nt > s->ithcap) {
-        double *p = (double *)realloc(s->ithetas, nt * sizeof(double));
+    if (!s->ithetas || nt > s->ithcap) {
+        const size_t cap = nt ? nt : 1;
+        double *p = (double *)realloc(s->ithetas, cap * sizeof(double));
         if (!p) return HYQ_E_MEMORY;
-        s->ithetas = p; s->ithcap = nt;
+        s->ithetas = p; s->ithcap = cap;
     }
     qn_thu(s, s->th_try, s->thu);
     for (u = 0; u < U; ++u) if (!isfinite(s->thu[u])) return HYQ_E_NUMERIC; /* Trap #48 */
@@ -534,7 +545,7 @@ static int qn_feed(void *self, const hyq_reply *rep) {
             return qn_fail(s, rep->results[it].status, msg);
         }
     s->awaiting = 0;
-    R = rep->results;
+    R = rep->nitems ? rep->results : &qn_no_result; /* an empty reply has results == NULL: never offset it */
     if ((rc = hyq__ex_hplan_sum(&s->hp, R, &E, &V, &s->flags)) < 0) return qn_fail(s, rc, "missing or non-finite energy");
     R += ne;
     /* monotonic guard: reject and halve before using the rest of the batch */
@@ -632,7 +643,7 @@ static int qn_report(void *self, hyq_report *out) {
     qn_t *s = (qn_t *)self;
     if (!out) return HYQ_E_ARG;
     if (s->phase == QN_FAILED) return s->status;
-    s->vals[0] = s->E_cur;
+    s->vals[0] = s->have_cur ? s->E_cur : NAN; /* no energy before the first feed, as hyq_vqe */
     memcpy(s->vals + 1, s->th, (size_t)s->P * sizeof(double));
     s->rep.nvalues = 1 + (size_t)s->P; s->rep.values = s->vals;
     s->rep.converged = s->phase == QN_DONE && (s->kind == QN_VARQITE || s->ginf <= s->gtol) ? 1 : 0;

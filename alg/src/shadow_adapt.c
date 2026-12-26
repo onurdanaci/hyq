@@ -289,6 +289,19 @@ static int sa_finish_shadow(sa_t *s) {
     return sa_select(s, Eh);
 }
 
+/* Trap #48: every bound angle of every forwarded item must be finite (scale * theta can overflow inside the
+   inner optimizer even when each factor is finite). */
+static int sa_req_finite(const hyq_request *r) {
+    size_t i;
+    if (!r || (r->nitems && !r->items)) return 0;
+    for (i = 0; i < r->nitems; ++i) {
+        const hyq_item *it = &r->items[i];
+        if (!it->circuit || !hyq__ex_angles_finite(it->circuit, it->theta)) return 0;
+        if (it->tail && !hyq__ex_angles_finite(it->tail, it->theta)) return 0;
+    }
+    return 1;
+}
+
 static int sa_next(void *self, const hyq_request **out) {
     sa_t *s = (sa_t *)self;
     int guard;
@@ -301,13 +314,19 @@ static int sa_next(void *self, const hyq_request **out) {
         if (s->phase == SA_SCREEN) {
             if (s->o.use_exact_gradients) { s->xawait = 1; *out = &s->xreq; return HYQ_NEED_DATA; }
             rc = s->coll->next(s->coll->self, out);
-            if (rc == HYQ_NEED_DATA) return rc;
+            if (rc == HYQ_NEED_DATA) {
+                if (!sa_req_finite(*out)) { *out = NULL; return sa_fail(s, HYQ_E_NUMERIC, "non-finite bound angle in a shadow request (Trap #48)"); }
+                return rc;
+            }
             if (rc != HYQ_DONE) { *out = NULL; return sa_fail_inner(s, rc < 0 ? rc : HYQ_E_BACKEND, "shadow collector", s->coll); }
             *out = NULL;
             if ((rc = sa_finish_shadow(s)) < 0) return rc;
         } else { /* SA_INNER */
             rc = s->inner->next(s->inner->self, out);
-            if (rc == HYQ_NEED_DATA) return rc;
+            if (rc == HYQ_NEED_DATA) {
+                if (!sa_req_finite(*out)) { *out = NULL; return sa_fail(s, HYQ_E_NUMERIC, "non-finite bound angle in an inner request (Trap #48)"); }
+                return rc;
+            }
             if (rc != HYQ_DONE) { *out = NULL; return sa_fail_inner(s, rc < 0 ? rc : HYQ_E_BACKEND, "inner optimizer", s->inner); }
             *out = NULL;
             if ((rc = sa_finish_inner(s)) < 0) return rc;
@@ -443,7 +462,7 @@ hyq_alg *hyq_shadow_adapt_new(const hyq_circuit *ref_circuit, const hyq_observab
         if (!A->terms || A->nterms == 0) goto fail;
         for (t = 0; t < A->nterms; ++t) {
             const uint64_t m = A->terms[t].x | A->terms[t].z;
-            if (m == 0 || (m & ~qm) != 0 || !isfinite(A->terms[t].coeff) || A->terms[t].coeff == 0.0) goto fail;
+            if (m == 0 || (m & ~qm) != 0 || !isfinite(2.0 * A->terms[t].coeff) || A->terms[t].coeff == 0.0) goto fail; /* Trap #48 */
             for (u = 0; u < t; ++u) {
                 uint64_t xx, zz;
                 if (hyq__ex_pmul(A->terms[t].x, A->terms[t].z, A->terms[u].x, A->terms[u].z, &xx, &zz) & 1) goto fail; /* non-commuting */

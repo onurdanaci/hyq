@@ -933,8 +933,10 @@ static void test_validation(void) {
     { hyq_pauli nc[2] = {{1, 0, 1.0}, {0, 1, 1.0}}; hyq_observable bad = {2, nc}; CHECK(hyq_shadow_adapt_new(&REF, &HJ, &bad, 1, &so) == NULL, "non-commuting pool terms"); }
     { hyq_pauli id = {0, 0, 1.0}; hyq_observable bad = {1, &id}; CHECK(hyq_shadow_adapt_new(&REF, &HJ, &bad, 1, &so) == NULL, "identity pool term"); }
     { hyq_pauli zc = {1, 0, 0.0}; hyq_observable bad = {1, &zc}; CHECK(hyq_shadow_adapt_new(&REF, &HJ, &bad, 1, &so) == NULL, "zero pool coefficient"); }
-    { hyq_pauli big = {1, 0, 1e308}, hz = {0, 1, 10.0}; hyq_observable bad = {1, &big}, Hz = {1, &hz};
+    { hyq_pauli big = {1, 0, 5e307}, hz = {0, 1, 10.0}; hyq_observable bad = {1, &big}, Hz = {1, &hz};
       CHECK(hyq_shadow_adapt_new(&REF, &Hz, &bad, 1, &so) == NULL, "commutator coefficient overflow (Trap #48)"); }
+    { hyq_pauli big = {2, 0, 1.5e308}, hz = {0, 1, -1e-5}; hyq_observable bad = {1, &big}, Hz = {1, &hz};
+      CHECK(hyq_shadow_adapt_new(&REF, &Hz, &bad, 1, &so) == NULL, "pool coefficient with 2 * c overflowing refused (Trap #48)"); }
     { hyq_circuit r2 = REF; r2.nparams = 1; CHECK(hyq_shadow_adapt_new(&r2, &HJ, PL, 20, &so) == NULL, "parametrized ref refused"); }
     so.mom_k = 2000; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "mom_k > S"); hyq_shadow_adapt_options_init(&so);
     so.fold = 2; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "even fold"); hyq_shadow_adapt_options_init(&so);
@@ -958,12 +960,168 @@ static void test_validation(void) {
     }
 }
 
+/* ================================================================== Re-Strike #1 regressions (Carbon b990bf1) */
+/* Scripted backend: AVERAGES items on 1-qubit circuits get the next energy from E_tab, AVERAGES items on wider
+   circuits (overlap circuits) the next fidelity from F_tab; COUNTS items get the reply selected by cmode. */
+typedef struct {
+    hyq_backend base;
+    const double *E_tab, *F_tab;
+    size_t nE, nF, iE, iF;
+    int cmode;          /* 0 valid, 1 key out of range, 2 zero count, 3 total != shots, 4 descending, 5 empty */
+    unsigned cbits;     /* register width of the COUNTS reply */
+    double mv[256];
+    uint64_t keys[256][2], cnts[256][2];
+    hyq_result res[256];
+    hyq_reply rep;
+} sc_be;
+static int sc_run(void *self, const hyq_request *req, const hyq_reply **out) {
+    sc_be *b = (sc_be *)self;
+    size_t i;
+    if (req->nitems > 256) return HYQ_E_ARG;
+    memset(&b->rep, 0, sizeof(b->rep));
+    b->iE = b->iF = 0;
+    for (i = 0; i < req->nitems; ++i) {
+        const hyq_item *it = &req->items[i];
+        hyq_result *r = &b->res[i];
+        memset(r, 0, sizeof(*r));
+        if (it->kind == HYQ_COUNTS) {
+            const uint64_t sh = it->shots;
+            b->keys[i][0] = 0; b->keys[i][1] = 1; b->cnts[i][0] = sh - 10; b->cnts[i][1] = 10;
+            r->nkeys = 2; r->keys = b->keys[i]; r->counts = b->cnts[i];
+            if (b->cmode == 1) b->keys[i][1] = 1ULL << b->cbits;
+            if (b->cmode == 2) { b->cnts[i][0] = sh; b->cnts[i][1] = 0; }
+            if (b->cmode == 3) b->cnts[i][0] = sh - 11;
+            if (b->cmode == 4) { b->keys[i][0] = 1; b->keys[i][1] = 0; }
+            if (b->cmode == 5) { r->nkeys = 0; r->keys = NULL; r->counts = NULL; }
+        } else {
+            if (it->circuit->nqubits == 1) b->mv[i] = b->E_tab[b->iE++ % b->nE];
+            else b->mv[i] = b->F_tab[b->iF++ % b->nF];
+            r->mean = &b->mv[i]; r->flags = HYQ_FLAG_EXACT;
+        }
+    }
+    b->rep.request_id = req->id; b->rep.nitems = req->nitems; b->rep.results = b->res;
+    *out = &b->rep;
+    return HYQ_OK;
+}
+static const char *sc_err(void *self) { (void)self; return "scripted"; }
+static void sc_init(sc_be *b, const double *E, size_t nE, const double *F, size_t nF) {
+    memset(b, 0, sizeof(*b));
+    b->base.abi = HYQ_ABI; b->base.self = b; b->base.run = sc_run; b->base.error = sc_err; b->base.destroy = cb_destroy;
+    b->E_tab = E; b->nE = nE; b->F_tab = F; b->nF = nF;
+}
+
+static void test_restrike1(void) {
+    /* 1 qubit, two untied occurrences RY(t0) RX(t1); H = Z0 (one exact AVERAGES group) */
+    hyq_op ops[2];
+    hyq_circuit c;
+    hyq_pauli hz = {0, 1, 1.0};
+    hyq_observable H = {1, &hz};
+    const double th0[2] = {0.3, -0.2};
+    /* energies per batch: E, E(+pi/2 e0), E(-pi/2 e0), E(+pi/2 e1), E(-pi/2 e1) -> grad (0.3, -0.1) */
+    static const double Et[5] = {0.0, 0.3, -0.3, -0.1, 0.1};
+    /* fidelities: F_0, F_1 (diag), then ++ +- -+ -- for (0,1) -> metric [[0.1, 0.2], [0.2, 0.1]], eigenvalues 0.3, -0.1 */
+    static const double Ft[6] = {0.6, 0.6, 0.0, 0.8, 0.8, 0.0};
+    const double lam = 0.05, eta = 0.1, gr[2] = {0.3, -0.1}, gm[4] = {0.1, 0.2, 0.2, 0.1};
+    int clip;
+    ops[0] = mk1(HYQ_RY, 0, A_(0, 1.0, 0.0)); ops[1] = mk1(HYQ_RX, 0, A_(1, 1.0, 0.0));
+    c.id = 0x23C0001; c.nqubits = 1; c.nparams = 2; c.nops = 2; c.ops = ops;
+    for (clip = 0; clip < 2; ++clip) { /* MEDIUM-01: clip_psd on an indefinite metric */
+        sc_be sb; hyq_qng_options o; hyq_report rep; hyq_alg *a; double want[2], d[2];
+        const double *mg = NULL, *mgr = NULL; size_t np = 0; int rc;
+        sc_init(&sb, Et, 5, Ft, 6);
+        hyq_qng_options_init(&o);
+        o.metric_kind = HYQ_METRIC_FULL; o.overlap_mode = 3; o.reg_lambda = lam; o.step_size = eta; o.max_steps = 1;
+        o.grad_tol = 0.0; o.clip_psd = clip;
+        a = hyq_qng_new(&c, &H, th0, &o);
+        rc = run_on(a, &sb.base, &rep);
+        CHECK(rc == HYQ_OK && rep.nvalues == 3, "clip_psd=%d scripted run rc %d", clip, rc);
+        if (rc != HYQ_OK) { if (a) a->destroy(a->self); continue; }
+        CHECK(hyq__qng_last(a, &np, &mg, &mgr) == HYQ_OK && np == 2 && maxdiff(mg, gm, 4) < 1e-15 && maxdiff(mgr, gr, 2) < 1e-15,
+              "clip_psd=%d: scripted metric [[0.1,0.2],[0.2,0.1]] and gradient (0.3,-0.1)", clip);
+        if (clip) { /* eigenpairs (0.3, (1,1)/sqrt2) and (-0.1 -> 0, (1,-1)/sqrt2) */
+            const double w1 = (gr[0] + gr[1]) / 2.0 / (0.3 + lam), w2 = (gr[0] - gr[1]) / 2.0 / (0.0 + lam);
+            d[0] = w1 + w2; d[1] = w1 - w2;
+        } else solve_lin(2, gm, lam, gr, d);
+        want[0] = th0[0] - eta * d[0]; want[1] = th0[1] - eta * d[1];
+        CHECK(maxdiff(rep.values + 1, want, 2) < 1e-12, "clip_psd=%d: theta_1 max |diff| %.3e (want %.6f, %.6f)", clip,
+              maxdiff(rep.values + 1, want, 2), want[0], want[1]);
+        a->destroy(a->self);
+    }
+    { /* clip_psd = 0 and = 1 must disagree here: the negative mode flips sign */
+        const double w1 = 0.1 / 0.35;
+        CHECK(fabs((w1 + 4.0) - (w1 - 4.0)) > 1.0, "clip_psd test is discriminating");
+    }
+    { /* BLOCKER-01: U == 0 (no parametrized slot) with H = c0 I: zero-item request, no NULL offset under UBSan */
+        hyq_op k[1]; hyq_circuit c0; hyq_pauli id = {0, 0, 0.75}; hyq_observable Hi = {1, &id};
+        int mk_;
+        k[0] = mk1(HYQ_RX, 0, K_(0.4));
+        c0.id = 0x23C0002; c0.nqubits = 1; c0.nparams = 1; c0.nops = 1; c0.ops = k;
+        for (mk_ = 1; mk_ <= 3; ++mk_) {
+            hyq_report rep; double t1 = 0.1;
+            hyq_alg *a = mk_qng(&c0, &Hi, &t1, mk_, 1, 1e-3, 0.1, 3, 0.0, 0, 0);
+            int rc = run_on(a, g_be, &rep);
+            CHECK(rc == HYQ_OK && rep.nvalues == 2 && fabs(rep.values[0] - 0.75) < 1e-15 && rep.values[1] == 0.1,
+                  "U == 0, H = 0.75 I, metric %d: rc %d", mk_, rc);
+            if (a) a->destroy(a->self);
+        }
+        {
+            hyq_qng_options o; hyq_alg *a; hyq_report rep; double t1 = 0.1;
+            hyq_qng_options_init(&o);
+            a = hyq_varqite_new(&c0, &Hi, &t1, &o);
+            CHECK(a && a->report(a->self, &rep) == HYQ_OK && rep.values[0] != rep.values[0], "report before the first feed: E is NaN");
+            CHECK(run_on(a, g_be, &rep) == HYQ_OK && fabs(rep.values[0] - 0.75) < 1e-15, "VarQITE U == 0, H = 0.75 I");
+            if (a) a->destroy(a->self);
+        }
+    }
+    { /* BLOCKER-03: malformed COUNTS overlap replies are backend faults (Traps #19 / #31) */
+        static const char *nm[6] = {"valid", "key out of range", "zero count", "total != shots", "descending keys", "empty"};
+        int mode;
+        for (mode = 1; mode <= 2; ++mode) {
+            int cm;
+            for (cm = 0; cm < 6; ++cm) {
+                sc_be sb; hyq_report rep; hyq_alg *a; int rc;
+                sc_init(&sb, Et, 5, Ft, 6);
+                sb.cmode = cm; sb.cbits = mode == 2 ? 2u : 1u;
+                a = mk_qng(&c, &H, th0, HYQ_METRIC_DIAG, mode, 1e-3, 0.01, 1, 0.0, 0, 200);
+                rc = a ? hyq_run(a, &sb.base, NULL, NULL) : -99;
+                if (cm == 0) CHECK(rc == HYQ_OK, "overlap mode %d COUNTS %s: rc %d", mode, nm[cm], rc);
+                else CHECK(rc == HYQ_E_BACKEND, "overlap mode %d COUNTS %s -> HYQ_E_BACKEND (rc %d)", mode, nm[cm], rc);
+                if (a) { if (cm == 0) CHECK(a->report(a->self, &rep) == HYQ_OK, "overlap mode %d report", mode); a->destroy(a->self); }
+            }
+        }
+    }
+    { /* BLOCKER-02: scale * theta overflowing inside the inner optimizer is HYQ_E_NUMERIC, never HYQ_OK */
+        hyq_op r0[1]; hyq_circuit ref; hyq_pauli py = {1, 1, 5e307}, hz2 = {0, 1, -1e-5};
+        hyq_observable pool = {1, &py}, Hz = {1, &hz2};
+        hyq_shadow_adapt_options so; hyq_alg *a; int rc, k;
+        r0[0] = mk1(HYQ_RY, 0, K_(0.3)); /* <X> != 0 so the commutator gradient is non-zero */
+        ref.id = 0x23C0003; ref.nqubits = 1; ref.nparams = 0; ref.nops = 1; ref.ops = r0;
+        for (k = 0; k < 2; ++k) {
+            hyq_shadow_adapt_options_init(&so);
+            so.use_exact_gradients = 1; so.max_ops = 2; so.inner_rhobeg = 4.0; so.grad_tol = 0.0;
+            so.inner_shots_per_group = 1000; /* sampled: a NaN angle collapses the shots to a finite energy */
+            so.inner_opt_kind = k ? HYQ_ADAPT_INNER_SPSA : HYQ_ADAPT_INNER_COBYLA;
+            a = hyq_shadow_adapt_new(&ref, &Hz, &pool, 1, &so);
+            CHECK(a != NULL, "ADAPT with pool coefficient 5e307 constructed (2c finite)");
+            rc = a ? hyq_run(a, g_be, NULL, NULL) : -99;
+            if (!k) CHECK(rc == HYQ_E_NUMERIC, "inner COBYLA (rhobeg 4): 5e307 * theta overflow -> HYQ_E_NUMERIC (rc %d)", rc);
+            else { /* SPSA probes with its own small perturbation: either the overflow is caught or every output is finite */
+                hyq_report rep; size_t q; int fin = 1;
+                if (rc == HYQ_OK && a->report(a->self, &rep) == HYQ_OK) for (q = 0; q < rep.nvalues; ++q) fin &= isfinite(rep.values[q]) != 0;
+                CHECK(rc == HYQ_E_NUMERIC || (rc == HYQ_OK && fin), "inner SPSA: E_NUMERIC or all-finite HYQ_OK (rc %d)", rc);
+            }
+            if (a) a->destroy(a->self);
+        }
+    }
+}
+
 int main(void) {
     g_be = hyq_ref_statevector_new(7);
     test_gate1();
     test_gate2();
     test_gate3();
     test_validation();
+    test_restrike1();
     g_be->destroy(g_be->self);
     printf("%s: %ld checks, %d failures\n", g_fail ? "FAIL" : "PASS", g_checks, g_fail);
     return g_fail ? 1 : 0;
