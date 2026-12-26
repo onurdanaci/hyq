@@ -1,0 +1,10 @@
+{
+  "run_id": "20261226T080010Z-laptop-02-adaptive-laptop02",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r023c-alg-qng-adapt",
+  "commit": "79bea4c",
+  "exit_code": 0,
+  "elapsed_seconds": 64.794,
+  "command": "HYQ_ASAN=1 sh ~/hyq_work/r023c_gates.sh /opt/homebrew/bin/python3.12"
+}

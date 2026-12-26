@@ -79,7 +79,8 @@ The gate requires max |z| < 3.5 and rms z in (0.5, 1.5). Every row passes.
 | Air: `make test` plus full CMake ctest (20/20, `alg_excited_kill_gate`; 11 exported r023b symbols) | `20261225T222413Z-local-excited-make-ctest-air` | a84380e | pass |
 | laptop-01 (CUDA sm_86 build; C at O2, UBSan, gcc ASan+UBSan+LSan; py 3.10 with GPU parity 8.2e-12; ctest `-R excited`) | `20261225T222049Z-laptop-01-excited-laptop01` | a84380e | pass |
 | laptop-01: Python kill gate against an ASan+UBSan libhyq (LD_PRELOAD) | `20261225T221805Z-laptop-01-excited-pyasan-laptop01` | a84380e | pass (153/0) |
-| **laptop-02 (Darwin ASan+UBSan)** | none | — | **NOT RUN: host offline in Tailscale ("offline", ssh timeout) since 22:12Z** |
+| laptop-02 (macOS arm64, Apple clang; C at O2, UBSan, ASan+UBSan 105/0 each; py 3.12 153/0; test_primitives, test_ansatz; boundaries; links) | `20261226T080148Z-laptop-02-excited-laptop02` | 79bea4c (r023b code unchanged since a84380e) | pass |
+| laptop-02: Python kill gate against an ASan+UBSan libhyq (DYLD_INSERT_LIBRARIES, non-SIP uv CPython 3.12.16) | `20261226T080217Z-laptop-02-excited-pyasan-laptop02` | 79bea4c | pass (153/0, no sanitizer report) |
 
 **Records that are history, not evidence:**
 - `20261225T221304Z-laptop-01-excited-laptop01` (on 893169f) is a fail record. It caught the SSVQE seed fragility and the GPU-parity design flaw (D5, D6).
@@ -147,7 +148,6 @@ The gate requires max |z| < 3.5 and rms z in (0.5, 1.5). Every row passes.
 
 ## NOT tested
 
-- **Darwin ASan+UBSan (laptop-02):** pending, because the host is offline. This is the one open kill-gate-4 leg.
 - **Noisy or mitigated backends:** no NoisySim, ZNE or readout-fix composition with QSE / NO-QKD / VQD, and no real QPU.
 - **Scale:** subspace physics beyond 4 qubits; GEVP dimension beyond 16 in tests.
 - **Overlap limits:** the sampled ADJOINT path for n > 12; DESTRUCTIVE_SWAP COUNTS for n > 6.

@@ -141,7 +141,8 @@ See D2 for why the gate uses the scaled ansatz.
 | laptop-01: Python 3.10 on the CUDA build, incl. GPU parity (QNG FULL / BLOCK_DIAG step, VarQITE, exact ADAPT with inner QNG, GpuNoiselessSim vs NoiselessSim) | 90/0, worst \|d\| 4.3e-15 | same |
 | laptop-01: neighbouring suites; ctest `-R adaptive` | pass | same |
 | laptop-01: Python against an ASan+UBSan libhyq (LD_PRELOAD libasan) | 88/0, no sanitizer report | `runs/20261225T231338Z-laptop-01-adaptive-pyasan-laptop01` |
-| **laptop-02 (macOS, Apple clang 21, ASan+UBSan)** | **PENDING: host offline** (ssh timeout; Tailscale relay rx 0 since 2026-12-25 22:12Z) | — |
+| laptop-02 (macOS arm64, Apple clang): C at O2, UBSan, ASan+UBSan; py 3.12; neighbouring suites; boundaries; links | 233/0 (all three); 88/0; 153 / 151 / 141, 0 failures | `runs/20261226T080010Z-laptop-02-adaptive-laptop02` (on 79bea4c; r023c code unchanged since 406959c) |
+| laptop-02: Python against an ASan+UBSan libhyq (DYLD_INSERT_LIBRARIES, non-SIP uv CPython 3.12.16) | 88/0, no sanitizer report | `runs/20261226T080120Z-laptop-02-adaptive-pyasan-laptop02` |
 
 **History:** `runs/20261225T230819Z-laptop-01-adaptive-laptop01` (fail, on `aafb973`). gcc 11 rejected two `x * y ? a : b` allocation sizes (`-Werror=int-in-bool-context`, which the Air's clang accepts) and a misleading-indentation line in the test oracle. These were fixed in `406959c`; nothing else changed. I now compile with gcc `-Werror` at -O0 to -O3 on laptop-01 before pushing new C.
 
@@ -195,7 +196,6 @@ Killed (C and/or Python):
 
 ## NOT tested
 
-- **Darwin ASan+UBSan (laptop-02):** pending while the host is offline; see Gate 4.
 - **clip_psd effect:** with noisy sampled metrics at small λ (the surviving mutant). No deterministic noisy-metric case was built.
 - **Noisy / mitigated backends:** no NoisySim, ZNE or readout-fix composition with QNG / VarQITE / ADAPT apart from the shadow readout inverse; no real QPU.
 - **Scale:** QNG / VarQITE beyond 3 qubits; ADAPT beyond 4 qubits or 20 pool operators. The memory bound O(M|H| + S n) is reasoned, not measured.

@@ -271,3 +271,7 @@
 - [20261225T231105Z-laptop-01-adaptive-laptop01](20261225T231105Z-laptop-01-adaptive-laptop01/CONTEXT.md) - laptop-01 (r023c-alg-qng-adapt): adaptive-laptop01 [140.376s] (pass)
 - [20261225T231232Z-local-adaptive-air](20261225T231232Z-local-adaptive-air/CONTEXT.md) - local (r023c-alg-qng-adapt): adaptive-air [184.963s] (pass)
 - [20261225T231338Z-laptop-01-adaptive-pyasan-laptop01](20261225T231338Z-laptop-01-adaptive-pyasan-laptop01/CONTEXT.md) - laptop-01 (r023c-alg-qng-adapt): adaptive-pyasan-laptop01 [48.71s] (pass)
+- [20261226T080010Z-laptop-02-adaptive-laptop02](20261226T080010Z-laptop-02-adaptive-laptop02/CONTEXT.md) - laptop-02 (r023c-alg-qng-adapt): adaptive-laptop02 [64.794s] (pass)
+- [20261226T080120Z-laptop-02-adaptive-pyasan-laptop02](20261226T080120Z-laptop-02-adaptive-pyasan-laptop02/CONTEXT.md) - laptop-02 (r023c-alg-qng-adapt): adaptive-pyasan-laptop02 [21.508s] (pass)
+- [20261226T080148Z-laptop-02-excited-laptop02](20261226T080148Z-laptop-02-excited-laptop02/CONTEXT.md) - laptop-02 (r023b-alg-qse-vqd): excited-laptop02 [28.696s] (pass)
+- [20261226T080217Z-laptop-02-excited-pyasan-laptop02](20261226T080217Z-laptop-02-excited-pyasan-laptop02/CONTEXT.md) - laptop-02 (r023b-alg-qse-vqd): excited-pyasan-laptop02 [21.587s] (pass)
