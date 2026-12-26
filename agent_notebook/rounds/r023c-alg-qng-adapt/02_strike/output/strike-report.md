@@ -238,4 +238,4 @@ Header edits are confined to my own `include/hyq/adaptive.h` (trajectory lifetim
 | laptop-01 (CUDA sm_86): C ×3 (plain, UBSan, ASan+UBSan+LSan), GPU parity, Python, ctest | 264/0 ×3; GPU parity worst 4.27e-15; py 90/0 | `runs/20261226T092136Z-laptop-01-adaptive-rs1-laptop01` |
 | laptop-01: Python against an ASan+UBSan libhyq | 88/0, no sanitizer report | `runs/20261226T092354Z-laptop-01-adaptive-rs1-pyasan-laptop01` |
 | Air: C (plain, UBSan, Guard Malloc), Python ×3 interpreters, ctest, links | 264/0; py 88/0 ×3; ctest 21/21; links 0 broken | `runs/20261226T092454Z-local-adaptive-rs1-air` |
-| laptop-02 (ASan+UBSan) | **pending**: host unreachable since about 09:25 UTC (ssh timeout) | — |
+| laptop-02 (macOS arm64): C ×3 (plain, UBSan, ASan+UBSan), Python, neighbouring suites; Python against an ASan+UBSan libhyq | 264/0 ×3; py 88/0; ASan py 88/0, no sanitizer report | `runs/20261226T125406Z-laptop-02-adaptive-rs1-laptop02`, `runs/20261226T125453Z-laptop-02-adaptive-rs1-pyasan-laptop02` (on 7b3ec3e) |

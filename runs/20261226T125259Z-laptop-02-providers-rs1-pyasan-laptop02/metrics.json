@@ -1,0 +1,10 @@
+{
+  "run_id": "20261226T125259Z-laptop-02-providers-rs1-pyasan-laptop02",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r023a-cloud-qpu-providers",
+  "commit": "7b3ec3e",
+  "exit_code": 0,
+  "elapsed_seconds": 15.891,
+  "command": "PYASAN_PYTHON=$HOME/.local/share/uv/python/cpython-3.12.16-macos-aarch64-none/bin/python3 sh ~/hyq_work/r023a_pyasan.sh"
+}

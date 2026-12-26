@@ -192,4 +192,4 @@ Header edits are confined to my own `include/hyq/excited.h` (GEVP τ rule and S 
 | laptop-01 (CUDA sm_86): C ×3 (plain, UBSan, ASan+UBSan+LSan), GPU parity, Python, ctest | 144/0 ×3; GPU parity worst 8.20e-12; py 156/0 | `runs/20261226T093854Z-laptop-01-excited-rs1-laptop01` |
 | laptop-01: Python against an ASan+UBSan libhyq | 155/0, no sanitizer report | `runs/20261226T094024Z-laptop-01-excited-rs1-pyasan-laptop01` |
 | Air: C (plain, UBSan), Python ×3 interpreters, ctest, links | 144/0; py 155/0 ×3; ctest 21/21; links 0 broken | `runs/20261226T094124Z-local-excited-rs1-air` |
-| laptop-02 (ASan+UBSan) | **pending**: host unreachable since about 09:25 UTC (ssh timeout) | — |
+| laptop-02 (macOS arm64): C ×3 (plain, UBSan, ASan+UBSan), Python, neighbouring suites; Python against an ASan+UBSan libhyq | 144/0 ×3; py 155/0; ASan py 155/0, no sanitizer report | `runs/20261226T125315Z-laptop-02-excited-rs1-laptop02`, `runs/20261226T125344Z-laptop-02-excited-rs1-pyasan-laptop02` (on 7b3ec3e) |
