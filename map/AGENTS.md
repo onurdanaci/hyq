@@ -15,8 +15,11 @@ Walkable noun, verb, and change-impact graph for `hyq`. Source code in `include/
 | Pre-fused calibration cache / `hardware.json` bundle | `hyq_cal_bundle` (`include/hyq/cal.h`, `cal/src/cal_internal.h`) |
 | CPU-stubbed CUDA backend vtables | `hyq_sim_gpu_noiseless_new` / `hyq_sim_gpu_noisy_new` (`include/hyq/gpu.h`, `sim/src/gpu_stub.c`) |
 | Classical-shadow CSR store & collector | `hyq_shadow_data` / `hyq_shadow_collect` (`include/hyq/shadows.h`, `py/hyq/shadows.py`) |
-| In-loop circuit snapshot tap vs standalone pre-run peek | `CircuitTap` (`py/hyq/tap.py:109`) vs `peek_circuits` (`py/hyq/tap.py:216`) |
+| In-loop circuit snapshot tap vs standalone pre-run peek | `CircuitTap` (`py/hyq/tap.py:48`) vs `peek_circuits` (`py/hyq/tap.py:216`) |
 | QAOA runner vs circuit builder | `hyq_qaoa_new` (`include/hyq/qaoa.h`) vs `hyq_ansatz_qaoa_new` (`include/hyq/ansatz.h`) |
+| Non-orthogonal Krylov (`NO-QKD`) vs sampled Krylov (`SKQD`) | `hyq_noqkd_new` (`include/hyq/excited.h`, `CTRL_BOTH` Hadamard test) vs `hyq_skqd_new` (`include/hyq/alg.h`, bitstring discovery) |
+| Quantum natural gradient / VarQITE metric vs classical Gauss-Newton | `hyq_qng_new` / `hyq_varqite_new` (`include/hyq/adaptive.h`) vs `hyq_gauss_newton_step` (`include/hyq/opt.h`) |
+| Durable cloud job manifest vs binary stream replay | `JobManifest` (`py/hyq/providers/manifest.py`) vs `Record` / `Replay` (`py/hyq/backends.py`) |
 
 ## Where to go
 

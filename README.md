@@ -1,6 +1,6 @@
 # hyq
 
-`hyq` is a standalone C/C++ hybrid quantum algorithm engine built around a frozen C99 ABI (`HYQ_ABI = 3`) with 7 hybrid algorithms (`VQE`, `VQLS`, `SKQD`, `RT-QKLS`, `HHL`, `QKernel`, `QAOA`), 5 simulator backends (`SV`, `PTM_PAULI`, `SUPEROP_2N`, `DENSITY_MAT`, `TRAJECTORIES`), a pure-C99 calibration and noisy-gate superoperator cache (`cal/`), and additive classical-shadow, Hadamard/SWAP-test primitive, and ansatz/kernel libraries (`r022a`+`r022b`). It ships with thin stdlib-only Python `ctypes` bindings (`py/hyq`) and 10 executed, verified Jupyter tutorials (`4.1`–`4.10`).
+`hyq` is a standalone C/C++ hybrid quantum algorithm engine built around a frozen C99 ABI (`HYQ_ABI = 3`) with hybrid ground- and excited-state algorithms (`VQE`, `VQLS`, `SKQD`, `RT-QKLS`, `HHL`, `QKernel`, `QAOA`, `QSE`, `NO-QKD`, `VQD`, `SSVQE`, `QNG`, `VarQITE`, `ShadowAdapt`), 5 simulator backends (`SV`, `PTM_PAULI`, `SUPEROP_2N`, `DENSITY_MAT`, `TRAJECTORIES`), a pure-C99 calibration and noisy-gate superoperator cache (`cal/`), additive classical-shadow, Hadamard/SWAP-test primitive, and ansatz/kernel libraries (`r022a`+`r022b`), and a stdlib-only cloud QPU provider layer (`py/hyq/providers/`, `r023a`). It ships with thin stdlib-only Python `ctypes` bindings (`py/hyq`) and 12 executed, verified Jupyter tutorials (`4.1`–`4.12`).
 
 ## Architecture & Module Firewalls
 
@@ -12,7 +12,7 @@ flowchart LR
     COMPILE["compile (compile.h: routing, twirl, DD)"]
     SIM["sim (sim.h: SV, PTM_PAULI, SUPEROP_2N, DM, TRAJ)"]
     CAL["cal (cal.h: 4-format parser, DIRECT_PTM cache)"]
-    ALG["alg (alg.h + qaoa.h: 7 algorithms)"]
+    ALG["alg (alg.h + qaoa.h + excited.h + adaptive.h: 14 algorithms)"]
     PY["py/hyq (stdlib ctypes bindings)"]
 
     OPT --> CORE
@@ -77,9 +77,15 @@ Additive C99 headers (`HYQ_ABI = 3` untouched) and stdlib-only Python wrappers:
 - **Hadamard & SWAP Primitives** ([include/hyq/primitives.h](include/hyq/primitives.h), [py/hyq/primitives.py](py/hyq/primitives.py)): content-hashed `OwnedCircuit`, exact controlled lowering & adjoint, Hadamard tests, matrix-element Pauli tests, ancilla/destructive/multi-copy SWAP tests, Helstrom classifier, and one-request `eval_*` helpers.
 - **Ansatz, Feature-Map & Extended Kernel Library** ([include/hyq/ansatz.h](include/hyq/ansatz.h), [py/hyq/ansatz.py](py/hyq/ansatz.py)): `hea`, Trap `#1` single-bond `ry_cz`, `np_fabric`, `uccsd`, `FeatureMap` (`angle`/`reupload`/`zz`/`iqp`/`pauli`), `QKernelExt`, `prep_bitstring`/`prep_amplitudes`, `trotter_circuit`, `qaoa_ansatz`, and `VQLSAnsatz`.
 
+## Phase 13: Cloud QPU Providers, Excited States & Adaptive Solvers (`r023a`–`r023c`)
+
+- **Cloud QPU Providers** (`py/hyq/providers/`): stdlib-only `CloudQpuAdapter` (single `mitigation_owner`), crash-safe `JobManifest` (SQLite/JSON with canonical SHA-256 fingerprints), SDK-neutral `translate_item`/`emit_qasm3`, `RateCard`/`CostEstimator`, `WarmStartPipeline`, deterministic `MockCloudTransport`, and lazy `IbmRuntimeAdapter`/`BraketAdapter`/`IonQAdapter`/`IqmAdapter`, plus upgraded `_tools/fetch_ibm_cal.py` (`select_connected_subgraph`, honest `T2star`, Qiskit v2 `Target`, Heron `freq_ghz=0` guard).
+- **Excited States & GEVP** ([include/hyq/excited.h](include/hyq/excited.h), [py/hyq/excited.py](py/hyq/excited.py)): `gevp_solve`, `QSE`, `NOQKD` (`CTRL_BOTH` shared-body tails), 3-mode `VQD` (unpenalized energies), and weighted `SSVQE`.
+- **Natural Gradient & Adaptive** ([include/hyq/adaptive.h](include/hyq/adaptive.h), [py/hyq/adaptive.py](py/hyq/adaptive.py)): `QNG` ($\alpha = \eta$), McLachlan `VarQITE` ($\alpha = \Delta\tau/2$) with `DIAG`/`BLOCK_DIAG`/`FULL` Fubini-Study metric, and `ShadowAdapt` (exact mod-4 commutator + single shadow batch per macro-step).
+
 ## Learn & Explore
 
-- **Concept Wiki:** [wiki/CONTEXT.md](wiki/CONTEXT.md) (GPU roofline & benchmarks: [wiki/08](wiki/08-gpu-acceleration-and-benchmarks.md); shadows/primitives/ansatz: [wiki/09](wiki/09-shadows-hadamard-ansatz-library.md); **Cloud QPU Orchestration Blueprint:** [wiki/10](wiki/10-cloud-qpu-orchestration-blueprint.md))
+- **Concept Wiki:** [wiki/CONTEXT.md](wiki/CONTEXT.md) (GPU roofline & benchmarks: [wiki/08](wiki/08-gpu-acceleration-and-benchmarks.md); shadows/primitives/ansatz: [wiki/09](wiki/09-shadows-hadamard-ansatz-library.md); cloud QPU blueprint: [wiki/10](wiki/10-cloud-qpu-orchestration-blueprint.md); **excited states, VarQITE & ShadowAdapt:** [wiki/11](wiki/11-excited-states-varqite-and-shadow-adapt.md))
 - **Glossary:** [glossary/CONTEXT.md](glossary/CONTEXT.md)
 - **Runnable Examples:** [examples/README.md](examples/README.md) (start with [examples/py_quickstart.py](examples/py_quickstart.py); GPU quickstart in [examples/py_gpu_quickstart.py](examples/py_gpu_quickstart.py))
-- **Jupyter Tutorials (`4.1`–`4.10`):** [wiki/jupyter_tutorials/CONTEXT.md](wiki/jupyter_tutorials/CONTEXT.md) (`4.9` [09_shadows_hadamard_ansatz_library.ipynb](wiki/jupyter_tutorials/09_shadows_hadamard_ansatz_library.ipynb); `4.10` [10_cpu_vs_gpu_fair_benchmark.ipynb](wiki/jupyter_tutorials/10_cpu_vs_gpu_fair_benchmark.ipynb))
+- **Jupyter Tutorials (`4.1`–`4.12`):** [wiki/jupyter_tutorials/CONTEXT.md](wiki/jupyter_tutorials/CONTEXT.md) (`4.9` [09_shadows_hadamard_ansatz_library.ipynb](wiki/jupyter_tutorials/09_shadows_hadamard_ansatz_library.ipynb); `4.10` [10_cpu_vs_gpu_fair_benchmark.ipynb](wiki/jupyter_tutorials/10_cpu_vs_gpu_fair_benchmark.ipynb); `4.11` [11_cloud_qpu_warmstart_and_resume.ipynb](wiki/jupyter_tutorials/11_cloud_qpu_warmstart_and_resume.ipynb); `4.12` [12_excited_states_varqite_shadow_adapt.ipynb](wiki/jupyter_tutorials/12_excited_states_varqite_shadow_adapt.ipynb))

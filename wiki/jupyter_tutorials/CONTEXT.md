@@ -1,8 +1,8 @@
-# Jupyter Tutorials — `r018` + `r019` + `r022c` Hands-On Series (`4.1`–`4.10`)
+# Jupyter Tutorials — `r018` + `r019` + `r022c` + `r023d` Hands-On Series (`4.1`–`4.12`)
 
-This folder holds the **`r018` + `r019` + `r022c` hands-on tutorial series (`4.1`–`4.10`)**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, and mitigated simulator backends.
+This folder holds the **`r018` + `r019` + `r022c` + `r023d` hands-on tutorial series (`4.1`–`4.12`)**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, mitigated, and cloud-adapter backends.
 
-> **Status:** **All 10 of 10 tutorials (`4.1`–`4.10`) + `_tutorial_utils.py` are executed, verified, and Carbon `PASS`.** Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
+> **Status:** **All 12 of 12 tutorials (`4.1`–`4.12`) + `_tutorial_utils.py` are executed and verified** (`4.1`–`4.10` Carbon `PASS` / live RTX 3050 Ti + Air CPU; `4.11` & `4.12` verified live on RTX 3050 Ti + Air CPU). Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
 
 ## Inputs
 
@@ -15,7 +15,7 @@ This folder holds the **`r018` + `r019` + `r022c` hands-on tutorial series (`4.1
 - [Scientific Honesty & Benchmark Control Rules](../../_shared/honesty-rules.md)
 - [Known Traps Ledger](../../_shared/traps.md)
 
-## Tutorial Series (`r018` + `r019` + `r022c`)
+## Tutorial Series (`r018` + `r019` + `r022c` + `r023d`)
 
 | ID | File / Status | Qubits | Primary Concepts Covered |
 |---|---|---|---|
@@ -30,6 +30,8 @@ This folder holds the **`r018` + `r019` + `r022c` hands-on tutorial series (`4.1
 | `4.8` | [`08_qml_pqk_mnist_pca_svm.ipynb`](08_qml_pqk_mnist_pca_svm.ipynb) (**`PASS`**) | 6Q | 10-digit `load_digits` (`250/100`), zero-leakage `X/16→PCA(6)→StandardScaler` (`61.69%`), shared 6Q PQK (`0.0` noisy parity), `SVC` (`93%` ideal, `DD+Twirl+RO 94%`), `C SMO == sklearn` `100%` (`95%`), eq-shot Trap #41 vs `0.0007` exact bias |
 | `4.9` | [`09_shadows_hadamard_ansatz_library.ipynb`](09_shadows_hadamard_ansatz_library.ipynb) (**live RTX 3050 Ti + Air CPU**) | 2Q–4Q | `r022a`+`r022b` showcase: 4Q GHZ local Clifford shadows (MoM `<Z0Z3>`/`<XXXX>`, U-stat 1Q purity `0.5002`, `S2=0.9996`, CPTP dense `0.3121→0.1784`, RO-mitigated `SUPEROP_2N` bypassing Trap #42), Hadamard / Overlap (`ctrl_both`, `udag_u`, `Im!=0`) / Matrix-Element / `2n+1` SWAP / `2n` Destructive SWAP (`<=8.88e-16`), `QNP`/`UCCSD` (`(Na,Nb,S^2)` `<=1.33e-15`, VQE `|err|=9.76e-13 Ha`), `QKernelExt` (`adjoint==destructive_swap` `4.44e-16`, noisy `K_ii=1.0`, `PQK_SHADOW` RMS `0.0223` @ `S=1024`) |
 | `4.10` | [`10_cpu_vs_gpu_fair_benchmark.ipynb`](10_cpu_vs_gpu_fair_benchmark.ipynb) (**live RTX 3050 Ti + Air CPU**) | 4Q–24Q | Brutally fair CPU vs. GPU benchmark: `1T` `NATIVE_SV` disclosure + `~1T→16T` band, cold vs. warm (median of 5), `max \|G-C\| = 3.97e-15`, live RTX 3050 Ti vs. 16T CPU (`SV 22Q 126.9×`, `PTM 12Q 3.99×`, `SO 11Q 3.07×`, `TRAJ 18Q 2.38×`, `VQE 5.8×`), empirical crossovers (`SV ~8Q`, `TRAJ ~15–16Q`), `fold=5/fold=1` (`1.035×`), VRAM / `HYQ_E_MEMORY` envelope |
+| `4.11` | [`11_cloud_qpu_warmstart_and_resume.ipynb`](11_cloud_qpu_warmstart_and_resume.ipynb) (**live RTX 3050 Ti + Air CPU**) | 3Q–4Q | `r023a` cloud QPU workflow (`hyq.providers` stdlib-only check, `1.05 s`): `WarmStartPipeline` 4Q TFIM `VQE` (`SUPEROP_2N`, `281` local evals -> `2` `AVERAGES` verify submits, `gap +0.22322 ± 0.02114`, `MITIGATED`, `qpu_equivalent=True`) + `shadow_collect` (`240×16`, `gap +0.03949 ± 0.24226`); 10-item crash-at-call-17 resume for SQLite WAL & atomic JSON `JobManifest` (`submit_count == 10/10`, `0` duplicates, `max \|Δ\| = 0.00e+00`); `mitigation_owner` & `shots=0` (`HYQ_E_ARG`), layout `(3,1,4,0)` `slice_physical_readout` + `ReadoutFix` (`raw 0.2888 → naive 0.2595 → sliced 0.0115`), `emit_qasm3(delay_mode="dt", include_measurements=False)`, pre-flight `HYQ_E_BUDGET` (`submits=0`, `\$0` spent) |
+| `4.12` | [`12_excited_states_varqite_shadow_adapt.ipynb`](12_excited_states_varqite_shadow_adapt.ipynb) (**live RTX 3050 Ti + Air CPU**) | 2Q–4Q | `r023b`+`r023c` showcase (`2.79 s`): excited states (`QSE` exact `cond_s=4.09` & `8k/grp` `qpu_equivalent=True`, `NO-QKD` `rank=4`, `VQD` `adjoint`/`destructive_swap`/`swap_test` `max_overlap <= 5.67e-06`, `SSVQE`); `VarQITE` (`dtau=0.01`, `max \|dE\|=6.87e-04`, `max infidelity=2.28e-06`) & `QNG` (`block_diag`, `E-E0=6.03e-08 @ 651` circ vs. GD `5.49e-01`, SPSA `5.98e-01`); `ShadowAdapt` (`err=5.14e-03`, `7` `HYQ_COUNTS` reqs of `3000` items vs. exact `1.43e-03` & random-pool `6.52e-02`) |
 
 ## Unified 8-Arm ZNE / DD / Twirl Ablation Matrix
 

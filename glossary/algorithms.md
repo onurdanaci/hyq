@@ -218,3 +218,22 @@ Source: [ansatz.h](../include/hyq/ansatz.h) (`r022b`). Includes `core.h`, `alg.h
   - `hyq_trotter_circuit_new(nqubits, H, dt, steps, order, out)` (order `1` or symmetric Strang order `2`).
   - `hyq_qaoa_ansatz_options_init`, `hyq_ansatz_qaoa_new` (mixers `HYQ_QAOA_ANSATZ_MIXER_X = 1`, `XY_RING = 2`, `XY_CUSTOM = 3`, `WARM_START = 4`).
   - `hyq_vqls_ansatz_new(A, b, custom_ansatz, opts)` (caller real-valued ansatz using `H, X, Z, CX, CZ, SWAP, RY`, each param once with `scale +-1`).
+
+### Excited-State Algorithms & GEVP (`excited.h`, additive on `HYQ_ABI = 3`)
+
+Source: [excited.h](../include/hyq/excited.h) (`r023b`). Includes `core.h`, `opt.h`, and `primitives.h` only; pure C99, no mutable global state.
+
+- **Overlap modes:** `HYQ_EXCITED_OVERLAP_ADJOINT = 1` ($n$ qubits), `HYQ_EXCITED_OVERLAP_DESTRUCTIVE_SWAP = 2` ($2n$ qubits), `HYQ_EXCITED_OVERLAP_SWAP_TEST = 3` ($2n+1$ qubits).
+- **`GEVP` (`hyq_gevp_solve_hermitian`):** solves $H c = E S c$ after Hermitizing and scaling `S` (`smax`) and `H` (`hmax`). Threshold $\tau = \max(\text{sv\_tol}, 10^{-12}) \cdot \text{sigmax}$ (`sigmax = max |sigma_a|`); any $\sigma_a < -\tau$ or zero kept rank returns `HYQ_E_NUMERIC`. Residual accumulated in units of $q_s = \max(h_{\max}, s_{\max} |E|)$.
+- **`QSE` (`hyq_qse_new`, `hyq_qse_options`):** subspace `span{E_i |psi>}` in one request over distinct non-identity product Paulis (`QWC` cliques when `group_commuting = 1`; `fold = 1` default, Trap `#9`). Report `values = [E_0..E_{k-1}, sigma_0..sigma_{k-1}]`; `sigma_m` is a scaled 2-norm first-order shot std-error.
+- **`NO-QKD` (`hyq_noqkd_new`, `hyq_noqkd_options`):** subspace `span{U_i(theta_i)|0>}` ($n \le 61$). Diagonal $H_{ii}$ on $n$ qubits; off-diagonal $S_{ij}, H_{ij}$ ($i < j$) via one $(n+1)$-qubit `HYQ_OVERLAP_CTRL_BOTH` Hadamard body per pair with ancilla `X`/`Y` tails. Shares `hyq_qse_diagnostics(alg, &kept_rank, &cond_s)`.
+- **`VQD` (`hyq_vqd_new`, `hyq_vqd_options`):** minimizes $\langle H \rangle + \sum_{j<k} \beta_j |\langle \psi(\theta)|\psi(\theta_j^*)\rangle|^2$ using borrowed `optimizers_optional` or internal `default_opt_kind` (`1=COBYLA`, `2=SPSA`, `3=CMAES`). Report `values = [E_0..E_{K-1}, theta_0*..]` with **unpenalized** re-measured $E_k$; `hyq_vqd_max_overlap(alg, &out)` reports final max off-diagonal fidelity.
+- **`SSVQE` (`hyq_ssvqe_new`, `hyq_ssvqe_options`):** single borrowed optimizer minimizes $\sum_k w_k \langle x_k | U^\dagger H U | x_k \rangle$ with strictly decreasing $w_k > 0$. Report `values = [E_0..E_{K-1}, theta*]`.
+
+### QNG, VarQITE & Shadow-Pool ADAPT-VQE (`adaptive.h`, additive on `HYQ_ABI = 3`)
+
+Source: [adaptive.h](../include/hyq/adaptive.h) (`r023c`). Includes `core.h`, `opt.h`, `shadows.h`, and `primitives.h` only; pure C99, no mutable global state.
+
+- **Metric modes (`hyq_qng_options`):** `HYQ_METRIC_DIAG = 1` ($O(P)$, 1-shift diagonal), `HYQ_METRIC_BLOCK_DIAG = 2` ($O(\text{layers})$, qubit-disjoint ASAP layer covariance; `QNG` default), `HYQ_METRIC_FULL = 3` ($O(P^2)$, 4-shift overlap Hessian; `VarQITE` default).
+- **Untied lowering & update (`hyq_qng_new`, `hyq_varqite_new`):** lowers active parameterized occurrences (`RX`, `RY`, `RZ`, `RZZ`, `PAULI_ROT`, `PRX -> RZ(-a1); RX(a0); RZ(+a1)`, `U3 -> RZ(a2); RY(a0); RZ(a1)`) to single Pauli rotations. Measures $E_k$, parameter-shift $\nabla E_k$, and $g_k$ in one request, then solves $(g_{\text{PSD}} + \lambda I)\Delta\theta = -\alpha \nabla E$ with $\alpha = \eta$ (`QNG`) or $\alpha = \Delta\tau / 2$ (McLachlan `VarQITE`). Report `values = [E_final, theta_final...]`; `hyq_qng_trajectory(alg, &nsteps, &energies)`.
+- **`ShadowAdapt` (`hyq_shadow_adapt_new`, `hyq_shadow_adapt_options`):** grows from a parameter-free `ref_circuit` over a pool of pairwise-commuting Hermitian Pauli sums $A_k$. Precomputes $C_k = (i/2)[A_k, H]$ via exact mod-4 Pauli algebra; screens all $M$ gradients per macro-step in one `HYQ_COUNTS` classical-shadow batch (keyed on `seed ^ m`, Trap `#8`, `mom_k` MoM, optional `ro_u`/`ro_d`) or one exact `HYQ_AVERAGES` item (`use_exact_gradients = 1`). Inner optimizers: `HYQ_ADAPT_INNER_{COBYLA,SPSA,CMAES,QNG}` (`1..4`). Accessors: `hyq_shadow_adapt_circuit`, `hyq_shadow_adapt_history`.

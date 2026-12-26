@@ -12,7 +12,7 @@ The flow in one line: brief a single-library round, build or break it under sani
 | Multi-hardware runs | Record Library | [runs/CONTEXT.md](runs/CONTEXT.md) |
 | Public C99 contracts | Frozen Shelf | [include/hyq/CONTEXT.md](include/hyq/CONTEXT.md) |
 | Linkable C/C++/Python targets | Contract-scoped DAG | [core](core/CONTEXT.md) · [compile](compile/CONTEXT.md) · [sim](sim/CONTEXT.md) · [opt](opt/CONTEXT.md) · [alg](alg/CONTEXT.md) · [cal](cal/CONTEXT.md) · [py](py/CONTEXT.md) |
-| Undergrad docs & verified notebooks | Pedagogical Wiki & Tutorials | [wiki](wiki/CONTEXT.md) (incl. [jupyter_tutorials](wiki/jupyter_tutorials/CONTEXT.md) `4.1`–`4.10`) |
+| Undergrad docs & verified notebooks | Pedagogical Wiki & Tutorials | [wiki](wiki/CONTEXT.md) (incl. [jupyter_tutorials](wiki/jupyter_tutorials/CONTEXT.md) `4.1`–`4.12`) |
 | Symbol & concept definitions | ICM Glossary | [glossary](glossary/CONTEXT.md) |
 | End-to-end & caller suites | Gated test shelves | [acceptance](acceptance/CONTEXT.md) · [examples](examples/CONTEXT.md) |
 

@@ -29,6 +29,8 @@ Sources: [examples/CONTEXT.md](../examples/CONTEXT.md), [acceptance/CONTEXT.md](
 | `4.8` | [08_qml_pqk_mnist_pca_svm.ipynb](../wiki/jupyter_tutorials/08_qml_pqk_mnist_pca_svm.ipynb) | 6Q PQK MNIST PCA-6 SVM (`C SMO == sklearn`) |
 | `4.9` | [09_shadows_hadamard_ansatz_library.ipynb](../wiki/jupyter_tutorials/09_shadows_hadamard_ansatz_library.ipynb) | Classical shadows, Hadamard/SWAP primitives, ansatz & extended kernel library (`r022a`+`r022b`) |
 | `4.10` | [10_cpu_vs_gpu_fair_benchmark.ipynb](../wiki/jupyter_tutorials/10_cpu_vs_gpu_fair_benchmark.ipynb) | Fair CPU vs. CUDA GPU benchmark (`NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N`, `TRAJECTORIES`) |
+| `4.11` | [11_cloud_qpu_warmstart_and_resume.ipynb](../wiki/jupyter_tutorials/11_cloud_qpu_warmstart_and_resume.ipynb) | Cloud QPU orchestration, `CostEstimator`, crash-mid-batch `JobManifest` resume & `WarmStartPipeline` (`r023a`) |
+| `4.12` | [12_excited_states_varqite_shadow_adapt.ipynb](../wiki/jupyter_tutorials/12_excited_states_varqite_shadow_adapt.ipynb) | Excited states (`QSE`, `NO-QKD`, `VQD`, `SSVQE`), `QNG`, `VarQITE` & `ShadowAdapt` (`r023b`+`r023c`) |
 
 ## 3. Acceptance Suite (`acceptance/run_acceptance.py`)
 

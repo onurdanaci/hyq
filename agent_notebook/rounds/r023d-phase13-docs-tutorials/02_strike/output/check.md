@@ -1,0 +1,1 @@
+pass: r023d Wave 1 (c49295b) and Wave 2 docs, glossary, map, wiki/11, and executed Tutorials 4.11 (Air CPU 1.05s + laptop-01 RTX 3050 Ti GPU, 0 errors, 3 PNGs) & 4.12 (Air CPU 2.79s + laptop-01 RTX 3050 Ti GPU 21s, 0 errors, 3 PNGs) verified clean with boundaries pass and 0 broken links.

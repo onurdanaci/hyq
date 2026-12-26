@@ -2,5 +2,6 @@
 # Device
 
 - [hyq_cal_bundle & Pre-Fused Noise Tables](hyq-cal-bundle.md) - Calibration parser, CP-policy validator, and cached 1Q/2Q superoperator/PTM bundle (verified)
+- [Cloud QPU Providers & JobManifest](hyq-cloud-providers.md) - SDK-neutral IR translation, durable job manifest, cost quoting, warm-start pipeline, and lazy cloud adapters (verified)
 - [hyq_gpu_info & GPU Backend Constructors](hyq-gpu-backend.md) - Additive CUDA GPU execution vtables and CPU-only stub contract in libhyq_sim (verified)
 - [hyq_hardware & hyq_native](hyq-hardware.md) - Daily QPU calibration table and affine-symbolic compiled circuit (verified)

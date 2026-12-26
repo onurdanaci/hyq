@@ -1,7 +1,7 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [primitives.py](../py/hyq/primitives.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [primitives.py](../py/hyq/primitives.py), [providers/__init__.py](../py/hyq/providers/__init__.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
@@ -185,3 +185,22 @@ Stdlib-only wrapper around [ansatz.h](../include/hyq/ansatz.h). Exposes `HAVE_AN
 | `trotter_circuit` | `trotter_circuit(nqubits, H, dt, steps, order=2) -> OwnedCircuit`. |
 | `qaoa_ansatz` | `qaoa_ansatz(nqubits, cost_H, depth_p=1, mixer="x", pairs=None, warm_c_star=None, init_bitstring=0) -> OwnedCircuit`. |
 | `VQLSAnsatz` | `Algorithm` subclass: `VQLSAnsatz(A, b, ansatz, **options)` (caller real-valued ansatz). |
+
+## 11. `excited.py`, `adaptive.py` & `providers/` (`r023a`–`r023c`)
+
+Stdlib-only wrappers re-exported from `py/hyq/__init__.py` (`excited`, `adaptive`) and the `py/hyq/providers/` subpackage (provider SDKs load lazily inside transport constructors).
+
+| Symbol | Module | Signature / Role |
+|---|---|---|
+| `gevp_solve` / `subspace_split` | `excited.py` | `gevp_solve(H, S, sv_tol=1e-8) -> (eigvals, eigvecs, cond_s)`; `subspace_split(report) -> (energies, sigmas)`. |
+| `QSE` / `NOQKD` | `excited.py` | Subspace `Algorithm` subclasses (`.diagnostics() -> (kept_rank, cond_s)`). |
+| `VQD` / `SSVQE` | `excited.py` | Variational excited-state `Algorithm` subclasses (`VQD.max_overlap() -> float`). |
+| `QNG` / `VarQITE` | `adaptive.py` | Natural-gradient / McLachlan imaginary-time `Algorithm` subclasses (`metric="diag"|"block_diag"|"full"`, `.trajectory() -> list[float]`). |
+| `ShadowAdapt` | `adaptive.py` | Shadow-screened ADAPT-VQE `Algorithm` subclass (`inner="cobyla"|"spsa"|"cmaes"|"qng"`, `.history()`, `.circuit() -> OwnedCircuit`). |
+| `CloudQpuAdapter` | `providers/base.py` | `PythonQpuBackend` enforcing single `mitigation_owner` (`"hyq"` forces `optimization_level=0`, refuses `PROVIDER_MITIGATION_KEYS`; `"provider"` forbids `fold > 1`, folded/twirled/DD snapshots, `twirl_samples > 1`), QWC clique planning, manifest dedup, and retries. |
+| `JobManifest` | `providers/manifest.py` | Durable SQLite (`WAL`, `synchronous=FULL`) or atomic JSON job store keyed by `compute_item_fingerprint` (`options_sha256`, content bytes, `-0.0 -> +0.0`, occurrence index). |
+| `RateCard` / `CostEstimator` | `providers/base.py` | Pre-flight `CostQuote` estimator (`RateCard.preset(...)` illustrative 2025 snapshots). |
+| `WarmStartPipeline` | `providers/base.py` | Local optimize -> pinned-layout cloud verify with `slice_physical_readout` when `cal_bundle` is supplied under `mitigation_owner="hyq"`. |
+| `MockCloudTransport` | `providers/base.py` | Deterministic local queue emulator with `SimulatedCrash` injection, poll ticks, optional physical readout error, and fingerprint-seeded counts. |
+| `translate_item` / `emit_qasm3` | `providers/translate.py` | Exact IR lowering (`TranslatedCircuit`, `IROp`), `check_readout_layout`, `lower_native`, `lower_to_cx`, `fold_two_qubit`, OpenQASM 3 rendering. |
+| `IbmRuntimeAdapter`, `BraketAdapter`, `IonQAdapter`, `IqmAdapter` | `providers/__init__.py` | Lazy-loaded cloud adapters (`get_provider(name, **kw)` also accepts `"mock"`). |
