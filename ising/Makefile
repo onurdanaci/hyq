@@ -31,13 +31,17 @@ CXXSTD   := -std=c++17 -pedantic -Wall -Wextra -Werror
 OPT      ?= -O2
 PIC      := -fPIC -fvisibility=hidden
 
-LIB_CXX  := src/bqm_hubo.cpp src/presolve_qpbo.cpp src/samplers_cpu.cpp
+LIB_CXX  := src/bqm_hubo.cpp src/presolve_qpbo.cpp src/samplers_cpu.cpp \
+            src/krylov_ref.cpp src/linsolver.cpp src/discrete_ls.cpp src/lns.cpp
 LIB_C    := src/gpu_stub.c
-HDRS     := $(ROOT)/include/qising/core.h src/qising_internal.hpp src/qising_gpu_iface.h
+HDRS     := $(ROOT)/include/qising/core.h $(ROOT)/include/qising/solvers.h \
+            src/qising_internal.hpp src/qising_gpu_iface.h src/solvers_internal.hpp
 TEST_SRC := tests/test_ising_core.c
+SOLV_SRC := tests/test_ising_solvers.c
 
 LIB      := $(BUILD)/libqising.$(SHLIB_EXT)
 TEST_BIN := $(BUILD)/test_ising_core
+SOLV_BIN := $(BUILD)/test_ising_solvers
 
 UBSAN := -O1 -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all
 ASAN  := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -62,6 +66,9 @@ $(LIB): $(LIB_OBJS) src/qising.map
 $(TEST_BIN): $(TEST_SRC) $(LIB) $(ROOT)/include/qising/core.h
 	$(CC) $(CSTD) $(OPT) -I$(ROOT)/include $(TEST_SRC) -L$(BUILD) -lqising -lm -Wl,-rpath,$(abspath $(BUILD)) -o $@
 
+$(SOLV_BIN): $(SOLV_SRC) $(LIB) $(ROOT)/include/qising/core.h $(ROOT)/include/qising/solvers.h
+	$(CC) $(CSTD) $(OPT) -I$(ROOT)/include $(SOLV_SRC) -L$(BUILD) -lqising -lm -Wl,-rpath,$(abspath $(BUILD)) -o $@
+
 # Strict C99 and C++17 syntax check of every public qising header.
 header-check:
 	@for h in $(ROOT)/include/qising/*.h; do \
@@ -82,31 +89,38 @@ digest-check: $(TEST_BIN)
 	@d=$$(for t in 1 4 16; do OMP_NUM_THREADS=$$t $(TEST_BIN) --digest || exit 1; done | sort -u); \
 	echo "$$d"; [ $$(echo "$$d" | wc -l) -eq 1 ] || { echo "digest-check: thread-count dependence"; exit 1; }
 
-test: $(TEST_BIN) header-check exports-check
+test: $(TEST_BIN) $(SOLV_BIN) header-check exports-check
 	$(TEST_BIN)
+	$(SOLV_BIN)
 	$(MAKE) --no-print-directory digest-check
 	cd $(ROOT) && $(PYTHON) _tools/check_boundaries.py
 
-# Sanitizer variants compile library sources and tests into one executable.
-$(BUILD)/test_ising_core_ubsan: $(LIB_CXX) $(LIB_C) $(TEST_SRC) $(HDRS)
-	@mkdir -p $(BUILD)/qising_ubsan
-	$(CC) $(CSTD) $(UBSAN) $(INC) -c src/gpu_stub.c -o $(BUILD)/qising_ubsan/gpu_stub.o
-	$(CC) $(CSTD) $(UBSAN) -I$(ROOT)/include -c $(TEST_SRC) -o $(BUILD)/qising_ubsan/test.o
-	$(CXX) $(CXXSTD) $(UBSAN) $(OMP) $(INC) $(LIB_CXX) $(BUILD)/qising_ubsan/gpu_stub.o $(BUILD)/qising_ubsan/test.o -lm -o $@
+# Sanitizer variants compile library sources and each test into one executable.
+# $(call san_rule,<variant>,<flags>,<test name>,<test source>)
+define san_rule
+$(BUILD)/$(3)_$(1): $(LIB_CXX) $(LIB_C) $(4) $(HDRS)
+	@mkdir -p $(BUILD)/qising_$(1)
+	$(CC) $(CSTD) $(2) $(INC) -c src/gpu_stub.c -o $(BUILD)/qising_$(1)/gpu_stub.o
+	$(CC) $(CSTD) $(2) -I$(ROOT)/include -c $(4) -o $(BUILD)/qising_$(1)/$(3).o
+	$(CXX) $(CXXSTD) $(2) $(OMP) $(INC) $(LIB_CXX) $(BUILD)/qising_$(1)/gpu_stub.o $(BUILD)/qising_$(1)/$(3).o -lm -o $$@
+endef
+$(eval $(call san_rule,ubsan,$(UBSAN),test_ising_core,$(TEST_SRC)))
+$(eval $(call san_rule,ubsan,$(UBSAN),test_ising_solvers,$(SOLV_SRC)))
+$(eval $(call san_rule,asan,$(ASAN),test_ising_core,$(TEST_SRC)))
+$(eval $(call san_rule,asan,$(ASAN),test_ising_solvers,$(SOLV_SRC)))
 
-$(BUILD)/test_ising_core_asan: $(LIB_CXX) $(LIB_C) $(TEST_SRC) $(HDRS)
-	@mkdir -p $(BUILD)/qising_asan
-	$(CC) $(CSTD) $(ASAN) $(INC) -c src/gpu_stub.c -o $(BUILD)/qising_asan/gpu_stub.o
-	$(CC) $(CSTD) $(ASAN) -I$(ROOT)/include -c $(TEST_SRC) -o $(BUILD)/qising_asan/test.o
-	$(CXX) $(CXXSTD) $(ASAN) $(OMP) $(INC) $(LIB_CXX) $(BUILD)/qising_asan/gpu_stub.o $(BUILD)/qising_asan/test.o -lm -o $@
+UBSAN_ENV := UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+ASAN_ENV  := MallocNanoZone=0 ASAN_OPTIONS=detect_leaks=$(if $(filter Darwin,$(UNAME_S)),0,1):halt_on_error=1 $(UBSAN_ENV)
 
-test-ubsan: $(BUILD)/test_ising_core_ubsan
-	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 $(BUILD)/test_ising_core_ubsan
+test-ubsan: $(BUILD)/test_ising_core_ubsan $(BUILD)/test_ising_solvers_ubsan
+	$(UBSAN_ENV) $(BUILD)/test_ising_core_ubsan
+	$(UBSAN_ENV) $(BUILD)/test_ising_solvers_ubsan
 
-test-asan: $(BUILD)/test_ising_core_asan
-	MallocNanoZone=0 ASAN_OPTIONS=detect_leaks=$(if $(filter Darwin,$(UNAME_S)),0,1):halt_on_error=1 \
-	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 $(BUILD)/test_ising_core_asan
+test-asan: $(BUILD)/test_ising_core_asan $(BUILD)/test_ising_solvers_asan
+	$(ASAN_ENV) $(BUILD)/test_ising_core_asan
+	$(ASAN_ENV) $(BUILD)/test_ising_solvers_asan
 
 clean:
 	rm -rf $(BUILD)/qising_obj $(BUILD)/qising_ubsan $(BUILD)/qising_asan \
-	       $(LIB) $(TEST_BIN) $(BUILD)/test_ising_core_ubsan $(BUILD)/test_ising_core_asan
+	       $(LIB) $(TEST_BIN) $(SOLV_BIN) $(BUILD)/test_ising_core_ubsan $(BUILD)/test_ising_core_asan \
+	       $(BUILD)/test_ising_solvers_ubsan $(BUILD)/test_ising_solvers_asan

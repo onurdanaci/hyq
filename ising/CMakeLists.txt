@@ -24,6 +24,10 @@ add_library(qising SHARED
     src/bqm_hubo.cpp
     src/presolve_qpbo.cpp
     src/samplers_cpu.cpp
+    src/krylov_ref.cpp
+    src/linsolver.cpp
+    src/discrete_ls.cpp
+    src/lns.cpp
     src/gpu_stub.c
 )
 target_include_directories(qising
@@ -54,6 +58,12 @@ set_target_properties(test_ising_core PROPERTIES C_STANDARD 99 C_STANDARD_REQUIR
 target_compile_options(test_ising_core PRIVATE -Wall -Wextra -Werror -pedantic)
 target_link_libraries(test_ising_core PRIVATE qising m)
 
+add_executable(test_ising_solvers tests/test_ising_solvers.c)
+set_target_properties(test_ising_solvers PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_compile_options(test_ising_solvers PRIVATE -Wall -Wextra -Werror -pedantic)
+target_link_libraries(test_ising_solvers PRIVATE qising m)
+
 if(COMMAND add_test)
     add_test(NAME qising_core COMMAND test_ising_core)
+    add_test(NAME qising_solvers COMMAND test_ising_solvers)
 endif()
