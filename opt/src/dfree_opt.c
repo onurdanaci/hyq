@@ -471,6 +471,14 @@ static int pw_run(pw_t *s) {
                 pw_fail(s, HYQ_OK, "done: sweep decrease <= ftol");
                 goto pw_done;
             }
+            {
+                double dx = 0.0, xm = 0.0;
+                for (j = 0; j < n; ++j) { dx = fmax(dx, fabs(s->x[j] - s->xs[j])); xm = fmax(xm, fabs(s->x[j])); }
+                if (dx <= s->o.xtol * (1.0 + xm)) {
+                    pw_fail(s, HYQ_OK, "done: sweep displacement <= xtol");
+                    goto pw_done;
+                }
+            }
             for (j = 0; j < n; ++j) { s->pt[j] = 2.0 * s->x[j] - s->xs[j]; s->nd[j] = s->x[j] - s->xs[j]; }
             if (!all_finite(s->pt, n)) continue;
             PW_REQ();
@@ -557,6 +565,7 @@ void hyq_powell_options_init(hyq_powell_options *o) {
     o->struct_size = sizeof(*o);
     o->max_evals = 10000;
     o->ftol = 1e-12;
+    o->xtol = 1e-12;
     o->line_tol = 1e-8;
     o->initial_step = 1.0;
 }
@@ -568,7 +577,7 @@ hyq_opt *hyq_powell_new(size_t nparams, const double *x0, const hyq_powell_optio
     size_t j;
     OPTS_OR_DEFAULT(hyq_powell_options, hyq_powell_options_init, opts, o);
     if (!x0 || n == 0 || !all_finite(x0, n) || n > 65536) return NULL;
-    if (o.max_evals == 0 || !isfinite(o.ftol) || o.ftol < 0.0) return NULL;
+    if (o.max_evals == 0 || !isfinite(o.ftol) || o.ftol < 0.0 || !isfinite(o.xtol) || o.xtol < 0.0) return NULL;
     if (!isfinite(o.line_tol) || !(o.line_tol > 0.0 && o.line_tol < 1.0)) return NULL;
     if (!isfinite(o.initial_step) || !(o.initial_step > 0.0)) return NULL;
     s = (pw_t *)calloc(1, sizeof(*s));

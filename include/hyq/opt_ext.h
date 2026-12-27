@@ -183,12 +183,14 @@ typedef struct {
 
 /* Powell (1964) conjugate directions with Brent line minimization (golden-section bracketing,
  * parabolic + golden steps) and maximum-decrease direction replacement under Powell's test.
- * One point per ask. Stops when 2 (f_start - f) <= ftol (|f_start| + |f|) over a sweep, or on
- * max_evals. Directions start as initial_step e_j. */
+ * One point per ask. Stops when a full sweep gives 2 (f_start - f) <= ftol (|f_start| + |f|), or moves
+ * x by ||x - x_start||_inf <= xtol (1 + ||x||_inf) (needed where min f = 0: the relative decrease
+ * test alone never fires as f -> 0), or on max_evals. Directions start as initial_step e_j. */
 typedef struct {
     size_t struct_size;
     size_t max_evals;      /* default 10000 */
     double ftol;           /* >= 0; default 1e-12 */
+    double xtol;           /* >= 0; default 1e-12 */
     double line_tol;       /* relative Brent tolerance in (0, 1); default 1e-8 */
     double initial_step;   /* > 0; default 1.0 */
 } hyq_powell_options;

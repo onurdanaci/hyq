@@ -567,7 +567,7 @@ static void gate3(void) {
         memset(&bs, 0, sizeof(bs));
         rc = run_opt(op, 8, f_rosen, NULL, 1000000, &bs);
         op->best(op->self, xb, &fb);
-        CHECK(rc == HYQ_DONE && dist2(xb, one, 8) < 1e-7, "Powell 8D Rosenbrock: ||x - 1||_2 = %.3e, f = %.3e, %lu evals (%s)",
+        CHECK(rc == HYQ_DONE && dist2(xb, one, 8) < 1e-7 && bs.evals < po.max_evals, "Powell 8D Rosenbrock: ||x - 1||_2 = %.3e, f = %.3e, %lu evals, converged before the budget (%s)",
               dist2(xb, one, 8), fb, (unsigned long)bs.evals, op->error(op->self));
         op->destroy(op->self);
         hyq_nelder_mead_options_init(&no);
