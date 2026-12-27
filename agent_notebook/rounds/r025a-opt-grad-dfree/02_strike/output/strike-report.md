@@ -172,7 +172,7 @@
 | Gate | Before (`ee6d6cc`) | After (`94f34a1`) |
 |---|---|---|
 | L-BFGS 10D Rosenbrock | 6.926e−15 | 6.926e−15, identical: the scaling is exact |
-| Box Rosenbrock | 29 iterations | 29 iterations; ‖x − x*‖ = 0 (was 1.6e−16 in the report; the analytic f − 9 = 1.78e−15 is unchanged) |
+| Box Rosenbrock | 29 iterations | **Correction (RE-STRIKE #2): 60 iterations / 91 evals, not 29** (and 69 / 82 from (−1.2, 1, …), not 58 / 65); ‖x − x*‖ = 0. The "29" was read from a stale build. Restored to 29 / 41 and 58 / 65 at `00ddf3f`, see below. |
 | Ellipsoid | 202 / 226 | 202 / 226, identical |
 | Armijo L-BFGS | 9.06e−13 | 8.71e−13 |
 | Nelder-Mead | 6.4e−13 | 6.0e−13 (convex contraction) |
@@ -193,9 +193,36 @@
 - **On Air, also:** root `make test`, `make -C alg test`, bounds and links.
 - **Air ASan:** it aborts during sanitizer initialization (`asan_init_is_running`) for every binary on this machine, so ASan coverage is laptop-01 and laptop-02.
 - **Repro:** each record's `[regress]` lines print the 20 regression results, which mirror Carbon's 6 dynamic probes (B2, B3, B4a, B4b, M1, M2) plus B1, N1 and N2.
-- **Re-strike process note:** a stale-object build during development briefly printed wrong iteration counts. Every number above comes from a clean rebuild (`rm opt/build/*.o`), and the fleet always builds clean.
+- **Re-strike process note:** a stale-object build during development briefly printed wrong iteration counts. I claimed every number above came from a clean rebuild; the box-Rosenbrock row did not (see the correction in that row). The fleet records print only the regression lines, so they did not catch it; from RE-STRIKE #2 on they also print the box gate.
 
 ## Not tested (re-strike)
 
 - M3 on a real 32-bit `size_t`: no such toolchain on the fleet.
 - The L-BFGS scaling when \|g\| changes by more than 2^1000 within one run. The tell then returns `E_NUMERIC` ("gradient overflows the internal scale") instead of continuing.
+
+# RE-STRIKE #2 for Carbon RE-AUDIT #1 (`bae1e42`: FAIL 1 / 0 / 2), at `00ddf3f`
+
+| Finding | Fix (`opt/src/grad_opt.c`) | Regression (`test_opt_ext` `regress2()`) |
+|---|---|---|
+| RA1-B1 | Without memory (cnt = 0: first step, or a reset), `lb_dir_bounded` now uses B0 = θI with θ = min(σ, 1) in σ-scaled units. θ = σ gives the classic raw L-BFGS-B step −g, exactly, because σ is a power of two; θ = 1 gives the scale-invariant unit-scale step. The code takes the longer of the two. If max\|g\|/θ < 8ε·max\|x\|, θ is lowered so the Cauchy step clears 8 ulp(max\|x\|). | Carbon's repro verbatim (0.5x², bounds ±1e30, x0 = 1e20): x = 0 in 1 iteration (was iters 0, "no descent direction"). The bounded twin of B4.1 (\|g0\| = 1048.6 at 1e20): exact in 2 iterations. |
+| RA1-B1 (units) | Same fix. Carbon's proposed `th = 1.0` default fixed the repro, but at 94f34a1 it had silently made the first bounded step 4× shorter on the box gate (σ = 1/4): 60 iterations instead of 29. Pure θ = σ restores 29 but breaks B4.2 (f × 1e−200, whose raw step is ~1e−200), hence min(σ, 1). | f = ½‖x − xs‖² on [−3, 3]³, max\|g0\| = 2: the first step is the Newton step, so 1 iteration (94f34a1: 2). |
+| RA1-N1 | `lb_push` forms θ = yᵀy / sᵀy only after sᵀy > 0 is established, so y = 0 never evaluates 0/0. The subspace update divides twice, `(dot / θ) / θ`, so θ² cannot underflow. | Linear f on [−1, 1]²: y = 0, FE_INVALID not raised. On 94f34a1 this raises only at −O0: Apple clang −O2 deletes the dead 0/0. |
+| RA1-N2 | This section, the corrected box row above, the refreshed `check.md`, and the RE-STRIKE #1 and #2 run records. | n/a |
+
+- **`test_opt_ext`: 68/0.** That is the 44 original gates, the 20 RE-AUDIT #1 regressions and 4 new ones.
+- **The 4 new regressions on the 94f34a1 library:** 3 fail (both RA1-B1 checks and the units check). The 4th, RA1-N1, fails only at −O0.
+- **Original gates at `00ddf3f` vs `ee6d6cc`:**
+  - Box Rosenbrock: 29 / 41 and 58 / 65 iterations / evals, identical to `ee6d6cc`.
+  - L-BFGS 10D (80 / 98), Rosenbrock (94 / 172), ellipsoid (202 / 226) and Armijo (8.708e−13): unchanged.
+  - B4.2 L-BFGS-B at f × 1e+200: still exact, now 2 iterations / 4 evals (was 2 / 3).
+- **Header (`include/hyq/opt_ext.h`, comment only):** the old text said a scaled objective "follows the same path". That is true for the unbounded mode, which takes a unit-length first step. In the bounded mode it now holds only while max\|g0\| < 1. Both modes still converge at 1e±200.
+
+| Run (at `00ddf3f`) | Host and toolchain | Results |
+|---|---|---|
+| `20261227T210733Z-laptop-01-opt-ext2-laptop01` | gcc 11.4 | `test_opt_ext` 68/0 plain, ASan+LSan and UBSan; `test_opt`; root `make test`; `make -C alg test`; ctest `opt` 3/3; bounds. |
+| `20261227T210735Z-laptop-02-opt-ext2-laptop02` | Apple clang | 68/0 plain, ASan and UBSan; root `make test`; `make -C alg test`; ctest `opt` 3/3; bounds. |
+| `20261227T210737Z-local-opt-ext2-air` | Apple clang | 68/0 plain and UBSan; root and alg tests; bounds; links. |
+
+- Each record's `[regress]` lines include the box-Rosenbrock gate (29 iterations) and the RA1 checks.
+- **Python:** `py/tests/test_optimizers.py` 131/0 on Air against `00ddf3f`.
+- **Not tested:** the post-reset branch of RA1-B1 (memory dropped by a degenerate K while \|x\| > 2.8e14). It runs the same code as the cnt = 0 path, and I could not construct a reset deterministically.
