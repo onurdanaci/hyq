@@ -53,7 +53,7 @@ endif
 CORE_SRCS := core/src/hyq_run.c core/src/ref_sim.c core/src/wrappers.c
 CORE_OBJS := $(patsubst core/src/%.c,build/%.o,$(CORE_SRCS))
 
-UNIFIED_C_SRCS := $(CORE_SRCS) opt/src/hyq_opt.c opt/src/cmaes_cobyla.c \
+UNIFIED_C_SRCS := $(CORE_SRCS) opt/src/hyq_opt.c opt/src/cmaes_cobyla.c opt/src/grad_opt.c opt/src/dfree_opt.c \
                   alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c alg/src/qaoa.c \
                   alg/src/shadows.c alg/src/primitives.c alg/src/ansatz.c alg/src/qkernel_ext.c alg/src/qse.c alg/src/vqd.c alg/src/qng_varqite.c alg/src/shadow_adapt.c \
                   cal/src/cal_math.c cal/src/cal_parse.c cal/src/cal_cache.c
@@ -182,7 +182,7 @@ build/test_core_asan: $(CORE_SRCS) core/tests/test_core.c include/hyq/core.h
 	$(CC) $(SANFLAGS) $(CORE_SRCS) core/tests/test_core.c -lm -o $@
 
 # Verify every public header compiles cleanly under strict C99 AND C++17
-build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h include/hyq/gpu.h include/hyq/shadows.h include/hyq/primitives.h include/hyq/ansatz.h include/hyq/excited.h include/hyq/adaptive.h
+build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h include/hyq/gpu.h include/hyq/shadows.h include/hyq/primitives.h include/hyq/ansatz.h include/hyq/excited.h include/hyq/adaptive.h include/hyq/opt_ext.h
 	@mkdir -p build
 	@for h in include/hyq/*.h; do \
 		$(CC) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -fsyntax-only "$$h" || exit 1; \

@@ -44,7 +44,7 @@ endforeach()
 
 add_library(hyq_shared SHARED
     core/src/hyq_run.c core/src/ref_sim.c core/src/wrappers.c
-    opt/src/hyq_opt.c opt/src/cmaes_cobyla.c
+    opt/src/hyq_opt.c opt/src/cmaes_cobyla.c opt/src/grad_opt.c opt/src/dfree_opt.c
     compile/src/hyq_compile.c
     sim/src/hyq_sim.cpp
     alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c alg/src/qaoa.c
