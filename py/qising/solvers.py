@@ -6,6 +6,7 @@ All paths produce the same canonical CSR (row-major, ascending columns, duplicat
 bitwise identical whichever container the caller uses.
 """
 
+import numbers
 from ctypes import POINTER, byref, c_double, c_int8, c_int32, c_int64, c_void_p
 
 from . import _abi
@@ -26,6 +27,41 @@ class Csr:
         return len(self.indices)
 
 
+def _csr_ptrs(a, pins, with_data=True):
+    """Strictly converted (indptr, indices[, data]) pointers of a Csr, validated BEFORE any C call (Carbon r024d
+    RA-1, Trap #38): len(indptr) == n_rows + 1, indptr[0] == 0, indptr non-decreasing, indptr[n_rows] ==
+    len(indices) (== len(data)), 0 <= indices < n_cols. Returns the pointers and the pattern bytes."""
+    m = _abi.check_int("n_rows", a.n_rows, 0, 2 ** 31 - 1)
+    n = _abi.check_int("n_cols", a.n_cols, 0, 2 ** 31 - 1)
+    ip, ni = _ptr_array(a.indptr, c_int64, "int64", pins, "indptr")
+    ipb = pins[-1]
+    ix, nx = _ptr_array(a.indices, c_int32, "int32", pins, "indices", 0, max(n - 1, 0))
+    ixb = pins[-1]
+    if ni != m + 1:
+        raise ValueError("CSR indptr has %d entries, expected n_rows + 1 = %d" % (ni, m + 1))
+    if _is_ndarray(ipb):
+        np = _numpy()
+        if ipb[0] != 0 or (m and bool((np.diff(ipb) < 0).any())):
+            raise ValueError("CSR indptr must start at 0 and be non-decreasing")
+        last = int(ipb[m])
+    else:
+        if ipb[0] != 0 or any(ipb[i + 1] < ipb[i] for i in range(m)):
+            raise ValueError("CSR indptr must start at 0 and be non-decreasing")
+        last = ipb[m]
+    if last != nx:
+        raise ValueError("CSR indptr[n_rows] = %d but len(indices) = %d" % (last, nx))
+    if nx and n == 0:
+        raise ValueError("CSR has entries but n_cols = 0")
+    out = [ip, ix]
+    if with_data:
+        pv, nd = _ptr_array(a.data, c_double, "float64", pins, "values")
+        if nd != nx:
+            raise ValueError("CSR len(data) = %d but len(indices) = %d" % (nd, nx))
+        out.append(pv)
+    key = (m, n, bytes(memoryview(ipb).cast("B"))[:8 * ni], bytes(memoryview(ixb).cast("B"))[:4 * nx])
+    return out, key
+
+
 def as_csr(A):
     """Csr from scipy.sparse, a 2-D ndarray, a dense list of lists or a CSR tuple."""
     if isinstance(A, Csr):
@@ -42,13 +78,18 @@ def as_csr(A):
         np = _numpy()
         if A.ndim != 2:
             raise ValueError("dense matrix must be two-dimensional")
+        if A.dtype.kind not in "fiu":
+            raise TypeError("dense matrix must have a real numeric dtype, got %s" % A.dtype)
         m, n = A.shape
         rows, cols = np.nonzero(A)
         counts = np.bincount(rows, minlength=m)
         indptr = np.zeros(m + 1, np.int64)
         np.cumsum(counts, out=indptr[1:])
         return Csr(int(m), int(n), indptr, cols.astype(np.int32), np.ascontiguousarray(A[rows, cols], np.float64))
-    if isinstance(A, tuple) and len(A) == 5:
+    # CSR tuple (n_rows, n_cols, indptr, indices, data): only when n_rows is an integer, so a 5 x 5 dense
+    # tuple of tuples stays a dense matrix (Carbon r024d RA-1c)
+    if (isinstance(A, tuple) and len(A) == 5 and isinstance(A[0], numbers.Integral)
+            and not _abi._is_boolish(A[0])):
         return Csr(_abi.check_int("n_rows", A[0], 0, 2 ** 31 - 1), _abi.check_int("n_cols", A[1], 0, 2 ** 31 - 1),
                    A[2], A[3], A[4])
     if isinstance(A, (list, tuple)):
@@ -59,9 +100,10 @@ def as_csr(A):
             if len(row) != n:
                 raise ValueError("ragged dense matrix (row %d)" % i)
             for j, v in enumerate(row):
-                if v != 0:
+                v = _abi.check_float("A[%d][%d]" % (i, j), v)  # type-checked before the zero test
+                if v != 0.0:
                     indices.append(j)
-                    data.append(_abi.check_float("A[%d][%d]" % (i, j), v))
+                    data.append(v)
             indptr.append(len(indices))
         return Csr(m, n, indptr, indices, data)
     raise TypeError("unsupported matrix container %r" % type(A).__name__)
@@ -133,13 +175,12 @@ class LinearSolver(Handle):
     def analyze(self, A):
         a = as_csr(A)
         pins = []
-        ip, _ = _ptr_array(a.indptr, c_int64, "int64", pins, "indptr")
-        ix, _ = _ptr_array(a.indices, c_int32, "int32", pins, "indices")
+        (ip, ix), key = _csr_ptrs(a, pins, with_data=False)
         with _Borrow(self, self.ctx):
-            self.ctx.check(lib.qising_linsolver_analyze_csr(self._raw, a.n_rows, a.n_cols, ip, ix), "linsolver_analyze")
+            self.ctx.check(lib.qising_linsolver_analyze_csr(self._raw, key[0], key[1], ip, ix), "linsolver_analyze")
             self.ctx._raise_callback()
         del pins
-        self._shape = (a.n_rows, a.n_cols, a.nnz)
+        self._shape = key  # (n_rows, n_cols, indptr bytes, indices bytes): the full analysed pattern
         return self
 
     def solve(self, A, b, x0=None):
@@ -147,10 +188,11 @@ class LinearSolver(Handle):
         a = as_csr(A)
         if self._shape is None:
             self.analyze(a)
-        if (a.n_rows, a.n_cols, a.nnz) != self._shape:
-            raise ValueError("matrix pattern %r differs from the analysed %r" % ((a.n_rows, a.n_cols, a.nnz), self._shape))
         pins = []
-        pv, _ = _ptr_array(a.data, c_double, "float64", pins, "values")
+        (_, _, pv), key = _csr_ptrs(a, pins)
+        if key != self._shape:  # same (m, n, nnz) is not enough: indptr and indices must match (RA-1b)
+            raise ValueError("matrix sparsity pattern (%d x %d, nnz %d) differs from the analysed one"
+                             % (key[0], key[1], len(key[3]) // 4))
         pb, nb = _ptr_array(b, c_double, "float64", pins, "b")
         if nb != a.n_rows:
             raise ValueError("len(b) = %d but A has %d rows" % (nb, a.n_rows))
@@ -189,9 +231,7 @@ def binary_least_squares(ctx, A, b, l0_penalty=0.0, **sample_opts):
     """min ||A x - b||^2 + l0_penalty |x|_0 over x in {0, 1}^n: (x list, residual norm, SampleSetResult)."""
     a = as_csr(A)
     pins = []
-    ip, _ = _ptr_array(a.indptr, c_int64, "int64", pins, "indptr")
-    ix, _ = _ptr_array(a.indices, c_int32, "int32", pins, "indices")
-    pv, _ = _ptr_array(a.data, c_double, "float64", pins, "values")
+    (ip, ix, pv), _ = _csr_ptrs(a, pins)
     pb, nb = _ptr_array(b, c_double, "float64", pins, "b")
     if nb != a.n_rows:
         raise ValueError("len(b) = %d but A has %d rows" % (nb, a.n_rows))

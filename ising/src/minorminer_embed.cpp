@@ -42,20 +42,6 @@ struct SplitMix {
     uint64_t below(uint64_t n) { return n ? next() % n : 0; }
 };
 
-// Validates a caller-supplied graph the same way the callback registration does.
-int32_t check_graph(qising_context_t *ctx, const qising_hardware_graph_t *g) {
-    if (!size_ok(g)) return fail(ctx, QISING_E_ARG, "qising: invalid hardware graph struct");
-    if (g->num_qubits < 0 || g->num_qubits > kMaxVars || g->num_edges < 0)
-        return fail(ctx, QISING_E_ARG, "qising: hardware graph sizes out of range");
-    if (g->num_edges > 0 && !g->edges) return fail(ctx, QISING_E_ARG, "qising: hardware graph edges NULL");
-    for (int32_t e = 0; e < g->num_edges; ++e) {
-        const int32_t u = g->edges[2 * (size_t)e], v = g->edges[2 * (size_t)e + 1];
-        if (u < 0 || v < 0 || u >= g->num_qubits || v >= g->num_qubits || u == v)
-            return fail(ctx, QISING_E_ARG, "qising: hardware edge endpoint invalid");
-    }
-    return QISING_OK;
-}
-
 bool active(const qising_hardware_graph_t *g, int32_t q) { return !g->qubit_active || g->qubit_active[q] != 0; }
 
 // Deduplicated (u < v) edges between active qubits, sorted.
@@ -320,7 +306,7 @@ int32_t embedding_lookup(qising_context_t *ctx, const qising_bqm_t *b, const qis
             return fail(ctx, QISING_E_ARG, "qising: no hardware graph given and none registered with the QPU callback");
         graph = &ctx->graph;
     } else {
-        const int32_t st = check_graph(ctx, graph);
+        const int32_t st = qisingi::check_hardware_graph(ctx, graph);
         if (st != QISING_OK) return st;
     }
     const auto edges = active_edges(graph);
@@ -406,20 +392,37 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
         if (i > j) std::swap(i, j);
         ++npair[{i, j}];
     }
+    // auto_scale = 1: work in units where max |h|, |J| is in [0.5, 1) (an exact
+    // power of two, Carbon r024d RA-2), so the chain-strength norm, its floor
+    // and the autoscale factor never over- or underflow; the final s maps back.
+    // auto_scale = 0: caller units (they must already fit the ranges).
+    int sh = 0;
+    if (o.auto_scale && b->max_abs > 0.0 && std::isfinite(b->max_abs)) (void)std::frexp(b->max_abs, &sh);
+    auto nz = [&](double x) { return std::ldexp(x, -sh); };
     std::map<std::pair<int32_t, int32_t>, double> jlog;
-    std::vector<double> sq((size_t)n, 0.0);
+    std::vector<double> vmax((size_t)n, 0.0), ssq((size_t)n, 0.0);
     for (size_t k = 0; k < b->urow.size(); ++k) {
         const int32_t i = b->urow[k], j = b->ucol[k];
-        const double v = b->uval[k];
+        const double v = nz(b->uval[k]);
         jlog[{i, j}] = v;
-        sq[(size_t)i] += v * v;
-        sq[(size_t)j] += v * v;
+        vmax[(size_t)i] = std::max(vmax[(size_t)i], std::fabs(v));
+        vmax[(size_t)j] = std::max(vmax[(size_t)j], std::fabs(v));
     }
+    for (size_t k = 0; k < b->urow.size(); ++k) {  // scaled 2-norm: vmax sqrt(sum (v / vmax)^2)
+        const int32_t i = b->urow[k], j = b->ucol[k];
+        const double v = nz(b->uval[k]);
+        if (vmax[(size_t)i] > 0.0) ssq[(size_t)i] += (v / vmax[(size_t)i]) * (v / vmax[(size_t)i]);
+        if (vmax[(size_t)j] > 0.0) ssq[(size_t)j] += (v / vmax[(size_t)j]) * (v / vmax[(size_t)j]);
+    }
+    // floor for a chain with no field and no coupler: 1 in the normalized units;
+    // in caller units 1, or the largest ferromagnetic coupler the range allows
+    const double cfloor = o.auto_scale ? 1.0 : std::min(1.0, -g.j_range[0]);
     std::vector<double> jc((size_t)n);
     for (int32_t i = 0; i < n; ++i) {
         const int64_t len = emb->cptr[(size_t)i + 1] - emb->cptr[(size_t)i];
-        double c = std::max(o.chain_kappa * std::sqrt(sq[(size_t)i]), 0.5 * std::fabs(b->h[(size_t)i]));
-        if (!(c > 0.0) && len >= 2) c = 1.0;
+        const double norm = vmax[(size_t)i] * std::sqrt(ssq[(size_t)i]);
+        double c = std::max(o.chain_kappa * norm, 0.5 * std::fabs(nz(b->h[(size_t)i])));
+        if (!(c > 0.0) && len >= 2) c = cfloor;
         if (!is_finite(c)) return fail(ctx, QISING_E_NUMERIC, "qising: chain strength overflowed");
         jc[(size_t)i] = c;
     }
@@ -427,7 +430,7 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
     std::vector<int32_t> uv;
     for (int32_t i = 0; i < n; ++i) {
         const int64_t a = emb->cptr[(size_t)i], z = emb->cptr[(size_t)i + 1];
-        for (int64_t k = a; k < z; ++k) hp[(size_t)emb->cq[(size_t)k]] = b->h[(size_t)i] / (double)(z - a);
+        for (int64_t k = a; k < z; ++k) hp[(size_t)emb->cq[(size_t)k]] = nz(b->h[(size_t)i]) / (double)(z - a);
     }
     for (const auto &p : edges) {
         int32_t i = owner[(size_t)p.first], j = owner[(size_t)p.second];
@@ -453,10 +456,15 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
     };
     for (double c : hp) lim(c, g.h_range);
     for (double c : jp) lim(c, g.j_range);
+    // s c can round one ULP past the range edge: clamp nonzero entries into it
+    auto put = [](double &c, double sc, const double *rg) {
+        if (c == 0.0) return;
+        c = std::min(std::max(c * sc, rg[0]), rg[1]);
+    };
     if (o.auto_scale) {
-        if (std::isfinite(s) && s != 1.0) {
-            for (double &c : hp) c *= s;
-            for (double &c : jp) c *= s;
+        if (std::isfinite(s) && s > 0.0) {
+            for (double &c : hp) put(c, s, g.h_range);
+            for (double &c : jp) put(c, s, g.j_range);
             *flags |= QISING_FLAG_AUTOSCALED;
         }
     } else if (s < 1.0) {
@@ -484,6 +492,9 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
     // unembed
     uint64_t broken = 0;
     std::vector<uint8_t> tie((size_t)n);
+    int tsh = 0;
+    if (b->max_abs > 0.0 && std::isfinite(b->max_abs)) (void)std::frexp(b->max_abs, &tsh);
+    tsh = tsh > 960 ? tsh - 960 : 0;
     for (size_t r = 0; r < R; ++r) {
         const int8_t *ph = phys.data() + r * (size_t)N;
         int8_t *ls = spins + r * (size_t)n;
@@ -497,9 +508,12 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
         }
         for (int32_t i = 0; i < n; ++i) {  // ascending: decided spins only
             if (!tie[(size_t)i]) continue;
+            // local field in the exponent window of the samplers (max |coef| <= 2^960)
+            // so 1e308-scale terms cancel instead of overflowing (Carbon r024d RA-2)
             KSum f;
-            f.add(b->h[(size_t)i]);
-            for (int64_t e = b->rp[(size_t)i]; e < b->rp[(size_t)i + 1]; ++e) f.add(b->cv[(size_t)e] * ls[b->ci[(size_t)e]]);
+            f.add(std::ldexp(b->h[(size_t)i], -tsh));
+            for (int64_t e = b->rp[(size_t)i]; e < b->rp[(size_t)i + 1]; ++e)
+                f.add(std::ldexp(b->cv[(size_t)e], -tsh) * ls[b->ci[(size_t)e]]);
             const double fv = f.value();
             if (fv > 0.0) ls[i] = -1;
             else if (fv < 0.0) ls[i] = 1;

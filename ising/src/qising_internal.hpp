@@ -178,6 +178,8 @@ int32_t bqm_from_canonical(qising_context_t *ctx, int32_t n, int32_t vartype,
                            double offset, qising_bqm_t **out);
 
 // r024d: cached embedding for (bqm topology, graph or the registered graph)
+int32_t check_hardware_graph(qising_context_t *ctx, const qising_hardware_graph_t *graph);
+int32_t check_sample_options(qising_context_t *ctx, const qising_sample_options_t *opts);
 int32_t embedding_lookup(qising_context_t *ctx, const qising_bqm_t *bqm, const qising_hardware_graph_t *graph,
                          const qising_embedding **out);
 // r024d: embed -> chain strengths -> autoscale -> registered callback ->

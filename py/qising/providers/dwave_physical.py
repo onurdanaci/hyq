@@ -6,7 +6,7 @@ libqising embeds (cached per topology), sets chain strengths, autoscales into th
 unembeds. The inner loop calls sampler.sample_ising(h_phys, J_phys, ...) directly: no EmbeddingComposite.
 """
 
-from .. import core
+from .. import _abi, core
 
 _HINT = "qising.providers.DWavePhysicalProvider needs dwave-system: pip install qising[dwave] " \
         "(or pass sampler=<an object with nodelist, edgelist, properties, sample_ising>)"
@@ -29,8 +29,8 @@ def _rows_by_qubit(result, n_phys):
     for rec in result.record.sample:
         rec = list(rec)
         row = [1] * n_phys
-        for q, k in pos.items():
-            row[int(q)] = int(rec[k])
+        for q, k in pos.items():  # spins are passed on unconverted: the adapter validates them strictly
+            row[_abi.check_int("result qubit", q, 0, n_phys - 1)] = rec[k]
         rows.append(row)
     return rows
 
@@ -39,8 +39,10 @@ class DWavePhysicalProvider:
     def __init__(self, sampler=None, ctx=None, sampler_kwargs=None, **sampler_init):
         self.sampler = sampler if sampler is not None else _default_sampler(**sampler_init)
         self.sampler_kwargs = dict(sampler_kwargs or {})
-        nodes = [int(q) for q in self.sampler.nodelist]
-        edges = [(int(u), int(v)) for u, v in self.sampler.edgelist]
+        # qubit IDs are non-negative integers: no int() coercion, negatives rejected (Carbon r024d RA-5d)
+        nodes = [_abi.check_int("nodelist qubit", q, 0, 2 ** 31 - 3) for q in self.sampler.nodelist]
+        edges = [(_abi.check_int("edgelist qubit", u, 0, 2 ** 31 - 3), _abi.check_int("edgelist qubit", v, 0, 2 ** 31 - 3))
+                 for u, v in self.sampler.edgelist]
         props = getattr(self.sampler, "properties", {}) or {}
         n = (max(nodes) + 1) if nodes else 0
         n = max(n, int(props.get("num_qubits", n)))

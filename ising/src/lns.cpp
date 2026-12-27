@@ -90,6 +90,10 @@ extern "C" QISING_EXPORT int32_t qising_solve_bqm_lns(qising_context_t *ctx, con
     } else {
         qising_sample_options_init(&o);
     }
+    {   // validated up front, also when no LNS round runs (Carbon r024d RA-5c)
+        const int32_t vst = qisingi::check_sample_options(ctx, &o);
+        if (vst != QISING_OK) return vst;
+    }
     const int32_t n = bqm->n;
     const int32_t k = std::min(subproblem_size, std::max(n, 1));
     std::vector<int8_t> s((size_t)n), cand((size_t)n);

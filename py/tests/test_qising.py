@@ -410,6 +410,106 @@ def test_mock_pipeline():
     check(lo.lowest() == ({0: 1, 1: -1}, -1.5) and lo.info["run_time"] == 1, "Leap CQM passthrough normalized")
 
 
+def test_audit1_r024d():
+    """Carbon r024d AUDIT #1 regressions: RA-1 (CSR validation / pattern), RA-3 (strict types), RA-4 (shapes),
+    RA-5d/e (provider IDs, callback lifetime)."""
+    ctx = qising.Context()
+    # RA-1a: malformed CSR buffers raise before any C call
+    for bad in [(2, 2, [0, 1], [0, 1], [1.0, 1.0]), (2, 2, [0, 1, 2], [0], [1.0, 1.0]),
+                (2, 2, [0, 1, 2], [0, 1], [1.0]), (2, 2, [1, 1, 2], [0, 1], [1.0, 1.0]),
+                (2, 2, [0, 2, 1], [0, 1], [1.0, 1.0]), (2, 2, [0, 1, 2], [0, 2], [1.0, 1.0])]:
+        check(raises(ValueError, qising.solve_linear, ctx, bad, [1.0, 1.0]) is not None,
+              "RA-1a: malformed CSR %r rejected in Python" % (bad[2:4],))
+        check(raises(ValueError, qising.binary_least_squares, ctx, bad, [1.0, 1.0]) is not None,
+              "RA-1a: malformed CSR %r rejected by binary_least_squares" % (bad[2:4],))
+    # RA-1b: same (m, n, nnz), different pattern
+    with qising.LinearSolver(ctx, sample=dict(backend="ref_krylov_fp64")) as s:
+        s.analyze([[2.0, 0.0], [0.0, 3.0]])
+        check(raises(ValueError, s.solve, [[2.0, 1.0], [0.0, 0.0]], [3.0, 3.0]) is not None,
+              "RA-1b: solve() rejects a changed sparsity pattern of equal nnz")
+        x, r = s.solve([[4.0, 0.0], [0.0, 6.0]], [4.0, 6.0])
+        check(r.status == 0 and abs(x[0] - 1.0) < 1e-12 and abs(x[1] - 1.0) < 1e-12, "RA-1b: same pattern, new values solve")
+    # RA-1c: a 5 x 5 dense tuple of tuples is a dense matrix, not a CSR 5-tuple
+    eye5 = tuple(tuple(2.0 if i == j else 0.0 for j in range(5)) for i in range(5))
+    c5 = qising.as_csr(eye5)
+    check(c5.n_rows == 5 and c5.n_cols == 5 and c5.nnz == 5, "RA-1c: 5x5 dense tuple of tuples parsed as dense")
+    # RA-3a: energies never wrap or coerce
+    b = qising.BQM(ctx, [0.5, -0.5], {(0, 1): 1.0})
+    hb = qising.HUBO(ctx, {(0, 1): 1.0})
+    for bad, exc in [([255, 1], ValueError), ([257, 1], ValueError), ([True, 1], TypeError), ([1.0, 1], TypeError),
+                     (["1", 1], TypeError)]:
+        check(raises(exc, b.energy, bad) is not None and raises(exc, hb.energy, bad) is not None,
+              "RA-3a: energy(%r) -> %s" % (bad, exc.__name__))
+    # RA-3c: adapter edges and callback spins are strict
+    for e in [(True, 1), (0.0, 1), ("0", 1)]:
+        check(raises(TypeError, qising.PhysicalQpuAdapter, lambda *a: [], 4, [e]) is not None,
+              "RA-3c: adapter edge %r rejected" % (e,))
+
+    def floaty(h, cpl, j, reads, seed, sched):
+        return [[1.0 if q % 2 else -1.0 for q in range(len(h))] for _ in range(reads)]
+
+    ctx.set_physical_qpu(qising.PhysicalQpuAdapter(floaty, 4, [(0, 1), (1, 2), (2, 3), (3, 0)], j_range=(-2.0, 1.0)))
+    e = raises(qising.QisingCallbackError, qising.sample, ctx, b, backend="ext_physical_qpu", num_reads=1)
+    check(e is not None and isinstance(e.__cause__, TypeError), "RA-3c: float spins from the annealer rejected")
+    # RA-4: shapes kept, non-square rejected, single-pass iterables
+    check(qising.BQM(ctx, J=[[0.0] * 5 for _ in range(5)]).num_variables == 5, "RA-4a: 5x5 zero matrix keeps 5 variables")
+    check(raises(ValueError, qising.BQM, ctx, J=[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]) is not None, "RA-4a: 2x3 J rejected")
+    bg = qising.BQM(ctx, h=(0.5 for _ in range(2)), J=((i for i in [0]), (j for j in [1]), (-1.0 for _ in [0])))
+    check(bg.num_variables == 2 and bg.energy([1, 1]) == 0.0, "RA-4c: single-pass generators for h and COO J")
+    np = None
+    try:
+        import numpy as np
+        import scipy.sparse as sp
+    except ImportError:
+        pass
+    if np is not None:
+        check(qising.BQM(ctx, J=sp.csr_matrix((5, 5))).num_variables == 5 and qising.BQM(ctx, J=np.zeros((5, 5))).num_variables == 5,
+              "RA-4a: scipy.sparse / ndarray shape kept")
+        # RA-3b: dtype and range guards before casting
+        check(raises(ValueError, qising.solve_linear, ctx,
+                     (2, 2, np.array([0, 1, 2], np.int64), np.array([0, 2 ** 32 + 1], np.int64), np.array([2.0, 3.0])),
+                     [1.0, 1.0]) is not None, "RA-3b: int64 index >= 2^31 rejected (no wrap)")
+        check(raises(TypeError, qising.BQM, ctx, None, (np.array([0.0]), np.array([1.0]), np.array([1.0]))) is not None,
+              "RA-3b: float index array rejected")
+        check(raises(TypeError, qising.BQM, ctx, np.array([True, False])) is not None, "RA-3b: bool h array rejected")
+        check(raises(ValueError, b.energy, np.array([255, 1], np.int64)) is not None, "RA-3a: ndarray sample out of int8 range")
+    # RA-5d: negative qubit IDs from a sampler
+
+    class NegSampler:
+        nodelist = [-1, 0, 1]
+        edgelist = [(0, 1)]
+        properties = {}
+
+    check(raises(ValueError, DWavePhysicalProvider, NegSampler(), ctx=qising.Context()) is not None,
+          "RA-5d: negative nodelist qubit rejected")
+    # RA-5e: unregistering from inside the callback is refused; KeyboardInterrupt stays itself
+    holder = {}
+
+    def unreg(h, cpl, j, reads, seed, sched):
+        holder["ctx"].set_physical_qpu(None)
+        return [[1] * len(h) for _ in range(reads)]
+
+    c2 = qising.Context()
+    holder["ctx"] = c2
+    b2 = qising.BQM(c2, [0.5, -0.5], {(0, 1): 1.0})
+    c2.set_physical_qpu(qising.PhysicalQpuAdapter(unreg, 4, [(0, 1), (1, 2), (2, 3), (3, 0)], j_range=(-2.0, 1.0)))
+    e = raises(qising.QisingCallbackError, qising.sample, c2, b2, backend="ext_physical_qpu", num_reads=1)
+    check(e is not None and isinstance(e.__cause__, qising.QisingError), "RA-5e: set_physical_qpu inside the callback refused")
+
+    def ctrl_c(h, cpl, j, reads, seed, sched):
+        raise KeyboardInterrupt("simulated")
+
+    c2.set_physical_qpu(qising.PhysicalQpuAdapter(ctrl_c, 4, [(0, 1), (1, 2), (2, 3), (3, 0)], j_range=(-2.0, 1.0)))
+    try:
+        qising.sample(c2, b2, backend="ext_physical_qpu", num_reads=1)
+        got = None
+    except KeyboardInterrupt:
+        got = "kbd"
+    except Exception as exc:
+        got = type(exc).__name__
+    check(got == "kbd", "RA-5e: KeyboardInterrupt in the callback propagates as KeyboardInterrupt (got %r)" % got)
+
+
 def main():
     t0 = time.time()
     test_abi_handles_guards()
@@ -417,6 +517,7 @@ def main():
     test_stdlib_only()
     test_callback_and_gil()
     test_mock_pipeline()
+    test_audit1_r024d()
     for s in SKIP:
         print("SKIP:", s)
     print("test_qising (%s, %s): %d passed, %d failed, %d skipped, %.1f s" % (

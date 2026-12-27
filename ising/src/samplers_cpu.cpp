@@ -663,8 +663,10 @@ int32_t backend_gate(qising_context_t *ctx, int32_t backend) {
     case QISING_BACKEND_CPU_TABU:
     case QISING_BACKEND_CPU_SQA_PIMC:
         return QISING_OK;
-    case QISING_BACKEND_EXT_PHYSICAL_QPU:
-        return 2;  // r024d: embedded on the registered physical QPU callback
+    case QISING_BACKEND_EXT_PHYSICAL_QPU:  // r024d: embedded on the registered physical QPU callback
+        if (!ctx->qpu_fn || !ctx->has_graph)   // checked before any presolve short-circuit (Carbon r024d RA-5b)
+            return fail(ctx, QISING_E_UNSUPPORTED, "qising: EXT_PHYSICAL_QPU needs a registered physical QPU callback");
+        return 2;
     case QISING_BACKEND_REF_KRYLOV_FP64:
         return fail(ctx, QISING_E_UNSUPPORTED, "qising: REF_KRYLOV_FP64 is a linear-solver backend, not a sampler");
     default:
@@ -673,6 +675,17 @@ int32_t backend_gate(qising_context_t *ctx, int32_t backend) {
 }
 
 }  // namespace
+
+// Full validation of sampler options without sampling: lets callers with an
+// early exit (LNS with max_lns_iters = 0) reject what qising_sample_bqm would
+// (Carbon r024d RA-5c).
+int32_t qisingi::check_sample_options(qising_context_t *ctx, const qising_sample_options_t *opts) {
+    Plan p;
+    const int32_t st = validate(ctx, opts, p);
+    if (st != QISING_OK) return st;
+    const int32_t gate = backend_gate(ctx, p.o.backend);
+    return gate < 0 ? gate : QISING_OK;
+}
 
 extern "C" {
 

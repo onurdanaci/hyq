@@ -49,7 +49,7 @@ class Handle:
     """One C object: borrow counting, deferred destroy, idempotent close, context manager, __del__."""
 
     def _init_handle(self, raw, what, deps=()):
-        self._raw, self._what, self._closed, self._borrowers = raw, what, False, 0
+        self._raw, self._what, self._closed, self._borrowers, self._active = raw, what, False, 0, 0
         self._deps = ()
         for d in deps:
             d._retain()
@@ -117,23 +117,46 @@ class _Borrow:
         try:
             for h in self.hs:
                 h._retain()
+                h._active += 1  # a C call is running on h (dependents only retain)
                 done.append(h)
         except Exception:
             for h in done:
+                h._active -= 1
                 h._release()
             raise
         return self
 
     def __exit__(self, *exc):
         for h in self.hs:
+            h._active -= 1
             h._release()
 
 
 # ================================================================== buffers
-def _ptr_array(seq, ctype, np_dtype, pins, what):
-    """POINTER(ctype) to the elements of seq (ndarray: zero-copy when dtype and layout already match)."""
+_INT_RANGE = {c_int32: (-2 ** 31, 2 ** 31 - 1), c_int64: (-2 ** 63, 2 ** 63 - 1), c_int8: (-128, 127)}
+
+
+def _ptr_array(seq, ctype, np_dtype, pins, what, lo=None, hi=None):
+    """POINTER(ctype) to the elements of seq (ndarray: zero-copy when dtype and layout already match).
+
+    Strict (Trap #47, Carbon r024d RA-3): integer buffers take integer dtypes / ints only (bool and float
+    rejected) and are range-checked before any cast, so nothing wraps; FP64 buffers take numbers, never bool.
+    """
+    if ctype is not c_double:
+        rlo, rhi = _INT_RANGE[ctype]
+        lo, hi = rlo if lo is None else lo, rhi if hi is None else hi
     if _is_ndarray(seq):
         np = _numpy()
+        k = seq.dtype.kind
+        if ctype is c_double:
+            if k not in "fiu":
+                raise TypeError("%s must be a real numeric array (bool / complex / object rejected), got dtype %s"
+                                % (what, seq.dtype))
+        else:
+            if k not in "iu":
+                raise TypeError("%s must be an integer array (bool and float rejected), got dtype %s" % (what, seq.dtype))
+            if seq.size and (int(seq.min()) < lo or int(seq.max()) > hi):
+                raise ValueError("%s has values outside [%d, %d]" % (what, lo, hi))
         a = np.ascontiguousarray(seq, dtype=np_dtype)
         if a.ndim != 1:
             raise ValueError("%s must be one-dimensional" % what)
@@ -142,13 +165,20 @@ def _ptr_array(seq, ctype, np_dtype, pins, what):
     vals = list(seq)
     if ctype is c_double:
         vals = [_abi.check_float(what, v) for v in vals]
-    elif ctype is c_int32:
-        vals = [_abi.check_int(what, v, -2 ** 31, 2 ** 31 - 1) for v in vals]
-    elif ctype is c_int64:
-        vals = [_abi.check_int(what, v, -2 ** 63, 2 ** 63 - 1) for v in vals]
+    else:
+        vals = [_abi.check_int(what, v, lo, hi) for v in vals]
     buf = (ctype * max(1, len(vals)))(*vals)
     pins.append(buf)
     return ctypes.cast(buf, POINTER(ctype)), len(vals)
+
+
+def _spins(sample, n, what="sample"):
+    """int8 buffer of exactly n values in {-1, 0, 1} (the C side checks the vartype domain); never wraps."""
+    pins = []
+    p, k = _ptr_array(sample, c_int8, "int8", pins, what, -1, 1)
+    if k != n:
+        raise ValueError("%s has %d values, model has %d variables" % (what, k, n))
+    return p, pins
 
 
 def _int_list(x):
@@ -159,10 +189,11 @@ def _int_list(x):
 
 
 def _coo_of(J):
-    """(rows, cols, vals) from a dict {(i, j): v}, a (rows, cols, vals) triple, a scipy.sparse matrix or a 2-D
-    ndarray / list of lists (every off-diagonal entry is a term; diagonal entries move into the offset)."""
+    """(rows, cols, vals, n) from a dict {(i, j): v}, a (rows, cols, vals) triple (any iterables), a scipy.sparse
+    matrix, a 2-D ndarray or a dense list of rows; n is the square matrix order (None for dict / triple). Every
+    off-diagonal entry is a term; diagonal entries move into the offset (Carbon r024d RA-4: shape kept)."""
     if J is None:
-        return [], [], []
+        return [], [], [], None
     if isinstance(J, dict):
         rows, cols, vals = [], [], []
         for k, v in J.items():
@@ -171,29 +202,41 @@ def _coo_of(J):
             rows.append(_int_list(k[0]))
             cols.append(_int_list(k[1]))
             vals.append(v)
-        return rows, cols, vals
-    if isinstance(J, tuple) and len(J) == 3:
-        return J
+        return rows, cols, vals, None
+    if isinstance(J, tuple) and len(J) == 3:  # COO triple; single-pass iterables are materialized once
+        r, c, v = (x if _is_ndarray(x) else list(x) for x in J)
+        return r, c, v, None
     if hasattr(J, "tocoo") and hasattr(J, "shape"):  # scipy.sparse
+        if len(J.shape) != 2 or J.shape[0] != J.shape[1]:
+            raise ValueError("sparse J must be square, got shape %r" % (tuple(J.shape),))
         c = J.tocoo()
         np = _numpy()
+        if c.data.dtype.kind not in "fiu":
+            raise TypeError("sparse J must have a real numeric dtype, got %s" % c.data.dtype)
         return (np.ascontiguousarray(c.row, np.int32), np.ascontiguousarray(c.col, np.int32),
-                np.ascontiguousarray(c.data, np.float64))
+                np.ascontiguousarray(c.data, np.float64), int(J.shape[0]))
     if _is_ndarray(J):
         np = _numpy()
-        if J.ndim != 2:
-            raise ValueError("dense J must be two-dimensional")
+        if J.ndim != 2 or J.shape[0] != J.shape[1]:
+            raise ValueError("dense J must be a square two-dimensional array, got shape %r" % (J.shape,))
+        if J.dtype.kind not in "fiu":
+            raise TypeError("dense J must have a real numeric dtype, got %s" % J.dtype)
         r, c = np.nonzero(J)
-        return r.astype(np.int32), c.astype(np.int32), np.ascontiguousarray(J[r, c], np.float64)
-    if isinstance(J, (list, tuple)):  # dense list of lists
+        return r.astype(np.int32), c.astype(np.int32), np.ascontiguousarray(J[r, c], np.float64), int(J.shape[0])
+    if isinstance(J, list):  # dense list of rows
+        m = len(J)
         rows, cols, vals = [], [], []
         for i, row in enumerate(J):
+            if not isinstance(row, (list, tuple)) or len(row) != m:
+                raise ValueError("dense J must be square: row %d has %s entries, expected %d"
+                                 % (i, len(row) if isinstance(row, (list, tuple)) else "no", m))
             for j, v in enumerate(row):
-                if v != 0:
+                v = _abi.check_float("J[%d][%d]" % (i, j), v)
+                if v != 0.0:
                     rows.append(i)
                     cols.append(j)
                     vals.append(v)
-        return rows, cols, vals
+        return rows, cols, vals, m
     raise TypeError("unsupported coupler container %r" % type(J).__name__)
 
 
@@ -250,7 +293,11 @@ class Context(Handle):
 
     def set_physical_qpu(self, adapter):
         """Register a PhysicalQpuAdapter (None unregisters). The graph and schedule are copied by C; the adapter
-        (and its CFUNCTYPE thunk) is kept alive by this context."""
+        (and its CFUNCTYPE thunk) is kept alive by this context. Refused while a call borrows the context (e.g.
+        from inside the callback): C is then using the registered graph (Carbon r024d RA-5e)."""
+        self._check_usable()
+        if self._active > 0:
+            raise QisingError(_abi.E_ARG, "set_physical_qpu: the context is in use by a running call")
         if adapter is None:
             self.check(lib.qising_context_set_physical_qpu_callback(self.raw, _abi.PHYSICAL_QPU_FN(), None, None,
                                                                     None), "unregister physical QPU")
@@ -271,6 +318,8 @@ class Context(Handle):
         a = self._qpu
         if a is not None and a._last_exc is not None:
             exc, a._last_exc = a._last_exc, None
+            if not isinstance(exc, Exception):  # KeyboardInterrupt, SystemExit, ...: re-raised as themselves
+                raise exc
             raise QisingCallbackError(_abi.E_BACKEND, "physical QPU callback raised %s: %s"
                                       % (type(exc).__name__, exc)) from exc
 
@@ -293,11 +342,15 @@ class BQM(Handle):
 
     def __init__(self, ctx, h=None, J=None, offset=0.0, vartype="spin", num_variables=None):
         vt = _abi.check_choice("vartype", vartype, _abi.VARTYPES)
-        rows, cols, vals = _coo_of(J)
+        rows, cols, vals, mn = _coo_of(J)
+        if h is not None and not _is_ndarray(h):
+            h = list(h)  # single-pass iterables are materialized once
         pins = []
         n = num_variables
         if n is None:
-            n = max(_seq_len(h) if h is not None else 0, max(_seq_max(rows), _seq_max(cols)) + 1)
+            n = max(_seq_len(h) if h is not None else 0, max(_seq_max(rows), _seq_max(cols)) + 1, mn or 0)
+        elif mn is not None and mn != n:
+            raise ValueError("J is %d x %d but num_variables = %r" % (mn, mn, n))
         n = _abi.check_int("num_variables", n, 0, 2 ** 31 - 1)
         pr, nr = _ptr_array(rows, c_int32, "int32", pins, "J row")
         pc, nc = _ptr_array(cols, c_int32, "int32", pins, "J col")
@@ -343,13 +396,10 @@ class BQM(Handle):
 
     def energy(self, sample, vartype=None):
         vt = _abi.check_choice("vartype", vartype or self.vartype, _abi.VARTYPES)
-        n = self.num_variables
-        vals = [int(v) for v in sample]
-        if len(vals) != n:
-            raise ValueError("sample has %d values, model has %d variables" % (len(vals), n))
-        buf = (c_int8 * max(1, n))(*vals)
+        buf, pins = _spins(sample, self.num_variables)
         e = c_double()
         self.ctx.check(lib.qising_bqm_eval_energy(self.raw, vt, buf, byref(e)), "bqm_eval_energy")
+        del pins
         return e.value
 
     def export_ising(self):
@@ -402,12 +452,10 @@ class HUBO(Handle):
 
     def energy(self, sample, vartype=None):
         vt = _abi.check_choice("vartype", vartype, _abi.VARTYPES) if vartype is not None else self._vt
-        vals = [int(v) for v in sample]
-        if len(vals) != self._n:
-            raise ValueError("sample has %d values, model has %d variables" % (len(vals), self._n))
-        buf = (c_int8 * max(1, self._n))(*vals)
+        buf, pins = _spins(sample, self._n)
         e = c_double()
         self.ctx.check(lib.qising_hubo_eval_energy(self.raw, vt, buf, byref(e)), "hubo_eval_energy")
+        del pins
         return e.value
 
 
@@ -521,8 +569,8 @@ class PhysicalQpuAdapter:
                  hardware_id=0, topology_family="generic", schedule=None):
         self.sample_fn = sample_fn
         self.num_qubits = _abi.check_int("num_qubits", num_qubits, 0, 2 ** 31 - 3)
-        self.edges = [(_abi.check_int("edge u", int(_int_list(u)), 0, num_qubits - 1),
-                       _abi.check_int("edge v", int(_int_list(v)), 0, num_qubits - 1)) for u, v in edges]
+        self.edges = [(_abi.check_int("edge u", u, 0, num_qubits - 1),
+                       _abi.check_int("edge v", v, 0, num_qubits - 1)) for u, v in edges]  # no int() coercion
         self.active = None if active is None else [1 if a else 0 for a in active]
         if self.active is not None and len(self.active) != num_qubits:
             raise ValueError("active mask length %d != num_qubits %d" % (len(self.active), num_qubits))
@@ -584,10 +632,14 @@ class PhysicalQpuAdapter:
             flat = array.array("b")
             count = 0
             for row in rows:
-                row = [int(x) for x in row]
+                if _is_ndarray(row):
+                    if row.dtype.kind not in "iu":
+                        raise TypeError("physical read must hold integer spins, got dtype %s" % row.dtype)
+                    row = row.tolist()
+                row = [_abi.check_int("physical spin", x, -1, 1) for x in row]  # bool / float rejected
                 if len(row) != n_phys:
                     raise ValueError("physical read has %d spins, expected %d" % (len(row), n_phys))
-                if any(x not in (-1, 1) for x in row):
+                if any(x == 0 for x in row):
                     raise ValueError("physical read contains a value other than +-1")
                 flat.extend(row)
                 count += 1

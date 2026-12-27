@@ -798,6 +798,167 @@ static void test_cache_solvers(void) {
     hw_free(&z);
 }
 
+/* ---- Carbon r024d AUDIT #1 regressions (RA-2, RA-5a..c) ------------------------------- */
+typedef struct {
+    qising_context_t *ctx, *ctx2;
+    Hw c;
+    qising_hardware_graph_t g;
+    qising_bqm_t *b;
+    Mock M;
+    int8_t script[4];
+} K3c4;
+
+static void k3c4_open(K3c4 *T, const double *j3, const double *h3, double hlo, double hhi, double jlo, double jhi, int mode) {
+    int32_t r3[3] = {0, 0, 1}, c3[3] = {1, 2, 2}, i;
+    memset(T, 0, sizeof *T);
+    qising_context_create(&T->ctx);
+    qising_context_create(&T->ctx2);
+    T->c.n = 4;
+    T->c.e = (int32_t *)malloc(sizeof(int32_t) * 8);
+    T->c.act = (uint8_t *)malloc(4);
+    memset(T->c.act, 1, 4);
+    for (i = 0; i < 4; ++i) hw_edge(&T->c, 4, i, (i + 1) % 4);
+    graph_of(&T->c, &T->g, jlo, jhi);
+    T->g.h_range[0] = hlo;
+    T->g.h_range[1] = hhi;
+    mock_init(&T->M, T->ctx2, mode);
+    T->M.script = T->script;
+    for (i = 0; i < 4; ++i) T->script[i] = 1;
+    qising_context_set_physical_qpu_callback(T->ctx, mock_qpu, &T->M, &T->g, NULL);
+    T->b = make_bqm(T->ctx, 3, 3, r3, c3, j3, h3);
+}
+
+static void k3c4_close(K3c4 *T) {
+    qising_bqm_destroy(T->b);
+    qising_context_destroy(T->ctx);
+    qising_context_destroy(T->ctx2);
+    hw_free(&T->c);
+}
+
+static int32_t k3c4_sample(K3c4 *T, int auto_scale, qising_sampleset_t **s) {
+    qising_sample_options_t o;
+    qising_sample_options_init(&o);
+    o.backend = QISING_BACKEND_EXT_PHYSICAL_QPU;
+    o.num_reads = 8;
+    o.auto_scale = auto_scale;
+    o.greedy_polish = 0;
+    o.seed = 3;
+    return qising_sample_bqm(T->ctx, T->b, &o, s);
+}
+
+static void test_audit1_embed(void) {
+    K3c4 T;
+    qising_sampleset_t *s = NULL;
+    int32_t rc;
+    {   /* RA-5a: find_or_cache validates a caller graph exactly like the callback registration */
+        double j3[3] = {1, 1, 1};
+        qising_hardware_graph_t g2;
+        const qising_embedding_t *e = NULL;
+        k3c4_open(&T, j3, NULL, -2, 2, -1, 1, 0);
+        g2 = T.g;
+        g2.reserved = 99;
+        CHECK(qising_embedding_find_or_cache(T.ctx, T.b, &g2, &e) == QISING_E_ARG, "RA-5a: find_or_cache rejects reserved != 0");
+        g2 = T.g;
+        g2.j_range[0] = 0.0;
+        CHECK(qising_embedding_find_or_cache(T.ctx, T.b, &g2, &e) == QISING_E_ARG, "RA-5a: find_or_cache rejects j_range [0, 1]");
+        k3c4_close(&T);
+    }
+    {   /* RA-2a: |J| = 1e200 autoscales without overflowing the chain-strength norm; exact logical ground */
+        double j3[3] = {0.5e200, -0.25e200, 0.75e200}, h3[3] = {0.1e200, -0.2e200, 0.3e200};
+        k3c4_open(&T, j3, h3, -4, 4, -2, 1, 0);
+        rc = k3c4_sample(&T, 1, &s);
+        CHECK(rc == QISING_OK && s && s->min_energy == brute_ground(T.b, 3) && T.M.jmax <= 1.0 && T.M.jmin >= -2.0 &&
+                  T.M.hmax <= 4.0 && T.M.hmin >= -4.0,
+              "RA-2a: |J| = 1e200 autoscales into [-2, 1] and reaches the exact ground (rc %d, E %.6e)", rc, s ? s->min_energy : NAN);
+        qising_sampleset_free(s);
+        s = NULL;
+        k3c4_close(&T);
+    }
+    {   /* RA-2a: |J| = 1e-200, h = 0, auto_scale = 0 in [-0.5, 0.5]: no underflowed norm, no bogus 1.0 floor */
+        double j3[3] = {0.5e-200, -0.25e-200, 0.75e-200};
+        k3c4_open(&T, j3, NULL, -0.5, 0.5, -0.5, 0.5, 0);
+        rc = k3c4_sample(&T, 0, &s);
+        CHECK(rc == QISING_OK && s && !(s->flags & QISING_FLAG_AUTOSCALED) && T.M.jmin < 0.0 && T.M.jmin > -1e-199,
+              "RA-2a: |J| = 1e-200 with auto_scale = 0 keeps a chain strength of its own scale (rc %d, min J %.3e)", rc, T.M.jmin);
+        qising_sampleset_free(s);
+        s = NULL;
+        k3c4_close(&T);
+    }
+    {   /* RA-2b: coefficients near 1e-308 autoscale up to a range edge (s was +Inf, a silent no-op) */
+        double j3[3] = {0.5e-308, -0.25e-308, 0.75e-308}, h3[3] = {1e-308, 0.0, 0.0};
+        k3c4_open(&T, j3, h3, -4, 4, -2, 1, 0);
+        rc = k3c4_sample(&T, 1, &s);
+        CHECK(rc == QISING_OK && s && (s->flags & QISING_FLAG_AUTOSCALED) &&
+                  (T.M.hmax == 4.0 || T.M.hmin == -4.0 || T.M.jmax == 1.0 || T.M.jmin == -2.0),
+              "RA-2b: 1e-308-scale model autoscales onto a range edge (rc %d, h [%.3g, %.3g], J [%.3g, %.3g])", rc, T.M.hmin, T.M.hmax,
+              T.M.jmin, T.M.jmax);
+        qising_sampleset_free(s);
+        s = NULL;
+        k3c4_close(&T);
+    }
+    {   /* RA-2c: J = 49 into [-1.8, 0.9]: 49 (0.9 / 49) rounds past 0.9; clamped into the range */
+        double j3[3] = {49.0, -3.0, 7.0};
+        k3c4_open(&T, j3, NULL, -4, 4, -1.8, 0.9, 0);
+        rc = k3c4_sample(&T, 1, &s);
+        CHECK(rc == QISING_OK && s && T.M.jmax <= 0.9 && T.M.jmin >= -1.8 && (T.M.jmax == 0.9 || T.M.jmin == -1.8),
+              "RA-2c: autoscaled couplers stay inside [-1.8, 0.9] with an edge attained (J [%.17g, %.17g])", T.M.jmin, T.M.jmax);
+        qising_sampleset_free(s);
+        s = NULL;
+        k3c4_close(&T);
+    }
+    {   /* RA-2d: 50/50 tie on a 1e308-scale model: the local field cancels instead of overflowing */
+        double j3[3] = {0.5e308, -0.25e308, 0.75e308};
+        int32_t r3[3] = {0, 0, 1}, c3[3] = {1, 2, 2};
+        const qising_embedding_t *e = NULL;
+        int32_t v2 = -1, i, len, k;
+        const int32_t *qs;
+        k3c4_open(&T, j3, NULL, -4, 4, -2, 1, 2);
+        if (qising_embedding_find_or_cache(T.ctx, T.b, NULL, &e) == QISING_OK)
+            for (i = 0; i < 3; ++i) {
+                qising_embedding_get_chain(e, i, &len, NULL);
+                if (len == 2) v2 = i;
+            }
+        if (v2 >= 0) {
+            double f = 0.0;
+            qising_embedding_get_chain(e, v2, &len, &qs);
+            T.script[qs[0]] = 1, T.script[qs[1]] = -1; /* v2 split 50/50, every other qubit +1 */
+            for (k = 0; k < 3; ++k)
+                if (r3[k] == v2 || c3[k] == v2) f += ldexp(j3[k], -1000); /* neighbours at +1 */
+            rc = k3c4_sample(&T, 1, &s);
+            CHECK(rc == QISING_OK && s && s->samples[v2] == (f > 0.0 ? -1 : 1),
+                  "RA-2d: 1e308 tie resolved by the sign of the cancelling field (rc %d, s_v2 %d)", rc, s ? s->samples[v2] : 0);
+            qising_sampleset_free(s);
+            s = NULL;
+        } else {
+            CHECK(0, "RA-2d: K3 on C4 has a chain of length 2");
+        }
+        k3c4_close(&T);
+    }
+    {   /* RA-5b: presolve that fixes everything still needs a registered QPU; RA-5c: LNS validates up front */
+        int32_t r[3] = {0, 1, 2}, c[3] = {1, 2, 3};
+        double j[3] = {-1, -1, -1}, h[4] = {-0.5, 0, 0, 0};
+        qising_context_t *ctx = NULL;
+        qising_bqm_t *b;
+        qising_sample_options_t o;
+        qising_context_create(&ctx);
+        b = make_bqm(ctx, 4, 3, r, c, j, h);
+        qising_sample_options_init(&o);
+        o.backend = QISING_BACKEND_EXT_PHYSICAL_QPU;
+        o.use_presolve = 1;
+        rc = qising_sample_bqm(ctx, b, &o, &s);
+        CHECK(rc == QISING_E_UNSUPPORTED && !s, "RA-5b: presolve-emptied EXT_PHYSICAL_QPU without a callback -> E_UNSUPPORTED (rc %d)", rc);
+        qising_sampleset_free(s);
+        s = NULL;
+        qising_sample_options_init(&o);
+        o.backend = 999;
+        rc = qising_solve_bqm_lns(ctx, b, 2, 0, &o, &s);
+        CHECK(rc == QISING_E_ARG && !s, "RA-5c: LNS with max_lns_iters = 0 rejects backend 999 (rc %d)", rc);
+        qising_sampleset_free(s);
+        qising_bqm_destroy(b);
+        qising_context_destroy(ctx);
+    }
+}
+
 int main(void) {
     printf("qising ABI %d\n", qising_abi_version());
     test_cmr();
@@ -805,6 +966,7 @@ int main(void) {
     test_pipeline();
     test_k3_on_c4();
     test_cache_solvers();
+    test_audit1_embed();
     printf("test_ising_embed: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

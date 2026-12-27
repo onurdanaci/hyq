@@ -236,6 +236,28 @@ double hubo_energy_spins(const qising_hubo_t *hb, const int8_t *s) {
 }  // namespace qisingi
 
 // ---- version, inits ----------------------------------------------------------------
+// One hardware-graph validator for the callback registration and
+// qising_embedding_find_or_cache (Carbon r024d RA-5a).
+int32_t qisingi::check_hardware_graph(qising_context_t *ctx, const qising_hardware_graph_t *graph) {
+    if (!graph || !size_ok(graph)) return fail(ctx, QISING_E_ARG, "qising: invalid hardware graph struct");
+    if (graph->num_qubits < 0 || graph->num_qubits > kMaxVars || graph->num_edges < 0)
+        return fail(ctx, QISING_E_ARG, "qising: hardware graph sizes out of range");
+    if (graph->num_edges > 0 && !graph->edges) return fail(ctx, QISING_E_ARG, "qising: hardware graph edges NULL");
+    if (graph->topology_family < 0 || graph->topology_family > 3 || graph->reserved != 0)
+        return fail(ctx, QISING_E_ARG, "qising: hardware graph topology_family / reserved invalid");
+    for (int k = 0; k < 2; ++k)
+        if (!is_finite(graph->h_range[k]) || !is_finite(graph->j_range[k]))
+            return fail(ctx, QISING_E_ARG, "qising: non-finite hardware range");
+    if (!(graph->h_range[0] < 0.0 && graph->h_range[1] > 0.0 && graph->j_range[0] < 0.0 && graph->j_range[1] > 0.0))
+        return fail(ctx, QISING_E_ARG, "qising: hardware ranges must satisfy lo < 0 < hi");
+    for (int32_t e = 0; e < graph->num_edges; ++e) {
+        int32_t u = graph->edges[2 * (size_t)e], v = graph->edges[2 * (size_t)e + 1];
+        if (u < 0 || v < 0 || u >= graph->num_qubits || v >= graph->num_qubits || u == v)
+            return fail(ctx, QISING_E_ARG, "qising: hardware edge endpoint invalid");
+    }
+    return QISING_OK;
+}
+
 extern "C" {
 
 QISING_EXPORT int32_t qising_abi_version(void) { return QISING_ABI; }
@@ -340,21 +362,9 @@ QISING_EXPORT int32_t qising_context_set_physical_qpu_callback(qising_context_t 
         ctx->sched_s.clear();
         return QISING_OK;
     }
-    if (!graph || !size_ok(graph)) return fail(ctx, QISING_E_ARG, "qising: invalid hardware graph struct");
-    if (graph->num_qubits < 0 || graph->num_qubits > kMaxVars || graph->num_edges < 0)
-        return fail(ctx, QISING_E_ARG, "qising: hardware graph sizes out of range");
-    if (graph->num_edges > 0 && !graph->edges) return fail(ctx, QISING_E_ARG, "qising: hardware graph edges NULL");
-    if (graph->topology_family < 0 || graph->topology_family > 3 || graph->reserved != 0)
-        return fail(ctx, QISING_E_ARG, "qising: hardware graph topology_family / reserved invalid");
-    for (int k = 0; k < 2; ++k)
-        if (!is_finite(graph->h_range[k]) || !is_finite(graph->j_range[k]))
-            return fail(ctx, QISING_E_ARG, "qising: non-finite hardware range");
-    if (!(graph->h_range[0] < 0.0 && graph->h_range[1] > 0.0 && graph->j_range[0] < 0.0 && graph->j_range[1] > 0.0))
-        return fail(ctx, QISING_E_ARG, "qising: hardware ranges must satisfy lo < 0 < hi");
-    for (int32_t e = 0; e < graph->num_edges; ++e) {
-        int32_t u = graph->edges[2 * (size_t)e], v = graph->edges[2 * (size_t)e + 1];
-        if (u < 0 || v < 0 || u >= graph->num_qubits || v >= graph->num_qubits || u == v)
-            return fail(ctx, QISING_E_ARG, "qising: hardware edge endpoint invalid");
+    {
+        const int32_t gst = qisingi::check_hardware_graph(ctx, graph);
+        if (gst != QISING_OK) return gst;
     }
     std::vector<double> st, ss;
     qising_hw_schedule_t sc;

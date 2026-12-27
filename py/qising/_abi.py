@@ -9,6 +9,7 @@ Python threads. Callbacks re-acquire it for their Python body only.
 """
 
 import ctypes
+import numbers
 import os
 import sys
 from ctypes import (CFUNCTYPE, POINTER, Structure, c_char, c_char_p, c_double, c_int8, c_int32, c_int64,
@@ -198,16 +199,22 @@ _layout_check()
 _UNSIGNED = {c_size_t: (1 << 64) - 1, c_uint64: (1 << 64) - 1, c_uint32: (1 << 32) - 1}
 
 
+def _is_boolish(v):
+    return isinstance(v, bool) or type(v).__name__ == "bool_"  # Python bool, numpy.bool_
+
+
 def check_int(name, v, lo, hi):
-    if isinstance(v, bool) or not isinstance(v, int):
+    """Integers only (int and numpy integer scalars); bool, float and str are rejected (Trap #47)."""
+    if _is_boolish(v) or not isinstance(v, numbers.Integral):
         raise TypeError("%s must be an integer (bool, float and str rejected), got %r" % (name, type(v).__name__))
+    v = int(v)
     if not lo <= v <= hi:
         raise ValueError("%s = %d outside [%d, %d]" % (name, v, lo, hi))
     return v
 
 
 def check_float(name, v):
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if _is_boolish(v) or not isinstance(v, numbers.Real):
         raise TypeError("%s must be a number (bool and str rejected), got %r" % (name, type(v).__name__))
     return float(v)
 
