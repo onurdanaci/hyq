@@ -220,6 +220,14 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
 
     // weak persistency: Tarjan SCC on the remaining literals
     auto active = [&](int32_t x) { return x < 2 * n && fixed[x >> 1] == 0; };
+    // The SCC rule needs the free literals cut off from S (and, by symmetry, T).
+    // A free literal in R' (S-reachable once dust opens) means a dust arc left
+    // the strong stage undecided: the residual order is not certain, stand down.
+    for (int32_t x = 0; x < 2 * n; ++x)
+        if (active(x) && seen_d[(size_t)x]) {
+            *n_fixed = nf;
+            return QISING_OK;
+        }
     for (int64_t e = 0; e < E; ++e)
         if (dust_arc(e) && active(tail[(size_t)e]) && active(g.to[(size_t)e])) {
             *n_fixed = nf;  // dust among the free literals: the SCC order is not certain

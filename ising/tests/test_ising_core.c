@@ -1019,6 +1019,34 @@ static void test_audit_r024a(qising_context_t *ctx) {
             CHECK(cmin <= gmin, "dust-arc model keeps the ground state (%d fixed, %.17g vs %.17g)", nf, cmin, gmin);
             qising_bqm_destroy(b);
         }
+        /* dust only on S/T arcs: the strong stage stays undecided while free literals are
+           S-reachable; the SCC stage must stand down (it fixed all 8 to the anti-ground state) */
+        {
+            double hd[8] = {0.0, 0.0, 0x1.8p+2, -0x1p+2, 0.0, 0x1.4p+2, 0.0, 0x1p+1};
+            int32_t rd[16] = {0, 5, 5, 0, 6, 6, 6, 1, 6, 1, 5, 7, 1, 1, 7, 2};
+            int32_t cd[16] = {3, 4, 7, 7, 4, 3, 7, 0, 1, 2, 7, 5, 7, 4, 5, 6};
+            double jd[16] = {0x1.f347819ba34e1p+0, 0x1.1c1febc4fbb81p+0, -0x1.fa7597864e81ep+0, -0x1.1fde3bb469e6cp-1,
+                             0x1.c88ea5cec0594p-1, 0x1.8p+2, -0x1.aba42248db373p-1, 0x1p+3, 0x1.03eed18a5685cp+1,
+                             -0x1.91dc591b84cf1p+0, -0x1.4p+3, -0x1p+2, 0x1.172713e4ec5edp+0, -0x1.2db4377e57327p+1,
+                             0x1p+1, 0x1.4p+2};
+            double gmin = INFINITY, cmin = INFINITY, e;
+            int32_t nf = 0, k;
+            int8_t fx[8], s[8];
+            uint32_t x;
+            qising_bqm_t *b = NULL;
+            qising_bqm_create_ising_coo(ctx, 8, hd, 16, rd, cd, jd, 0.0, &b);
+            qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL);
+            for (x = 0; x < (1u << 8); ++x) {
+                int ok = 1;
+                idx_to_spins(8, x, s);
+                for (k = 0; k < 8; ++k) ok &= !fx[k] || fx[k] == s[k];
+                qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, s, &e);
+                if (e < gmin) gmin = e;
+                if (ok && e < cmin) cmin = e;
+            }
+            CHECK(cmin <= gmin, "S/T-dust model keeps the ground state (%d fixed, %.17g vs %.17g)", nf, cmin, gmin);
+            qising_bqm_destroy(b);
+        }
         CHECK(bad == 0 && tot > 10000, "multi-scale QPBO battery: %d violations, %d fixed (4000 models)", bad, tot);
     }
     /* MEDIUM-1: TABU / SQA decisions do not depend on the offset */
