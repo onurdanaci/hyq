@@ -130,3 +130,72 @@
 - **Thread safety** follows from having no global state; no threaded test was run.
 - **Fixed internals:** the Hager-Zhang tolerance (1e-12 relative) and the Jacobi sweep limit (100) are not options.
 - **Out of scope here:** Python bindings (r025c) and GPU (none in this round).
+
+---
+
+# RE-STRIKE for Carbon AUDIT #1 (`fail` 4 BLOCKER / 3 MEDIUM / 4 NB, on `ee6d6cc`)
+
+- **Code:** `94f34a1`. It touches `opt/src/grad_opt.c`, `opt/src/dfree_opt.c`, `opt/tests/test_opt_ext.c`, the `include/hyq/opt_ext.h` docs, and the `_tools/check_boundaries.py` docstring.
+- **ABI:** `HYQ_ABI = 3` and every struct layout are unchanged.
+- **Tests:** `test_opt_ext` has 64 checks: the 44 original plus 20 new regression checks, in `regress()`, one or more per finding.
+- **The new tests catch the old bugs:** run against the pre-fix `opt/` library (built from `e9b66d3`, whose `opt/` is identical to `ee6d6cc`), **15 of the 20 regression checks fail** (B2 ×2, B3 ×2, B4 ×6, M1 ×2, M2, N1 ×2).
+  - B1 is a `memcpy` with dst == src, so only ASan reports it. The B1 check runs Powell at n = 1, the case where every direction replacement hits it, on the laptops' ASan builds.
+  - The NM overflow check also passes on the old code: the old reflection check already caught that path.
+
+## Fix per finding
+
+| # | Fix | Regression check (value measured on all 3 hosts) |
+|---|---|---|
+| B1 | Powell skips the copy when `ibig == n - 1` (`memcpy` with dst == src). | Powell n = 1 → x = 3; ASan clean on laptop-01 and laptop-02. |
+| B2 | `fo_tell` commits `best_*` only after every staged quantity validates, in the `grad_tol` branch or right before the iterate update. | Adam moment overflow: tell −3, `best()` −1 (no best, −999 not recorded). The retried valid tell records best = 2. |
+| B3 | Overflow-free L2 clip `clip_l2`: vmax = max\|v\|, u = ‖v/vmax‖₂, v ← (v/vmax)(clip/u) only when u > clip/vmax. Unclipped vectors stay bit-identical. | SGD clip 1 of {1.5e308, 1.5e308} → x = 1 − √½ to 1 ulp; no false `grad_tol` stop. Adam is the same. |
+| | SNR factor rewritten as 1/(1 + snr (σ/\|g\|)²), with g = 0 → var > 0 ? 0 : 1. It is scale-invariant, so no g² or var overflow. | (covered by the trajectory gates) |
+| | 2-SPSA `max_step_norm` cap uses the same normalized form, after an `all_finite(step)` check. | Cap 1 on a 1e10 step: ‖Δθ‖ = 0.99999999999999989. |
+| B4.1 | First or reset trial step (cnt = 0) floored at 8 ulp(max\|x\|). Quasi-Newton steps keep a = 1. Bounded `amax` is raised to the floor, since trials are projected. | x0 = 1e20, \|g0\| = 1048.6: \|x − x*\| = 0 in 2 iterations. Old code: 2.1e6, "precision limit (iters 0)". |
+| B4.2 | Exact power-of-two internal scaling σ = 2^−e, fixed from max\|g0\| at the first tell (e clamped to ±1000). Gradients are held as gσ, so dot products, θ and the Cauchy/subspace solves neither underflow nor overflow. | L-BFGS and L-BFGS-B with f × 1e−200 and f × 1e+200, grad_tol 0: \|x − x*\| = 0 in 2–3 iterations (old: 2.0, "no descent direction (iters 0)"). |
+| | Each line search runs on φ(a) = (f(x + ad) − f(x))σ, φ(0) = 0. | |
+| | Raw values drive `best()`, `ftol` and the Hager-Zhang flatness test. | |
+| | `lb_push` refuses θ ≤ 0 or non-finite θ (yᵀy underflow). | |
+| | Projected-gradient norm computed exactly as min(\|g\|, distance to the bound) instead of \|P(x − g) − x\|: a g below ulp(x) rounded away and faked stationarity. | |
+| B4.3 | L-BFGS `LB_REQUEST`, Nelder-Mead `NM_REQ` and Powell `PW_REQ` stop with "done: … not finite (Trap #48)" rather than ask a non-finite point. | L-BFGS f = −x from 1.79e308: stops after 1 eval with no non-finite ask (old: 25001 evals, non-finite trials asked). |
+| | Nelder-Mead contraction and shrink use the convex form (1 − ρ)a + ρb. The centroid sum falls back to Σ x/n on overflow. | NM f = −(x0 + x1)/2 from 1e307: every asked vertex finite. |
+| M1 | FD variance computed as (v/h)/h, and 0 when v = 0 (central and forward). | h = 1e−170 with zero variances: tell 0 in both modes (old: −3). |
+| M2 | Default-step Nelder-Mead: a coordinate with \|x0\| < 1 whose 0.05 x0 step rounds away takes the 0.00025 step. | x0 = {1, 4.94e−324} constructs (old: NULL). |
+| M3 | `xcalloc2(a, b, size)` checks a·b before forming it (Powell U, Nelder-Mead X / pts, 2-SPSA H / B / V, L-BFGS S / Y / K, FD pts). | Static only: unreachable with a 64-bit `size_t`. |
+| N1 | A failed FD expansion after the inner optimizer handed over its request is sticky: later asks repeat the same error instead of double-asking the inner optimizer. FORWARD mode no longer requires x − h. | Step overflow: ask −3 then −3 with the same message (old: −3 then −1 "double ask"). FORWARD at x = −DBL_MAX: 2 points (old: −3). |
+| N2 | `hyq_fd_grad_opt_new` struct_size 3 → NULL check added (the inner optimizer survives). Added a `track_value = 1` overshoot test. | SGD lr 1.5 (told f = 1, 4, 16, 64): `best()` = (1, 1). |
+| N3 | Jacobi: \|θ\| > 1e150 uses t = 1/(2θ) (the old `!isfinite(t)` branch was dead: t rounded to 0). Powell replaces a direction only when the line search moved x. | Powell 8D Rosenbrock unchanged: 4.845e−11, 6302 evals. |
+| N4 | `opt_ext.h`: a NULL from `hyq_fd_grad_opt_new` never destroys `inner`; the sticky ask error is documented; L-BFGS scaling and Trap #48 stops are documented. `check_boundaries.py` docstring lists `opt_ext.h` and `grad.h`. | n/a |
+
+## Effect on the original gates (same 44 checks, all pass)
+
+| Gate | Before (`ee6d6cc`) | After (`94f34a1`) |
+|---|---|---|
+| L-BFGS 10D Rosenbrock | 6.926e−15 | 6.926e−15, identical: the scaling is exact |
+| Box Rosenbrock | 29 iterations | 29 iterations; ‖x − x*‖ = 0 (was 1.6e−16 in the report; the analytic f − 9 = 1.78e−15 is unchanged) |
+| Ellipsoid | 202 / 226 | 202 / 226, identical |
+| Armijo L-BFGS | 9.06e−13 | 8.71e−13 |
+| Nelder-Mead | 6.4e−13 | 6.0e−13 (convex contraction) |
+| AdamW + clip trajectory | | max\|dx\| = 6.6e−24 vs the reference (new clip arithmetic; still ≤ 1.7e−17) |
+
+- The Armijo and Nelder-Mead changes come from rounding only: φ is now measured from the current iterate, and Nelder-Mead uses the convex contraction.
+- Everything else is bitwise unchanged.
+
+## Fleet (all pass, at `94f34a1`)
+
+| Run | Host and toolchain | Results |
+|---|---|---|
+| `20261227T204216Z-laptop-01-opt-ext-laptop01` | gcc 11.4 | `test_opt_ext` 64/0 plain, ASan+LSan and UBSan; `test_opt`. |
+| `20261227T204218Z-laptop-02-opt-ext-laptop02` | Apple clang | 64/0 plain, ASan and UBSan. |
+| `20261227T204220Z-local-opt-ext-air` | Apple clang | 64/0 plain and UBSan. |
+
+- **On both laptops, also:** root `make test`, `make -C alg test` (`test_grad` 257/0), CMake ctest `opt` 3/3, and bounds.
+- **On Air, also:** root `make test`, `make -C alg test`, bounds and links.
+- **Air ASan:** it aborts during sanitizer initialization (`asan_init_is_running`) for every binary on this machine, so ASan coverage is laptop-01 and laptop-02.
+- **Repro:** each record's `[regress]` lines print the 20 regression results, which mirror Carbon's 6 dynamic probes (B2, B3, B4a, B4b, M1, M2) plus B1, N1 and N2.
+- **Re-strike process note:** a stale-object build during development briefly printed wrong iteration counts. Every number above comes from a clean rebuild (`rm opt/build/*.o`), and the fleet always builds clean.
+
+## Not tested (re-strike)
+
+- M3 on a real 32-bit `size_t`: no such toolchain on the fleet.
+- The L-BFGS scaling when \|g\| changes by more than 2^1000 within one run. The tell then returns `E_NUMERIC` ("gradient overflows the internal scale") instead of continuing.

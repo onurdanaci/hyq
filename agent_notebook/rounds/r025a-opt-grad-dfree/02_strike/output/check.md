@@ -1,22 +1,25 @@
-pass: r025a: `include/hyq/opt_ext.h` and the `opt/src/grad_opt.c` + `opt/src/dfree_opt.c` optimizers, at 5ba5c93 plus 6ebb06f. `HYQ_ABI = 3` and the frozen headers are untouched.
+pass: r025a RE-STRIKE for Carbon AUDIT #1, at 94f34a1. All 4 BLOCKER / 3 MEDIUM / 4 NB findings are fixed, each with a regression in `test_opt_ext` `regress()`. `HYQ_ABI = 3` and all layouts are unchanged.
 
-- **Kill gates (`test_opt_ext` 44/0):**
-  - L-BFGS 10D Rosenbrock: 6.9e-15 in 80 iterations (memory 20).
-  - L-BFGS-B box Rosenbrock: 1.6e-16 against the analytic active-bound optimum.
-  - L-BFGS ellipsoid (κ = 1e4): 3.4e-14.
-  - Adam / AMSGrad / AdamW / SGD / Nesterov trajectories: ≤ 1.7e-17.
-  - SNR damping: 2.31× (`snr_damping` 4).
-  - FD variance propagation: relative error 0; a value-only request is exactly 1 point.
-  - 2-SPSA vs grid-tuned 1-SPSA: 5.7×.
-  - Powell 8D Rosenbrock: 4.8e-11. Gao-Han Nelder-Mead: 6.4e-13. SplitMix64 runs are bitwise deterministic.
-- **Fleet:** all pass at 6ebb06f.
+- **Tests (`test_opt_ext` 64/0):** the 44 original gates plus 20 regressions.
+  - Run against the pre-fix library, 15 of the 20 fail. B1 (`memcpy` with dst == src) is ASan-only and runs clean on the laptops' ASan builds.
+  - Original gates: L-BFGS 10D 6.926e-15, box Rosenbrock 29 iterations and ellipsoid 202 / 226 are bitwise unchanged. Armijo and Nelder-Mead differ at the 1e-13 rounding level.
+- **Regressions:**
+  - B1: Powell n = 1.
+  - B2: `best()` not poisoned by a rejected tell.
+  - B3: SGD / Adam clip of a gradient with ‖g‖₂ > DBL_MAX; 2-SPSA cap = 1.
+  - B4: x0 = 1e20; f × 1e±200 for L-BFGS and L-BFGS-B, exact; no non-finite asks from L-BFGS or Nelder-Mead.
+  - M1: h = 1e-170 FD variance.
+  - M2: subnormal x0.
+  - N1: sticky FD ask error, and FORWARD mode at -DBL_MAX.
+  - N2: FD struct_size check; `track_value` overshoot `best()`.
+- **Fleet:** pass on all three hosts.
   - Air: UBSan.
-  - laptop-01: gcc 11.4 with ASan+UBSan+LSan.
-  - laptop-02: Apple clang with ASan+UBSan.
-  - Root `make test` (C99 + C++17 header check), `make -C alg test`, CMake ctest 3/3 (both laptops), `check_boundaries.py` pass, links 0 broken.
+  - laptop-01: gcc ASan+UBSan+LSan.
+  - laptop-02: clang ASan+UBSan.
+  - Also: root `make test`, `make -C alg test` (`test_grad` 257/0), ctest 3/3, bounds, links.
 - **Runs:**
-  - 20261227T190500Z-laptop-01-opt-ext-laptop01
-  - 20261227T190502Z-laptop-02-opt-ext-laptop02
-  - 20261227T190504Z-local-opt-ext-air
+  - 20261227T204216Z-laptop-01-opt-ext-laptop01
+  - 20261227T204218Z-laptop-02-opt-ext-laptop02
+  - 20261227T204220Z-local-opt-ext-air
 
-The gate configurations, the earlier harness-caused fail / vacuous records, and what was not tested are in strike-report.md.
+Each run's `[regress]` lines show the probe results. The per-finding table, the effect on the original gates and what was not tested (M3 on a 32-bit `size_t`) are in strike-report.md, under "RE-STRIKE for Carbon AUDIT #1". Ready for RE-AUDIT #1.
