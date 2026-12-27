@@ -6,7 +6,7 @@ Author: Claude Opus (Hitman). Code commit: `def0616`, which builds on the r024a 
 
 | Path | Content |
 |---|---|
-| `include/qising/solvers.h` | C99 ABI that includes `"qising/core.h"` only. Enums: `QISING_MATRIX_{GENERAL, SPD}`, `QISING_PRECOND_{NONE, JACOBI, IC0}`, `QISING_ENC_{BALANCED_BINARY, EQUAL_WEIGHT}`. `qising_linsolve_options_t` (208 B) and `qising_linsolve_stats_t` (72 B), both with `struct_size` + `reserved` and LP64 static asserts. Opaque `qising_linsolver_t` with `create`/`destroy`, `analyze_csr` (phase 1: symbolic structure, pattern-BQM `topology_hash`, embedding hook) and `solve_csr` (phase 2; `const` inputs are never mutated). Also `get_topology`, `qising_linsolve_encode_bqm` / `reencode_rhs` / `decode`, `qising_solve_binary_least_squares_csr` and `qising_solve_bqm_lns`. |
+| `include/qising/solvers.h` | C99 ABI that includes `"qising/core.h"` only. Enums: `QISING_MATRIX_{GENERAL, SPD}`, `QISING_PRECOND_{NONE, JACOBI, IC0}`, `QISING_ENC_{BALANCED_BINARY, EQUAL_WEIGHT}`. `qising_linsolve_options_t` (208 B, `struct_size` + `reserved`) and `qising_linsolve_stats_t` (72 B, `struct_size` only; no `reserved` field), both with LP64 static asserts. *(Corrected after audit F10.)* Opaque `qising_linsolver_t` with `create`/`destroy`, `analyze_csr` (phase 1: symbolic structure, pattern-BQM `topology_hash`, embedding hook) and `solve_csr` (phase 2; `const` inputs are never mutated). Also `get_topology`, `qising_linsolve_encode_bqm` / `reencode_rhs` / `decode`, `qising_solve_binary_least_squares_csr` and `qising_solve_bqm_lns`. |
 | `ising/src/linsolver.cpp` | Outer trust-region loop. J is assembled **once per solve**, and each outer step changes only h and E₀ via `qising_bqm_update_linear_and_offset`. Brief encodings: BALANCED_BINARY c = −2^-B, w₀ = −½, w_a = 2^-(a+1), 2 ≤ B ≤ 53; EQUAL_WEIGHT c = 0, w = 1/B, B ≥ 1. SPD uses ½xᵀAx − bᵀx (no AᵀA); GENERAL uses ½‖Ax − b‖². Power-of-two scaling of A and b, then Jacobi equilibration S = diag(M)^-½. |
 | `ising/src/krylov_ref.cpp` | `REF_KRYLOV_FP64` (`QISING_FLAG_EXACT_REF`): PCG for SPD and preconditioned CGLS for GENERAL, sharing the CSR workspace and the Jacobi / IC(0) preconditioner. On an IC(0) breakdown it retries with the Manteuffel shift A + α·diag(A), α = 1e-3·2^j for j = 0..6 (`QISING_FLAG_IC0_SHIFTED`), then falls back to Jacobi. pᵀAp ≤ 0 with p ≠ 0 returns `QISING_E_NUMERIC`. Residual replacement is used. |
 | `ising/src/discrete_ls.cpp` | Exact QUBO for ½‖Ax − b‖² + λ‖x‖₀ (λ < 0 → `E_ARG`). QPBO presolve is forced on in `OPTIMIZE`. |
@@ -109,7 +109,7 @@ Full `test_ising_solvers` wall time on Air: ~8 s.
 - **IC(0) on the Ising path.** `QISING_PRECOND_IC0` maps to Jacobi equilibration on the Ising path, as the brief prescribes ("keep IC(0) for REF_KRYLOV_FP64 ... Jacobi equilibration on QUBO"). IC(0) itself runs in `REF_KRYLOV_FP64`.
 - **Krylov iteration cap.** `REF_KRYLOV_FP64` iterations are capped by `max_outer_iters`.
 - **Extra helpers.** `create` / `destroy`, `get_topology`, `encode_bqm` / `reencode_rhs` / `decode` were added so that the identity gate and r024c/d can drive the encoding directly.
-- **rel_residual.** It is ‖b − Ax‖ / ‖b‖ (SPD) or ‖Aᵀ(b − Ax)‖ / ‖Aᵀb‖ (GENERAL), and is 0.0 when the zero-RHS check fires.
+- **rel_residual.** It is ‖b − Ax‖ / ‖b‖ for both SPD and GENERAL, as `solvers.h:69` documents, and is 0.0 when b = 0. *(Corrected after audit F10: an earlier version of this report wrongly gave the GENERAL value as ‖Aᵀr‖/‖Aᵀb‖. That quantity is only a stopping test; see the audit response below.)*
 
 ## Honesty: what was NOT tested
 
@@ -120,3 +120,50 @@ Full `test_ising_solvers` wall time on Air: ~8 s.
 - **No performance gates.** Timings are wall-clock, single runs.
 - **CMake on the Macs.** CMake was built and tested on laptop-01 only (the Macs have no CMake).
 - **Platforms.** No ALICE/DelftBlue runs. No 32-bit or Windows builds.
+
+## Audit #1 response (Carbon `eb1bd27`: 6 BLOCKER, 2 MEDIUM, 2 NB) — fixed at `35e7599`
+
+The code was re-validated on all three hosts at `35e7599`.
+
+**Carbon's probe `polemos_r024b.c` (unmodified):**
+- before the fixes (`def0616`): 33 passed, 19 failed;
+- after the fixes: **52 passed, 0 failed** on Air (clang), and on laptop-01 (gcc 11.4) with `OMP_NUM_THREADS` = 1 and 4.
+
+**Our own suite:** `test_ising_solvers` goes from 220 to **249** checks (core still 542/0, digests unchanged). The new `test_audit_r024b` block adds one or more regression gates per finding. Against the `def0616` library, **19** of those gates fail and one hangs (rel_tol = 0); on `35e7599` all pass.
+
+| # | Fix | Gate (in `test_audit_r024b`) |
+|---|---|---|
+| F1 | `Precond` stores its own `n`, set by `build` for every kind; `apply` no longer uses an n = 0 local under `PRECOND_NONE`. | PCG and CGLS with `PRECOND_NONE` on Poisson 4×4. |
+| F2 | `nrm_inf` propagates NaN. **Safeguarded warm start:** x₀ is kept only if ‖b − Ax₀‖ < ‖b‖, compared in common power-of-two units 2^-max(e(b), e(A)+e(y)) so neither side overflows. Otherwise the solve starts from 0. `unscale` checks every entry is finite before writing `x_inout`. | x₀ = 4e207 with b = 1e-100 (Ising, Krylov); SPD 3I with b = 1e-250 and x₀ = 1e250, giving x = 1e-250/3 to 1e-257. |
+| F3 | GENERAL Ising candidates with dᵀAᵀAd == 0 (d ∈ ker A, m < n) are skipped: they cannot change ‖Ax − b‖. They are no longer rejected as non-convex. | Carbon's duplicate-column 2×4 instance at B = 2 and B = 6, plus b = (0.37, −0.61). |
+| F4 | b = 0 returns x = 0 with status 0, whatever x₀ is. Krylov uses scaled PCG/CGLS recurrences (rz and curvature carried in sm²/pm² units). A stagnation guard replaces the recursive residual when it falls 1e-8 below the true one, and stops if the replaced residual has not halved. GENERAL also stops on the **Paige–Saunders** test ‖Aᵀr‖ ≤ rel_tol·‖A‖_F·‖r‖ (Ising and Krylov), which covers Aᵀb = 0 and an unattainable rel_tol·‖Aᵀb‖. | b = 0 with x₀ ≠ 0; Aᵀb = 0 with x₀ ≠ 0; rel_tol = atol = 0 stops at FP64 accuracy (rel ≤ 1e-14) in under 100 iterations; b almost orthogonal to range(A), with ‖Aᵀb‖ ≈ 1e-12·‖A‖‖b‖, rotated by the exact Householder Q = I − 11ᵀ/4. |
+| F5 | Validation (finite values, SPD symmetry, `pc.build`, including the zero Jacobi column) runs **before** the b = 0 early return. | b = 0 with −I SPD → `E_NUMERIC`; nonsymmetric SPD → `E_ARG`; zero column under GENERAL Jacobi → `E_NUMERIC`. |
+| F6 | LNS: compensated local fields (`KSum`). `descend` re-verifies every apparent fixed point on exactly recomputed fields, up to 64 passes. Splices are accepted on the **offset-free** sub-model energy, so the 1e18 offset cannot absorb the change. The returned energy is computed once, at the end, from the final spins. | 1e18-offset chain, whose offset-free energy must not rise; Carbon's 3·2^51 vs 0.75 ring over 32 seeds; two drift instances (see the mutation note), each over 16 seeds × sub-size {2, 3} × iterations {0, 1, 2}, checked for exact 1-flip optimality in int64 quarter units. |
+| F7 | Binary/L0 least squares scales (A, b) by one power of two 2^-k and λ by 2^-2k, which is exact since x is binary. The QUBO is built, presolved and sampled in those units; energies are mapped back by 2^2k, with a finiteness check, and the residual is computed on the caller's A and b. | A = 1e-200·I, b = 1e-200·(1, 0, 1, 1) → x = (1, 0, 1, 1) with ‖r‖ = 0 exactly; A = 2^-500·I, b = 2^-500·(1, 0, 1, ¼), λ = 2^-1003 → ‖r‖ = 2^-502 and E_min = 2^-1005 + 2^-1002 exactly, with every per-read energy in the same units. |
+| F8 | GENERAL with a preconditioner equilibrates columns: each column of A is scaled by its own power of two 2^-cs_j, and x is unscaled by 2^-cs_j. | diag(1, 1e-200) with b = (1e-200, 1e-200) → x = (1e-200, 1) on both the Ising and CGLS paths. |
+| F9 | `decode` with n == 0 returns `QISING_OK` before touching anything. `EQUAL_WEIGHT` decoding needs no weight table. | `decode(EQUAL_WEIGHT, INT32_MAX, 0, NULL, NULL)` returns OK in under 0.25 s (the old code took 2.8 s CPU filling 16 GiB). |
+| F10 | Report wording corrected above (`rel_residual`, `reserved`); the `unscale` partial write is covered under F2. | — |
+
+**Mutation testing of the fixes** (scratch harness, not committed). 20 targeted mutants were run against the fixes:
+- 17 are killed by our suite.
+- 3 survive and are documented as equivalent (below).
+- `nan_inf` (dropping NaN propagation in `nrm_inf`) survives both our suite and Carbon's probe. It is defense in depth: inputs are validated finite, and the warm-start guard rejects a non-finite r₀, so no NaN reaches it. We keep the fix.
+- `ls_tol` dropped in favour of Paige–Saunders alone (Ising and CGLS) survives. The two tests overlap on every gate; we keep both.
+- Four mutants survived the first gate set and led to new gates:
+  - `lns_noverify`: a random search of 20,000 multi-scale instances found two drift instances (the fixed library gives 0 bad results on Air and on laptop-01 gcc);
+  - `stag_nobrk`: the iteration bound;
+  - `ps_kry` / `ps_lin`: the instance with b almost orthogonal to range(A);
+  - `f7_eback`: the per-read energy units.
+- The original r024b battery was re-run: no regressions; the 3 documented equivalents still survive; the 3 mutants re-targeted to the rewritten LNS / stop code are killed.
+
+**Deviations introduced by the fixes:**
+1. **Warm-start safeguard.** A warm start that is no better than x = 0 is silently replaced by 0. The API contract is unchanged: `use_x0` is a hint.
+2. **Paige–Saunders stop.** For GENERAL, status 0 now means ‖r‖ ≤ atol + rtol·‖b‖, **or** ‖Aᵀr‖ ≤ rtol·‖Aᵀb‖, **or** ‖Aᵀr‖ ≤ rtol·‖A‖_F·‖r‖. The last is a least-squares optimum to backward-error tolerance. On an inconsistent system `rel_residual` can stay near 1 with status 0; that is the least-squares answer.
+3. **Column equilibration** applies to GENERAL with `JACOBI`/`IC0` only. `PRECOND_NONE` keeps the caller's column scaling.
+
+**Fleet runs at `35e7599`** (all `pass`):
+- `runs/20261227T122924Z-local-qising-solvers-audit1-air`: clang, UBSan, header check, boundaries.
+- `runs/20261227T122924Z-laptop-01-qising-solvers-audit1-laptop01`: gcc 11.4 with OpenMP, UBSan, ASan/LSan, CMake running both tests, `extra-symbols=0`, boundaries.
+- `runs/20261227T122924Z-laptop-02-qising-solvers-audit1-laptop02`: clang 21 and ASan.
+- Digests are unchanged: Macs `21208e56de9a7947`, laptop-01 `cbb42c61b8d5cefd`.
+- ASan on Air still aborts inside the macOS sanitizer runtime at init (`sanitizer_malloc_mac.inc:189`) before any test runs; it is covered on laptop-01 and laptop-02.
