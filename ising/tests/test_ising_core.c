@@ -147,9 +147,15 @@ static void test_abi(qising_context_t *ctx) {
 
     qising_gpu_info_init(&gi);
     gi.available = 7;
+#ifndef QISING_TEST_CUDA
     CHECK(qising_gpu_probe(&gi) == QISING_OK && gi.available == 0 && gi.device_count == 0 && gi.total_vram_bytes == 0 &&
               gi.name[0] == '\0',
           "gpu probe stub zeroed");
+#else /* USE_CUDA=1 build (r024c): a real device is reported */
+    CHECK(qising_gpu_probe(&gi) == QISING_OK && gi.available == 1 && gi.device_count >= 1 && gi.total_vram_bytes > 0 &&
+              gi.name[0] != '\0',
+          "gpu probe reports the CUDA device");
+#endif
     gi.struct_size = 3;
     CHECK(qising_gpu_probe(&gi) == QISING_E_ARG, "gpu probe bad struct_size");
     CHECK(qising_gpu_probe(NULL) == QISING_E_ARG, "gpu probe NULL");
@@ -158,7 +164,13 @@ static void test_abi(qising_context_t *ctx) {
     for (be = QISING_BACKEND_CUDA_BSB; be <= QISING_BACKEND_CUDA_PT; ++be) {
         qising_sample_options_init(&o);
         o.backend = be;
+#ifndef QISING_TEST_CUDA
         CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_E_UNSUPPORTED && ss == NULL, "CUDA backend %d stub", be);
+#else
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss != NULL, "CUDA backend %d runs", be);
+        qising_sampleset_free(ss);
+        ss = NULL;
+#endif
     }
     o.backend = QISING_BACKEND_EXT_PHYSICAL_QPU;
     CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_E_UNSUPPORTED, "EXT_PHYSICAL_QPU unsupported");

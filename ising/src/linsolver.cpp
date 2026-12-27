@@ -6,6 +6,7 @@
 //   GENERAL : f(x) = 1/2 ||A x - b||^2      (M = A^T A, rho = A^T r)
 //   f(x + delta S u) - f(x) = delta^2 (1/2 u^T (S M S) u - u^T (S rho) / delta)
 #include "solvers_internal.hpp"
+#include "qising_gpu_iface.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -339,7 +340,18 @@ QISING_EXPORT int32_t qising_linsolver_analyze_csr(qising_linsolver_t *s, int32_
     s->nspins = 0;
     s->ncoup = 0;
     s->topo = 0;
-    if (s->o.inner_sample_opts.backend != QISING_BACKEND_REF_KRYLOV_FP64) {
+    if (s->o.factored_cuda_sb) {
+        // factored CUDA SB (r024c): J is never assembled; count its couplers
+        const int32_t B = s->o.bits_per_var;
+        if ((int64_t)n_cols * (int64_t)B > (int64_t)kMaxVars)
+            return fail(ctx, QISING_E_MEMORY, "qising: n_cols * bits_per_var too large");
+        int64_t nc_ = 0;
+        for (int32_t p = 0; p < n_cols; ++p)
+            for (int64_t k = P.mrp[(size_t)p]; k < P.mrp[(size_t)p + 1]; ++k)
+                nc_ += P.mci[(size_t)k] > p ? (int64_t)B * B : (P.mci[(size_t)k] == p ? (int64_t)B * (B - 1) / 2 : 0);
+        s->nspins = n_cols * B;
+        s->ncoup = nc_;
+    } else if (s->o.inner_sample_opts.backend != QISING_BACKEND_REF_KRYLOV_FP64) {
         // encoded topology of the pattern (unit values; zeros are kept by the
         // merge, so the solve-time model has exactly this topology)
         const int32_t B = s->o.bits_per_var;
@@ -393,7 +405,9 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
     if (!s->analyzed) return finish(fail(ctx, QISING_E_ARG, "qising: call qising_linsolver_analyze_csr first"));
     if (use_initial_guess != 0 && use_initial_guess != 1) return finish(fail(ctx, QISING_E_ARG, "qising: use_initial_guess must be 0 or 1"));
     const qising_linsolve_options_t &o = s->o;
-    if (o.factored_cuda_sb) return finish(fail(ctx, QISING_E_UNSUPPORTED, "qising: factored_cuda_sb is wired in r024c"));
+    if (o.factored_cuda_sb && o.inner_sample_opts.backend != QISING_BACKEND_CUDA_BSB &&
+        o.inner_sample_opts.backend != QISING_BACKEND_CUDA_DSB)
+        return finish(fail(ctx, QISING_E_UNSUPPORTED, "qising: factored_cuda_sb needs inner backend CUDA_BSB or CUDA_DSB"));
     const CsrPattern &P = s->P;
     const size_t nr = (size_t)P.nr, nc = (size_t)P.nc, nnz = (size_t)P.nnz();
     if ((nnz && !values) || !b || !x_inout) return finish(fail(ctx, QISING_E_ARG, "qising: NULL argument"));
@@ -592,33 +606,104 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
         for (size_t p = 0; p < nc; ++p) rq[p] = std::ldexp(S[p] * rho[p], -es);
     };
     scaled_rho();
-    qising_bqm_t *raw = nullptr;
-    rc = encode(ctx, P.nc, P.mrp.data(), P.mci.data(), mq.data(), rq.data(), delta, o.encoding, B, &raw);
-    if (rc != QISING_OK) return finish(rc);
-    std::unique_ptr<qising_bqm_t, BqmDel> bqm(raw);  // J assembled once per solve
-
     qising_sample_options_t so = o.inner_sample_opts;
+    const bool fact = o.factored_cuda_sb != 0;
+    std::unique_ptr<qising_bqm_t, BqmDel> bqm(nullptr);
+    // factored CUDA SB: J_{pa,qb} = sym(M)_pq w_a w_b is applied as W^T M W on the
+    // device; only h (n B) is rebuilt per step
+    std::vector<double> fw, fsym, fh, fmu;
+    std::vector<int8_t> fspins;
+    qisingi_factored_view fv{};
+    if (fact) {
+        if (so.num_reads < 1 || so.num_sweeps < 1 || so.mode != QISING_MODE_OPTIMIZE)
+            return finish(fail(ctx, QISING_E_ARG, "qising: factored_cuda_sb needs num_reads >= 1, num_sweeps >= 1, OPTIMIZE"));
+        double cw = 0.0;
+        weights(o.encoding, B, cw, fw);
+        fsym.resize(mq.size());
+        for (int32_t p = 0; p < P.nc; ++p)
+            for (int64_t k = P.mrp[(size_t)p]; k < P.mrp[(size_t)p + 1]; ++k) {
+                const int32_t q = P.mci[(size_t)k];
+                int64_t kk = -1;
+                for (int64_t t2 = P.mrp[(size_t)q]; t2 < P.mrp[(size_t)q + 1]; ++t2)
+                    if (P.mci[(size_t)t2] == p) {
+                        kk = t2;
+                        break;
+                    }
+                if (kk < 0) return finish(fail(ctx, QISING_E_BACKEND, "qising: factored M pattern is not symmetric"));
+                fsym[(size_t)k] = 0.5 * mq[(size_t)k] + 0.5 * mq[(size_t)kk];
+            }
+        size_t cells = 0;
+        if (!mul_ok((size_t)o.inner_sample_opts.num_reads, (size_t)P.nc * (size_t)B, &cells))
+            return finish(fail(ctx, QISING_E_MEMORY, "qising: size overflow"));
+        fspins.resize(cells);
+        fmu.resize(nc);
+        fv.n = P.nc;
+        fv.bits_per_var = B;
+        fv.row_ptr = P.mrp.data();
+        fv.col_ind = P.mci.data();
+        fv.values = fsym.data();
+        fv.w = fw.data();
+    } else {
+        qising_bqm_t *raw = nullptr;
+        rc = encode(ctx, P.nc, P.mrp.data(), P.mci.data(), mq.data(), rq.data(), delta, o.encoding, B, &raw);
+        if (rc != QISING_OK) return finish(rc);
+        bqm.reset(raw);  // J assembled once per solve
+    }
+
     const uint64_t seed0 = so.seed;
     std::vector<double> u(nc), d(nc), ad(nr), xn(nc), rn(nr), best_x(nc), best_r(nr), best_u(nc);
     int32_t accepted = 0, k = 0;
     bool conv = false, collapsed = false;
     for (k = 0; k < o.max_outer_iters; ++k) {
-        if (k > 0) {
+        if (k > 0 && !fact) {
             rc = reencode(ctx, bqm.get(), P.nc, P.mrp.data(), P.mci.data(), mq.data(), rq.data(), delta, o.encoding, B);
             if (rc != QISING_OK) return finish(rc);
         }
         so.seed = mix64(seed0 ^ mix64((uint64_t)k + TAG_LINSOLVE));
-        qising_sampleset_t *set_raw = nullptr;
-        rc = qising_sample_bqm(ctx, bqm.get(), &so, &set_raw);
-        if (rc != QISING_OK) return finish(rc);
-        std::unique_ptr<qising_sampleset_t, SetDel> set(set_raw);
-        st_loc.flags |= set->flags;
-        st_loc.min_ising_energy = set->min_energy;
+        std::unique_ptr<qising_sampleset_t, SetDel> set(nullptr);
+        const int8_t *samples = nullptr;
+        int32_t num_reads = 0, num_vars = 0;
+        if (fact) {
+            double e0 = 0.0;
+            rc = rhs_terms(ctx, P.nc, P.mrp.data(), P.mci.data(), mq.data(), rq.data(), delta, o.encoding, B, fh, e0);
+            if (rc != QISING_OK) return finish(rc);
+            fv.h = fh.data();
+            uint32_t fl = 0;
+            rc = qisingi_gpu_sample_factored(&fv, &so, ctx->vram_limit, fspins.data(), &fl, ctx->err, sizeof ctx->err);
+            if (rc != QISING_OK) return finish(rc);
+            st_loc.flags |= fl;
+            samples = fspins.data();
+            num_reads = so.num_reads;
+            num_vars = P.nc * B;
+            // lowest encoded energy, E(s) = 1/2 u^T M u - (rho/delta)^T u, in FP64
+            double emin = HUGE_VAL;
+            for (int32_t j = 0; j < num_reads; ++j) {
+                decode(o.encoding, B, P.nc, samples + (size_t)j * (size_t)num_vars, u.data());
+                spmv_m(P, mq.data(), u.data(), fmu.data());
+                KSum e;
+                for (size_t p = 0; p < nc; ++p) {
+                    e.add(0.5 * u[p] * fmu[p]);
+                    e.add(-(rq[p] / delta) * u[p]);
+                }
+                emin = std::min(emin, e.value());
+            }
+            st_loc.min_ising_energy = emin;
+        } else {
+            qising_sampleset_t *set_raw = nullptr;
+            rc = qising_sample_bqm(ctx, bqm.get(), &so, &set_raw);
+            if (rc != QISING_OK) return finish(rc);
+            set.reset(set_raw);
+            st_loc.flags |= set->flags;
+            st_loc.min_ising_energy = set->min_energy;
+            samples = set->samples;
+            num_reads = set->num_reads;
+            num_vars = set->num_vars;
+        }
         // candidates: every read, judged by the exact FP64 objective change
         double best_df = 0.0;
         bool have = false;
-        for (int32_t j = 0; j < set->num_reads; ++j) {
-            decode(o.encoding, B, P.nc, set->samples + (size_t)j * (size_t)set->num_vars, u.data());
+        for (int32_t j = 0; j < num_reads; ++j) {
+            decode(o.encoding, B, P.nc, samples + (size_t)j * (size_t)num_vars, u.data());
             bool nonzero = false;
             for (size_t p = 0; p < nc; ++p) {
                 d[p] = delta * S[p] * u[p];

@@ -703,13 +703,18 @@ QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_
     const size_t R = (size_t)o.num_reads;
     int32_t gate = backend_gate(ctx, o.backend);
     if (gate < 0) return gate;
-    if (gate == 1) {  // CUDA backends
-        qisingi_model_view v{n, 0, bqm->rp.data(), bqm->ci.data(), bqm->cv.data(), bqm->h.data(), bqm->offset};
+    // CUDA backends (r024c): same presolve / energy contract as the CPU samplers
+    auto run_gpu = [&](const qising_bqm_t *m, int8_t *spins, double *rate) -> int32_t {
+        qisingi_model_view v{m->n, 0, m->rp.data(), m->ci.data(), m->cv.data(), m->h.data(), m->offset};
         uint32_t fl = 0;
-        double rate = 0.0;
-        st = qisingi_gpu_sample(&v, &o, ctx->vram_limit, S->samples, &fl, &rate, ctx->err, sizeof ctx->err);
-        if (st != QISING_OK) return st;
+        const int32_t rc = qisingi_gpu_sample(&v, &o, ctx->vram_limit, spins, &fl, rate, ctx->err, sizeof ctx->err);
         S->flags |= fl;
+        return rc;
+    };
+    if (gate == 1 && !(o.mode == QISING_MODE_OPTIMIZE && o.use_presolve)) {
+        double rate = 0.0;
+        st = run_gpu(bqm, S->samples, &rate);
+        if (st != QISING_OK) return st;
         S->mean_accept_rate = rate;
     } else if (o.mode == QISING_MODE_OPTIMIZE && o.use_presolve) {
         std::vector<int8_t> fx((size_t)n);
@@ -727,7 +732,9 @@ QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_
         if (!mul_ok(R, (size_t)nr, &cells)) return fail(ctx, QISING_E_MEMORY, "qising: size overflow");
         sub.resize(cells);
         double rate = 0.0;
-        st = run_bqm_cpu(ctx, red.get(), p, sub.data(), &rate);  // nr == 0: no sweeps
+        st = nr == 0 ? QISING_OK
+             : gate == 1 ? run_gpu(red.get(), sub.data(), &rate)
+                         : run_bqm_cpu(ctx, red.get(), p, sub.data(), &rate);  // nr == 0: no sweeps
         if (st != QISING_OK) return st;
         for (size_t r = 0; r < R; ++r)
             for (int32_t i = 0; i < n; ++i)

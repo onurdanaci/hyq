@@ -211,9 +211,15 @@ clean:
 	rm -rf build
 
 # ---- sibling qising library (r024a; QISING_ABI = 1, independent of libhyq) ----
-.PHONY: qising test-qising test-qising-ubsan test-qising-asan qising-header-check
+# r024c: HYQ_CUDA=1 (or auto with nvcc) also builds libqising with its CUDA backends.
+.PHONY: qising test-qising test-qising-ubsan test-qising-asan qising-header-check test-qising-cuda test-qising-coexist
 qising:
-	$(MAKE) -C ising all
+	$(MAKE) -C ising all USE_CUDA=$(USE_CUDA)
+test-qising-cuda:
+	$(MAKE) -C ising test-cuda USE_CUDA=1
+# libhyq GpuNoiselessSim and libqising CUDA_DSB concurrently in one process (dlopen only)
+test-qising-coexist: build/libhyq.$(SHLIB_EXT)
+	$(MAKE) -C ising test-coexist USE_CUDA=$(USE_CUDA) HYQ_LIB=$(abspath build/libhyq.$(SHLIB_EXT))
 test-qising:
 	$(MAKE) -C ising test
 test-qising-ubsan:
