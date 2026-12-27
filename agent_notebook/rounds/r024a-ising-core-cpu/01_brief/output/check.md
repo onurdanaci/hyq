@@ -1,0 +1,1 @@
+pass: r024a brief references verified workspace files (_tools/check_boundaries.py, Makefile, CMakeLists.txt, _shared/traps.md), enforces strict sibling firewall, and specifies exact QISING_ABI=1 contracts and kill gates.
