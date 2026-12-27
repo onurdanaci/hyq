@@ -1,0 +1,1 @@
+fail: 2 BLOCKER (presolve_qpbo subnormal 1/M=Inf->NaN & global 64*eps*M truncating O(1)-O(10) couplings breaking weak/strong persistency; KSum/eval/export/sample leaking NaN/Inf with QISING_OK at 1e308 + subnormal calibrate beta=NaN) and 1 MEDIUM (CPU_TABU/CPU_SQA_PIMC including offset_E0 in internal comparisons). See audit.md for exact path:line fixes.
