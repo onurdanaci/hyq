@@ -377,7 +377,7 @@ def gate_matrix() -> None:
                 print("  gate_matrix %-15s %-22s %s  (%.2f s)" % (bname, aname, tag, dt))
     if hyq.gpu_available():
         for gname, cname in (("GpuNoiselessSim", "NoiselessSim"), ("GpuNoisySim", "NoisySim")):
-            worst = max(abs(u - v) for _, a, _, _, _ in algs for u, v in zip(results[(gname, a)], results[(cname, a)]))
+            worst = max(abs(u - v) for a, _, _, _, _ in algs for u, v in zip(results[(gname, a)], results[(cname, a)]))
             check(worst < 1e-8, "%s == %s across the 7 algorithms (worst |d| %.2e)" % (gname, cname, worst))
             print("  gate_matrix %s vs %s: worst |d| %.2e" % (gname, cname, worst))
 

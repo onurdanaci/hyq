@@ -1,13 +1,14 @@
 """VQA optimizer shootout: every r025a / r025b optimizer on the same VQE problem, CPU vs GPU.
 
-One open-chain transverse-field Ising Hamiltonian (n qubits, J = 1, h = 0.7), one RY-CZ ansatz, the same seeded
+One open-chain transverse-field Ising Hamiltonian (n qubits, J = 1, h = 0.7), one RY-CZ ansatz (n + 2 * bonds
+parameters; bonds defaults to 2n, because the library default bond count grows exponentially in n), the same seeded
 x0, and a comparable circuit budget for every optimizer. Each row reports E - E_exact (exact from numpy when it is
 installed, else E only), circuits, shots and wall time, on NoiselessSim (CPU) and, on a CUDA build,
 GpuNoiselessSim (GPU), plus the GPU / CPU energy agreement.
 
 Stdlib only (numpy optional, for the exact reference). On CPU-only builds the GPU column is skipped and the script
 exits 0. Run from the repo root:
-    PYTHONPATH=py python3 examples/vqa_optimizer_shootout.py [--qubits 8] [--budget 6000] [--shots 0] [--json out.json]
+    PYTHONPATH=py python3 examples/vqa_optimizer_shootout.py [--qubits 8] [--bonds 16] [--budget 6000] [--shots 0] [--json out.json]
 """
 import argparse
 import json
@@ -65,6 +66,7 @@ def contenders(A, H, x0, budget: int, shots: int):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--qubits", type=int, default=8)
+    ap.add_argument("--bonds", type=int, default=0, help="RY-CZ bonds (0 = 2 * qubits)")
     ap.add_argument("--budget", type=int, default=6000, help="approximate circuits per optimizer")
     ap.add_argument("--shots", type=int, default=0, help="shots per QWC group (0 = exact expectations)")
     ap.add_argument("--seed", type=int, default=1)
@@ -72,7 +74,7 @@ def main() -> int:
     args = ap.parse_args()
     n = args.qubits
     H = tfim(n)
-    A = hyq.ry_cz(n)
+    A = hyq.ry_cz(n, args.bonds if args.bonds > 0 else 2 * n)
     rng = random.Random(args.seed)
     x0 = [rng.uniform(-0.3, 0.3) for _ in range(A.nparams)]
     E0 = exact_ground(H, n)
