@@ -313,3 +313,6 @@
 - [20261227T122924Z-laptop-01-qising-solvers-audit1-laptop01](20261227T122924Z-laptop-01-qising-solvers-audit1-laptop01/CONTEXT.md) - laptop-01 (r024b-ising-linear-lns): qising-solvers-audit1-laptop01 [127.314s] (pass)
 - [20261227T122924Z-laptop-02-qising-solvers-audit1-laptop02](20261227T122924Z-laptop-02-qising-solvers-audit1-laptop02/CONTEXT.md) - laptop-02 (r024b-ising-linear-lns): qising-solvers-audit1-laptop02 [60.029s] (pass)
 - [20261227T122924Z-local-qising-solvers-audit1-air](20261227T122924Z-local-qising-solvers-audit1-air/CONTEXT.md) - local (r024b-ising-linear-lns): qising-solvers-audit1-air [68.034s] (pass)
+- [20261227T132326Z-laptop-01-qising-solvers-reaudit1-laptop01](20261227T132326Z-laptop-01-qising-solvers-reaudit1-laptop01/CONTEXT.md) - laptop-01 (r024b-ising-linear-lns): qising-solvers-reaudit1-laptop01 [153.748s] (pass)
+- [20261227T132326Z-laptop-02-qising-solvers-reaudit1-laptop02](20261227T132326Z-laptop-02-qising-solvers-reaudit1-laptop02/CONTEXT.md) - laptop-02 (r024b-ising-linear-lns): qising-solvers-reaudit1-laptop02 [66.835s] (pass)
+- [20261227T132326Z-local-qising-solvers-reaudit1-air](20261227T132326Z-local-qising-solvers-reaudit1-air/CONTEXT.md) - local (r024b-ising-linear-lns): qising-solvers-reaudit1-air [71.451s] (pass)

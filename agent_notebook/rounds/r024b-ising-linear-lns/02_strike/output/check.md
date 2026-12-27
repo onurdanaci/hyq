@@ -1,3 +1,20 @@
-pass: r024b Carbon AUDIT #1 (6 BLOCKER / 2 MEDIUM / 2 NB) fixed at 35e7599 — Carbon's polemos_r024b 33/19 -> 52/0 (Air clang; laptop-01 gcc OMP 1 & 4); test_ising_solvers 220 -> 249/0 (+core 542/0, digests unchanged) with per-finding regression gates (19 fail + 1 hang on def0616); 3-host runs 20261227T122924Z-* all pass (Air +UBSan, laptop-01 +UBSan +ASan/LSan +CMake extra-symbols=0, laptop-02 +ASan); 17/20 fix mutants killed (3 documented equivalent). Original r024b kill gates 1-5 still met. See strike-report.md 'Audit #1 response'.
+pass: r024b Carbon RE-AUDIT #1 (R1–R3 BLOCKER, R4–R5 MEDIUM) fixed at 3d4fe24.
 
-Previous verdict (def0616, superseded): pass: r024b kill gates 1-5 met at def0616 — test_ising_solvers 220/0 (+ core 542/0) on Air (+UBSan), laptop-01 gcc 11.4+OpenMP (+UBSan, ASan/LSan, CMake both tests, negated nm check extra-symbols=0), laptop-02 clang 21 (+ASan); identity max 3.55e-15 (< 1e-12); Poisson/anisotropic rel 6.9e-10/3.9e-10 in 19/20 steps, monotone, vs equal-budget random control 8.2e-3/1.3e-3, PCG Jacobi/IC0 table; zero-RHS outer_iters 0, indefinite E_NUMERIC, nonsymmetric 1.3e-9; CS support exact 4/4 (+ QPBO-friendly 12/12 fixed); LNS N=200 sub=40 -279.7 beats single-shot -234.5 and random -77.8; check_boundaries pass, links 0 broken. NOT tested: CUDA (r024c), EXT embedding (r024d), kappa >~ 1e4 on Jacobi-only Ising path, LNS loses to full SA at equal budget — see strike-report.md.
+- **Carbon's probes:** polemos_r024b 52/0, and polemos_r024b_reaudit1 1/12 → 12/1 on Air clang and on laptop-01 gcc (ASan+UBSan+LSan, OMP 1 and 4).
+- **The one remaining check:** R2.bidiag35 (rel ≤ 1e-10, status 0) is provably infeasible in FP64. Any FP64 x has rel ≥ 2^-27 = 7.45e-9; fl(x*) attains it.
+  - The solver no longer diverges (7.4e9 → 2.6e-8 on Air, 7.45e-9 on laptop-01) and honestly returns status 1.
+  - I propose the gate be status 1 with rel ≤ 5e-8.
+- **Fixes:**
+  - R1: warm start solved from, indefinite SPD caught in x0's frame.
+  - R2: 64ε Paige–Saunders floor, Krylov best-iterate divergence guard, Ising energy-orthonormal subspace acceleration (b12 0.998 → 1e-3 in 9–12 steps).
+  - R3: frexp/ldexp-scaled PCG.
+  - R4: λ exponent.
+  - R5: LNS sub-offset zeroed.
+- **Gates:** test_ising_solvers 264/0 (+15 R gates; F4 re-specified), core 542/0, digests unchanged.
+- **Fleet:** 3-host runs 20261227T132326Z-* all pass (Air +UBSan; laptop-01 +UBSan +ASan/LSan +CMake extra-symbols=0; laptop-02 +ASan).
+- **Mutants:** 6/8 fix mutants killed; 2 are equivalent under pre-scaling.
+- Original kill gates 1–5 still met (Poisson/anisotropic 16 steps; random control ≥ 1e5× worse).
+
+See strike-report.md, "Re-audit #1 response".
+
+Previous verdict (35e7599, superseded by Carbon RE-AUDIT #1 FAIL 0426ca0): AUDIT #1 F1–F10 fixed; polemos_r024b 33/19 → 52/0; 249 gates.
