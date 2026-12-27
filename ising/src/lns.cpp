@@ -147,6 +147,10 @@ extern "C" QISING_EXPORT int32_t qising_solve_bqm_lns(qising_context_t *ctx, con
         int32_t st = qpbo_reduce(ctx, bqm, fixedv.data(), &sub_raw, loc.data());
         if (st != QISING_OK) return st;
         std::unique_ptr<qising_bqm_t, void (*)(qising_bqm_t *)> sub(sub_raw, qising_bqm_destroy);
+        // offset-free sub-model: the folded offset + E_comp (e.g. 1e18) would
+        // absorb every read's energy and tie the best-read selection (R5)
+        st = qising_bqm_update_linear_and_offset(sub.get(), nullptr, 0.0);
+        if (st != QISING_OK) return st;
         qising_sample_options_t so = o;
         so.seed = mix64(o.seed ^ mix64((uint64_t)it + TAG_LNS));
         qising_sampleset_t *set_raw = nullptr;

@@ -227,7 +227,11 @@ int32_t Precond::build(qising_context_t *ctx, int32_t requested, const CsrPatter
     }
     if (requested == QISING_PRECOND_NONE) return QISING_OK;
     dinv.assign((size_t)n, 0.0);
-    for (int32_t p = 0; p < n; ++p) dinv[(size_t)p] = 1.0 / mv[(size_t)P.mdiag[(size_t)p]];
+    for (int32_t p = 0; p < n; ++p) {
+        dinv[(size_t)p] = 1.0 / mv[(size_t)P.mdiag[(size_t)p]];
+        if (!is_finite(dinv[(size_t)p]))  // subnormal diagonal: 1/d overflows
+            return fail(ctx, QISING_E_NUMERIC, "qising: diagonal too small for Jacobi scaling (1/d overflows)");
+    }
     kind = QISING_PRECOND_JACOBI;
     if (requested == QISING_PRECOND_JACOBI) return QISING_OK;
     lrp.assign((size_t)n + 1, 0);
@@ -289,24 +293,25 @@ int32_t krylov_solve(qising_context_t *ctx, int32_t matrix_type, const CsrPatter
         for (size_t i = 0; i < nr; ++i) r[i] = b[i] - ax[i];
     };
     true_residual();
-    double ls_tol = 0.0;  // GENERAL: ||A^T r|| <= rel_tol ||A^T b|| (least squares optimum)
+    double ls_tol = 0.0;  // GENERAL: ||A^T r|| <= rel_tol max(||A^T b||, ||A^T r0||)
     if (!spd) {
         spmv_t(P, a, b, s.data());
-        ls_tol = rel_tol * nrm2(s.data(), nc);
+        const double gb = nrm2(s.data(), nc);
+        spmv_t(P, a, r.data(), s.data());
+        ls_tol = rel_tol * std::max(gb, nrm2(s.data(), nc));
     }
     auto grad = [&]() {  // s = r (SPD) or A^T r (GENERAL)
         if (spd) std::copy(r.begin(), r.end(), s.begin());
         else spmv_t(P, a, r.data(), s.data());
     };
-    // GENERAL: also the Paige-Saunders backward-error test ||A^T r|| <=
-    // rel_tol ||A||_F ||r|| (covers A^T b = 0)
+    // GENERAL: also the FP64 least-squares floor ||A^T r|| <= 64 eps ||A||_F ||r||
     const double afro = nrm2(a, (size_t)P.nnz());
     auto done = [&]() {
         const double rn = nrm2(r.data(), nr);
         if (rn <= tol_abs) return true;
         if (spd) return false;
         const double gn = nrm2(s.data(), nc);
-        return gn <= ls_tol || gn <= rel_tol * afro * rn;
+        return gn <= ls_tol || gn <= 64.0 * DBL_EPSILON * afro * rn;
     };
     grad();
     if (!is_finite(nrm_inf(r.data(), nr)) || !is_finite(nrm_inf(s.data(), nc)))
@@ -316,29 +321,51 @@ int32_t krylov_solve(qising_context_t *ctx, int32_t matrix_type, const CsrPatter
         res.rnorm = nrm2(r.data(), nr);
         return QISING_OK;
     }
-    // rz = s^T z and the curvature are carried in units of sc^2, sc = max|s| /
-    // max|p|, so neither underflows when tolerances ask for machine precision.
-    auto sdot = [](const double *u, const double *v, size_t len, double su, double sv) {
+    // Every inner product is taken on vectors scaled by their OWN power of two,
+    // u^T v = hat * 2^(eu + ev), and the scalars alpha / beta are assembled with
+    // one ldexp, so neither rz nor the curvature over- or underflows (Carbon
+    // RE-AUDIT #1 R3: z = M^-1 s can be 2^600 larger than s).
+    auto e2 = [](const double *u, size_t len) {
+        int e = 0;
+        const double m = nrm_inf(u, len);
+        if (m > 0.0 && is_finite(m)) (void)std::frexp(m, &e);
+        return e;
+    };
+    auto sdot = [](const double *u, const double *v, size_t len, int eu, int ev) {
         double t = 0.0;
-        for (size_t i = 0; i < len; ++i) t += (u[i] / su) * (v[i] / sv);
+        for (size_t i = 0; i < len; ++i) t += std::ldexp(u[i], -eu) * std::ldexp(v[i], -ev);
         return t;
     };
     M.apply(s.data(), z.data());
+    if (!is_finite(nrm_inf(z.data(), nc))) return fail(ctx, QISING_E_NUMERIC, "qising: preconditioned residual is not finite");
     p = z;
     double sm = nrm_inf(s.data(), nc);
-    double rz = sdot(s.data(), z.data(), nc, sm, sm);  // true rz = rz * sm^2
+    int es = e2(s.data(), nc), ez = e2(z.data(), nc);
+    double rz = sdot(s.data(), z.data(), nc, es, ez);  // true rz = rz * 2^(es + ez)
     double strue = sm;                                  // max|s| at the last true residual
+    // Past ~n steps finite-precision CG/CGLS drifts once orthogonality is lost
+    // (Carbon RE-AUDIT #1: 35x35 bidiagonal, rel 2.5e-8 at n steps -> 7e9 at 500).
+    // Every `period` steps the true residual is formed: the best iterate is
+    // kept, a drift above twice the best rolls back to it, the method restarts
+    // (beta = 0), and two periods without halving the best residual stop it at
+    // the attainable FP64 accuracy (status 1 unless the tolerance was met).
+    const int32_t period = std::max<int32_t>((int32_t)nc, 8);
+    std::vector<double> best_x(x, x + nc);
+    double best_rn = nrm2(r.data(), nr), check_rn = best_rn;
+    int stall = 0;
     for (int32_t it = 1; it <= max_iters; ++it) {
         if (!is_finite(rz) || !(rz > 0.0)) return fail(ctx, QISING_E_NUMERIC, "qising: preconditioner is not positive definite");
         spmv(P, a, p.data(), q.data());
         const double pm = nrm_inf(p.data(), nc);
         if (!is_finite(pm)) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov direction is not finite");
         if (pm == 0.0) break;  // the direction vanished: nothing left to do at FP64
-        const double curv = spd ? sdot(p.data(), q.data(), nc, pm, pm) : sdot(q.data(), q.data(), nr, pm, pm);  // x pm^2
+        if (!is_finite(nrm_inf(q.data(), nr))) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov direction is not finite");
+        const int ep = e2(p.data(), nc), eq = e2(q.data(), nr);
+        const double curv = spd ? sdot(p.data(), q.data(), nc, ep, eq) : sdot(q.data(), q.data(), nr, eq, eq);
         if (!is_finite(curv) || !(curv > 0.0))
             return fail(ctx, QISING_E_NUMERIC, "qising: non-positive curvature p^T A p <= 0 (matrix is not SPD / rank deficient)");
-        const double ratio = sm / pm;
-        const double alpha = rz / curv * ratio * ratio;
+        const double alpha = std::ldexp(rz / curv, es + ez - (spd ? ep + eq : 2 * eq));
+        if (!is_finite(alpha)) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov step length is not finite");
         for (size_t i = 0; i < nc; ++i) x[i] += alpha * p[i];
         for (size_t i = 0; i < nr; ++i) r[i] -= alpha * q[i];
         res.iters = it;
@@ -367,11 +394,44 @@ int32_t krylov_solve(qising_context_t *ctx, int32_t matrix_type, const CsrPatter
             res.converged = 1;  // s = r (SPD) or A^T r (GENERAL) vanishes exactly
             break;
         }
+        if (it % period == 0) {
+            true_residual();
+            const double rt = nrm2(r.data(), nr);
+            if (!is_finite(rt)) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov residual is not finite");
+            if (rt < best_rn) {
+                best_rn = rt;
+                std::copy(x, x + nc, best_x.begin());
+            } else if (rt > 2.0 * best_rn) {  // drifted away: roll back to the best iterate
+                std::copy(best_x.begin(), best_x.end(), x);
+                true_residual();
+            }
+            if (best_rn < 0.5 * check_rn) {
+                check_rn = best_rn;
+                stall = 0;
+            } else if (++stall >= 2) {
+                break;  // no progress over two periods: attainable accuracy reached
+            }
+            grad();
+            if (done()) {
+                res.converged = 1;
+                break;
+            }
+            smn = nrm_inf(s.data(), nc);
+            if (smn == 0.0) {
+                res.converged = 1;
+                break;
+            }
+            strue = smn;
+            restart = true;
+        }
         M.apply(s.data(), z.data());
-        const double rzn = sdot(s.data(), z.data(), nc, smn, smn);
-        const double g = smn / sm;
-        const double beta = restart ? 0.0 : rzn / rz * g * g;
+        if (!is_finite(nrm_inf(z.data(), nc))) return fail(ctx, QISING_E_NUMERIC, "qising: preconditioned residual is not finite");
+        const int esn = e2(s.data(), nc), ezn = e2(z.data(), nc);
+        const double rzn = sdot(s.data(), z.data(), nc, esn, ezn);
+        const double beta = restart ? 0.0 : std::ldexp(rzn / rz, esn + ezn - es - ez);
         rz = rzn;
+        es = esn;
+        ez = ezn;
         sm = smn;
         for (size_t i = 0; i < nc; ++i) p[i] = z[i] + beta * p[i];
     }
@@ -379,6 +439,12 @@ int32_t krylov_solve(qising_context_t *ctx, int32_t matrix_type, const CsrPatter
         if (!is_finite(x[i])) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov iterate overflowed");
     true_residual();
     res.rnorm = nrm2(r.data(), nr);
+    if (!res.converged && best_rn < res.rnorm) {  // never return worse than the best seen
+        std::copy(best_x.begin(), best_x.end(), x);
+        true_residual();
+        res.rnorm = nrm2(r.data(), nr);
+    }
+    if (!is_finite(res.rnorm)) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov residual is not finite");
     return QISING_OK;
 }
 

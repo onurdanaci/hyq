@@ -1109,10 +1109,16 @@ static void test_audit_r024b(qising_context_t *ctx) {
     for (arm = 0; arm < 2; ++arm) {
         ising_opts(&o, QISING_MATRIX_SPD, 6, 60);
         if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+        /* RE-AUDIT #1 R1: a warm start is solved from, never discarded; with
+           b = 0 the solution is x* = 0 and rel_residual is relative to ||A x0|| */
+        double x0n;
         for (i = 0; i < 16; ++i) x16[i] = 1.0 + 0.1 * (double)i;
+        x0n = vnorm(x16, 16);
         rc = solve(ctx, &o, &P, z16, x16, 1, &st);
-        CHECK(rc == QISING_OK && st.status == 0 && st.rel_residual == 0.0 && vnorm(x16, 16) == 0.0, "F4 %s: b = 0, x0 != 0 -> x = 0",
-              arm ? "Krylov" : "Ising");
+        CHECK(rc == QISING_OK && st.status == 0 && st.outer_iters > 0 && st.rel_residual <= o.rel_tol &&
+                  vnorm(x16, 16) <= 1e-7 * x0n,
+              "F4 %s: b = 0, x0 != 0 -> solved from x0 to x* = 0 (rc %d status %d, %d iters, rel %.2e, |x|/|x0| %.1e)",
+              arm ? "Krylov" : "Ising", rc, st.status, st.outer_iters, st.rel_residual, vnorm(x16, 16) / x0n);
     }
     {
         double d42[8] = {1, 0, 0, 1, 1, 0, 0, 1}, bp[4] = {1, 0, -1, 0}, x2[2]; /* columns e1+e3, e2+e4; b _|_ range */
@@ -1160,7 +1166,7 @@ static void test_audit_r024b(qising_context_t *ctx) {
             if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
             memset(x4, 0, sizeof x4);
             rc = solve(ctx, &o, &A, b8, x4, 0, &st);
-            CHECK(rc == QISING_OK && st.status == 0 && st.outer_iters < 150 && vnorm(x4, 4) <= 1e-9,
+            CHECK(rc == QISING_OK && st.status == 0 && st.outer_iters > 0 && st.outer_iters < 150 && vnorm(x4, 4) <= 1e-9,
                   "F4 %s: b almost _|_ range(A) stops on ||A^T r|| <= rel_tol ||A||_F ||r|| (rc %d status %d, %d iters, |x| %.1e)",
                   arm ? "CGLS" : "Ising", rc, st.status, st.outer_iters, vnorm(x4, 4));
         }
@@ -1313,6 +1319,192 @@ static void test_audit_r024b(qising_context_t *ctx) {
     free(dp);
 }
 
+/* ---- Carbon RE-AUDIT #1 (R1-R5) regression gates --------------------------- */
+static void test_reaudit1_r024b(qising_context_t *ctx) {
+    qising_linsolve_options_t o;
+    qising_linsolve_stats_t st;
+    int rc, arm, i;
+    /* R1: a warm start is kept and solved from; an indefinite "SPD" is caught */
+    {
+        double ind[4] = {1, 2, 2, 1}, zb[2] = {0, 0}, b33[2] = {3, 3}, x[2];
+        Csr A = csr_from_dense(2, 2, ind);
+        for (arm = 0; arm < 2; ++arm) {
+            qising_linsolve_options_init(&o);
+            o.matrix_type = QISING_MATRIX_SPD;
+            o.bits_per_var = 6;
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            x[0] = 1.0;
+            x[1] = -1.0; /* x0^T A x0 = -2 */
+            rc = solve(ctx, &o, &A, zb, x, 1, &st);
+            CHECK(rc == QISING_E_NUMERIC, "R1 %s: indefinite A, b = 0, x0 = (1,-1) -> E_NUMERIC (rc %d)", arm ? "Krylov" : "Ising", rc);
+            x[0] = 6.0;
+            x[1] = -4.0; /* r0 = (5,-5), r0^T A r0 = -50 */
+            rc = solve(ctx, &o, &A, b33, x, 1, &st);
+            CHECK(rc == QISING_E_NUMERIC, "R1 %s: indefinite A, b = (3,3), x0 = (6,-4) -> E_NUMERIC (rc %d)", arm ? "Krylov" : "Ising", rc);
+        }
+        csr_free(&A);
+    }
+    {
+        double d24[8] = {1, 1, 0, 0, 0, 0, 1, 1}, zb[2] = {0, 0}, xk[4];
+        Csr A = csr_from_dense(2, 4, d24);
+        for (arm = 0; arm < 2; ++arm) {
+            qising_linsolve_options_init(&o);
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            xk[0] = 1.0;
+            xk[1] = -1.0;
+            xk[2] = 2.0;
+            xk[3] = -2.0;
+            rc = solve(ctx, &o, &A, zb, xk, 1, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && xk[0] == 1.0 && xk[1] == -1.0 && xk[2] == 2.0 && xk[3] == -2.0,
+                  "R1 %s: b = 0, exact x0 in ker(A) kept (%g %g %g %g)", arm ? "Krylov" : "Ising", xk[0], xk[1], xk[2], xk[3]);
+        }
+        csr_free(&A);
+    }
+    {
+        double ds[4] = {1000, 10, 10, 2}, bs[2] = {10, 2}, x[2] = {0.015, 0.999}; /* x* = (0, 1) */
+        Csr A = csr_from_dense(2, 2, ds);
+        qising_linsolve_options_init(&o);
+        o.matrix_type = QISING_MATRIX_SPD;
+        o.precond = QISING_PRECOND_NONE;
+        o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+        o.max_outer_iters = 1;
+        rc = solve(ctx, &o, &A, bs, x, 1, &st);
+        CHECK(rc == QISING_OK && hypot(x[0], x[1] - 1.0) < 0.01, "R1: one CG step from a 99%% warm start stays near x* (|x - x*| %.4f)",
+              hypot(x[0], x[1] - 1.0));
+        csr_free(&A);
+    }
+    {
+        double dw[4] = {1e200, 0, 0, 1}, bw[2] = {1e50, 1e-150}, xw[2] = {1e-150, 1e-150};
+        Csr A = csr_from_dense(2, 2, dw);
+        qising_linsolve_options_init(&o);
+        rc = solve(ctx, &o, &A, bw, xw, 1, &st);
+        CHECK(rc == QISING_OK && st.status == 0 && st.outer_iters == 0 && xw[0] == 1e-150 && xw[1] == 1e-150,
+              "R1: exact x0 on diag(1e200, 1) kept bit-exactly in 0 steps (%d steps, %.3e %.3e)", st.outer_iters, xw[0], xw[1]);
+        csr_free(&A);
+    }
+    /* R2: bidiagonal 1/-2 (kappa ~ 2^n). n = 35: any FP64 x has ||b - Ax|| /
+       ||b|| >= 2^-27 = 7.45e-9 (for i <= 7, r_i lies in b_i + a grid of step
+       >= 2 b_i), so rel_tol = 1e-10 is unattainable: the solve must neither
+       diverge (7e9 before the fix) nor claim convergence. n = 12: both paths
+       must converge to 1e-3. */
+    {
+        enum { N = 35 };
+        double *d = (double *)calloc(N * N, sizeof(double)), b[N], x[N];
+        Csr A;
+        for (i = 0; i < N; ++i) {
+            d[i * N + i] = 1.0;
+            if (i + 1 < N) d[i * N + i + 1] = -2.0;
+            b[i] = ldexp(1.0, -(N - 1 - i));
+            x[i] = 0.0;
+        }
+        A = csr_from_dense(N, N, d);
+        qising_linsolve_options_init(&o);
+        o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+        o.max_outer_iters = 500;
+        rc = solve(ctx, &o, &A, b, x, 0, &st);
+        CHECK(rc == QISING_OK && st.status == 1 && st.outer_iters < 500 && rel_res(&A, x, b) <= 5e-8 && rel_res(&A, x, b) >= 7.4e-9,
+              "R2 CGLS bidiagonal n=35: honest status 1 at the FP64 floor, no divergence (rc %d status %d, %d iters, rel %.3e)", rc,
+              st.status, st.outer_iters, rel_res(&A, x, b));
+        csr_free(&A);
+        free(d);
+    }
+    {
+        enum { N = 12 };
+        double d[N * N] = {0}, b[N], x[N];
+        Csr A;
+        for (i = 0; i < N; ++i) {
+            d[i * N + i] = 1.0;
+            if (i + 1 < N) d[i * N + i + 1] = -2.0;
+            b[i] = ldexp(1.0, -(N - 1 - i));
+        }
+        A = csr_from_dense(N, N, d);
+        for (arm = 0; arm < 2; ++arm) {
+            qising_linsolve_options_init(&o);
+            o.rel_tol = 1e-3;
+            o.bits_per_var = 6;
+            o.max_outer_iters = 200;
+            o.inner_sample_opts.num_reads = 8;
+            o.inner_sample_opts.num_sweeps = 250;
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            memset(x, 0, sizeof x);
+            rc = solve(ctx, &o, &A, b, x, 0, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && rel_res(&A, x, b) <= 1e-3 && st.outer_iters <= 40,
+                  "R2 %s bidiagonal n=12 (kappa ~ 2^12): converges (rc %d status %d, %d steps, rel %.2e)", arm ? "CGLS" : "Ising", rc,
+                  st.status, st.outer_iters, rel_res(&A, x, b));
+        }
+        csr_free(&A);
+    }
+    /* R3: Jacobi PCG on diag(1, 1e-200), x* = (1, 1e160): no rz / curv overflow */
+    {
+        double d[4] = {1, 0, 0, 1e-200}, b[2] = {1, 1e-40}, x[2] = {0, 0};
+        Csr A = csr_from_dense(2, 2, d);
+        qising_linsolve_options_init(&o);
+        o.matrix_type = QISING_MATRIX_SPD;
+        o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+        rc = solve(ctx, &o, &A, b, x, 0, &st);
+        CHECK(rc == QISING_OK && st.status == 0 && fabs(x[0] - 1.0) <= 1e-12 && fabs(x[1] / 1e160 - 1.0) <= 1e-12,
+              "R3: PCG diag(1, 1e-200) -> (1, 1e160) (rc %d, %.6f %.6e)", rc, x[0], x[1]);
+        csr_free(&A);
+    }
+    /* R4: binary LS with A = 1e-155 I, b = 1e-155 1: lambda = 1 dominates the
+       1e-310 residual (x = 0); lambda = 0 leaves the exact x = 1 */
+    {
+        const double sc = 1e-155;
+        double d[16] = {0}, b[4] = {sc, sc, sc, sc}, res = -1.0;
+        int8_t xo[4];
+        int lam;
+        Csr A;
+        for (i = 0; i < 4; ++i) d[i * 5] = sc;
+        A = csr_from_dense(4, 4, d);
+        for (lam = 0; lam < 2; ++lam) {
+            const int8_t want = (int8_t)(lam ? 0 : 1);
+            memset(xo, 7, sizeof xo);
+            rc = qising_solve_binary_least_squares_csr(ctx, 4, 4, A.rp, A.ci, A.v, b, (double)lam, NULL, xo, &res, NULL);
+            CHECK(rc == QISING_OK && xo[0] == want && xo[1] == want && xo[2] == want && xo[3] == want,
+                  "R4: binary LS 1e-155 I, lambda %d -> x = %d (rc %d, %d %d %d %d)", lam, want, rc, xo[0], xo[1], xo[2], xo[3]);
+        }
+        csr_free(&A);
+    }
+    /* R5: an LNS trajectory does not depend on the model offset */
+    {
+        enum { N = 24, M = 48 };
+        int32_t r[M], c[M], m = 0;
+        double jv[M], h[N];
+        qising_bqm_t *b0 = NULL, *b18 = NULL;
+        qising_sample_options_t so;
+        qising_sampleset_t *s0 = NULL, *s18 = NULL;
+        uint64_t z = 0x123456789abcdefULL;
+        for (i = 0; i < N; ++i) {
+            z += 0x9e3779b97f4a7c15ULL;
+            h[i] = ((int)(z >> 60) - 8) * 0.125;
+            r[m] = i;
+            c[m] = (i + 1) % N;
+            jv[m++] = ((z >> 59) & 1u) ? 1.0 : -1.0;
+            r[m] = i;
+            c[m] = (i + 5) % N;
+            jv[m++] = ((z >> 58) & 1u) ? 0.75 : -0.75;
+        }
+        qising_bqm_create_ising_coo(ctx, N, h, M, r, c, jv, 0.0, &b0);
+        qising_bqm_create_ising_coo(ctx, N, h, M, r, c, jv, 1e18, &b18);
+        qising_sample_options_init(&so);
+        so.num_reads = 16;
+        so.num_sweeps = 1;
+        so.beta_min = 1e-300;
+        so.beta_max = 1e-300;
+        so.greedy_polish = 0;
+        so.seed = 55;
+        rc = qising_solve_bqm_lns(ctx, b0, 8, 15, &so, &s0);
+        rc |= qising_solve_bqm_lns(ctx, b18, 8, 15, &so, &s18);
+        CHECK(rc == QISING_OK && s0 && s18 && memcmp(s0->samples, s18->samples, N) == 0 &&
+                  fabs(s18->min_energy - s0->min_energy - 1e18) <= 256.0,
+              "R5: LNS (16 reads) trajectory identical for offset 0 and 1e18");
+        qising_sampleset_free(s0);
+        qising_sampleset_free(s18);
+        qising_bqm_destroy(b0);
+        qising_bqm_destroy(b18);
+    }
+}
+
 int main(void) {
     qising_context_t *ctx = NULL;
     if (qising_context_create(&ctx) != QISING_OK) return 2;
@@ -1323,6 +1515,7 @@ int main(void) {
     test_binary_ls(ctx);
     test_lns(ctx);
     test_audit_r024b(ctx);
+    test_reaudit1_r024b(ctx);
     qising_context_destroy(ctx);
     printf("test_ising_solvers: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

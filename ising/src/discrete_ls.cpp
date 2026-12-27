@@ -41,7 +41,14 @@ extern "C" QISING_EXPORT int32_t qising_solve_binary_least_squares_csr(
     int k2 = 0;
     {
         const double m = std::max(nnz ? nrm_inf(values, nnz) : 0.0, nrm_inf(b, nr));
-        if (m > 0.0) (void)std::frexp(m, &k2);
+        int km = 0, el = 0;
+        if (m > 0.0) (void)std::frexp(m, &km);
+        k2 = km;
+        if (l0_penalty > 0.0) {  // lambda scales as 2^-2k: keep it representable (Carbon RE-AUDIT #1 R4)
+            (void)std::frexp(l0_penalty, &el);
+            const int kl = el >= 0 ? (el + 1) / 2 : el / 2;
+            k2 = std::max(km, kl);
+        }
     }
     std::vector<double> av(nnz), bv(nr);
     for (size_t k = 0; k < nnz; ++k) av[k] = std::ldexp(values[k], -k2);

@@ -463,42 +463,61 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
     if (rc != QISING_OK) return finish(rc);
     if (krylov) st_loc.flags |= QISING_FLAG_EXACT_REF | (pc.shifted ? QISING_FLAG_IC0_SHIFTED : 0u);
 
-    // ---- safeguarded warm start: x0 is used only if ||b - A x0|| < ||b||
-    // (compared in the common exponent E = max(e(b), ea + e(y0)), so nothing
-    // overflows); otherwise x = 0 is the better start (b = 0: x = 0 exactly).
+    // ---- warm start (Carbon RE-AUDIT #1 R1): a finite caller x0 is never
+    // discarded for being "worse than zero"; it is dropped only when it cannot
+    // be represented at the solve scale (x or A x overflows), and then only
+    // after the curvature test on x0 in its own exponent frame.
+    // Internal unknown x_j = x0_j 2^(ea + cs_j - eb) in ONE ldexp (no
+    // intermediate underflow).
     const double bmax = nrm_inf(b, nr);
-    std::vector<double> y0(nc, 0.0);
-    bool warm = false;
-    if (use_initial_guess) {
-        for (size_t j = 0; j < nc; ++j) y0[j] = std::ldexp(x_inout[j], cs[j]);
-        const double ymax = nrm_inf(y0.data(), nc);
-        if (ymax > 0.0 && is_finite(ymax)) {
-            const int ey = exp2_of(ymax);
-            const int E = bmax > 0.0 ? std::max(exp2_of(bmax), ea + ey) : ea + ey;
-            std::vector<double> yE(nc), bE(nr), rE(nr);
-            for (size_t j = 0; j < nc; ++j) yE[j] = std::ldexp(y0[j], ea - E);
-            for (size_t i = 0; i < nr; ++i) bE[i] = std::ldexp(b[i], -E);
-            spmv(P, a.data(), yE.data(), rE.data());
-            for (size_t i = 0; i < nr; ++i) rE[i] = bE[i] - rE[i];
-            const double rn0 = nrm2(rE.data(), nr), bn0 = nrm2(bE.data(), nr);
-            warm = is_finite(rn0) && rn0 < bn0;
-        }
-    }
-    if (!(bmax > 0.0)) {  // b = 0 (any x0 is discarded above): x = 0 exactly
+    const bool has_x0 = use_initial_guess && nc > 0 && nrm_inf(x_inout, nc) > 0.0;
+    int eb = 0;
+    if (bmax > 0.0) {
+        eb = exp2_of(bmax);
+    } else if (has_x0) {  // b = 0: scale by the largest |a_k x0_j| (exponent arithmetic)
+        bool any = false;
+        for (int32_t i = 0; i < P.nr; ++i)
+            for (int64_t k = P.rp[i]; k < P.rp[i + 1]; ++k) {
+                const int32_t j = P.ci[(size_t)k];
+                if (a[(size_t)k] == 0.0 || x_inout[j] == 0.0) continue;
+                const int e = exp2_of(std::fabs(a[(size_t)k])) + exp2_of(std::fabs(x_inout[j])) + ea + cs[(size_t)j];
+                eb = any ? std::max(eb, e) : e;
+                any = true;
+            }
+    } else {  // b = 0 and no warm start: x = 0 exactly
         std::fill(x_inout, x_inout + nc, 0.0);
         st_loc.status = 0;
         st_loc.rel_residual = 0.0;
         return finish(QISING_OK);
     }
-    const int eb = exp2_of(bmax);
-    std::vector<double> bh(nr), x(nc, 0.0);
+    std::vector<double> bh(nr), x(nc, 0.0), axw(nr);
     for (size_t i = 0; i < nr; ++i) bh[i] = std::ldexp(b[i], -eb);
-    if (warm) {
-        for (size_t j = 0; j < nc; ++j) x[j] = std::ldexp(y0[j], ea - eb);
-        if (!is_finite(nrm_inf(x.data(), nc))) std::fill(x.begin(), x.end(), 0.0);  // unusable at this scale
+    if (has_x0) {
+        bool ok = true;
+        for (size_t j = 0; j < nc && ok; ++j) {
+            if (!is_finite(x_inout[j])) return finish(fail(ctx, QISING_E_ARG, "qising: initial guess is not finite"));
+            x[j] = std::ldexp(x_inout[j], ea + cs[j] - eb);
+            ok = is_finite(x[j]);
+        }
+        if (ok) {
+            spmv(P, a.data(), x.data(), axw.data());
+            ok = is_finite(nrm_inf(axw.data(), nr));
+        }
+        if (!ok) {  // x0 overflows the solve scale: test its curvature where it lives, then start from 0
+            int ex = 0;
+            (void)std::frexp(nrm_inf(x_inout, nc), &ex);
+            std::vector<double> xE(nc), axE(nr);
+            int emx = INT32_MIN;
+            for (size_t j = 0; j < nc; ++j) emx = std::max(emx, ea + cs[j]);
+            for (size_t j = 0; j < nc; ++j) xE[j] = std::ldexp(x_inout[j], -ex + (ea + cs[j] - emx));
+            spmv(P, a.data(), xE.data(), axE.data());
+            const double curv = spd ? dot(xE.data(), axE.data(), nc) : dot(axE.data(), axE.data(), nr);
+            if (spd && !(curv > 0.0))
+                return finish(fail(ctx, QISING_E_NUMERIC, "qising: x0^T A x0 <= 0 (matrix is not SPD)"));
+            std::fill(x.begin(), x.end(), 0.0);
+        }
     }
     const double bnorm = nrm2(bh.data(), nr);
-    const double tol_abs = std::ldexp(o.atol, -eb) + o.rel_tol * bnorm;
     std::vector<double> r(nr), ax(nr);
     auto residual = [&](const std::vector<double> &xx, std::vector<double> &rr) {
         spmv(P, a.data(), xx.data(), ax.data());
@@ -507,6 +526,14 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
     residual(x, r);
     const double r0norm = nrm2(r.data(), nr);
     if (!is_finite(r0norm)) return finish(fail(ctx, QISING_E_NUMERIC, "qising: initial residual is not finite"));
+    // b = 0: converge relative to the initial residual of the warm start
+    const double tol_abs = std::ldexp(o.atol, -eb) + o.rel_tol * (bnorm > 0.0 ? bnorm : r0norm);
+    if (bnorm == 0.0 && r0norm == 0.0) {  // b = 0 and A x0 = 0 with x0 != 0
+        if (spd) return finish(fail(ctx, QISING_E_NUMERIC, "qising: A x0 = 0 with x0 != 0 (matrix is not SPD)"));
+        st_loc.status = 0;  // x0 in ker(A) is a least-squares solution of b = 0: kept as given
+        st_loc.rel_residual = 0.0;
+        return finish(QISING_OK);
+    }
     auto rel_of = [&](double rn) { return bnorm > 0.0 ? rn / bnorm : (r0norm > 0.0 ? rn / r0norm : 0.0); };
     auto unscale = [&]() -> int32_t {  // x_inout is written only if every entry is finite
         for (size_t i = 0; i < nc; ++i)
@@ -547,12 +574,13 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
         if (spd) std::copy(rr.begin(), rr.end(), rho.begin());
         else spmv_t(P, a.data(), rr.data(), rho.data());
     };
-    // LS optimum test for GENERAL: ||A^T r|| <= rel_tol ||A^T b||
+    // LS optimum test for GENERAL: ||A^T r|| <= rel_tol max(||A^T b||, ||A^T r0||)
     double ls_tol = 0.0;
     if (!spd) {
-        std::vector<double> atb(nc);
+        std::vector<double> atb(nc), atr(nc);
         spmv_t(P, a.data(), bh.data(), atb.data());
-        ls_tol = o.rel_tol * nrm2(atb.data(), nc);
+        spmv_t(P, a.data(), r.data(), atr.data());
+        ls_tol = o.rel_tol * std::max(nrm2(atb.data(), nc), nrm2(atr.data(), nc));
     }
     double rnorm = r0norm;
     std::vector<double> sr(nr);
@@ -561,15 +589,15 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
         return nrm2(sr.data(), nr);
     };
     double snorm = spd ? snorm_of(r) : 0.0;
-    // GENERAL also stops at the least-squares optimum: ||A^T r|| <= rel_tol
-    // max(||A^T b||, ||A||_F ||r||) (the second term is the Paige-Saunders
-    // backward-error test, which also covers A^T b = 0).
+    // GENERAL also stops at the FP64 least-squares floor ||A^T r|| <=
+    // 64 eps ||A||_F ||r|| (Paige-Saunders with the roundoff level, never
+    // rel_tol: Carbon RE-AUDIT #1 R2), which covers an unattainable ls_tol.
     const double afro = nrm2(a.data(), nnz);
     auto converged = [&]() {
         if (rnorm <= tol_abs) return true;
         if (spd) return false;
         const double gn = nrm2(rho.data(), nc);
-        return gn <= ls_tol || gn <= o.rel_tol * afro * rnorm;
+        return gn <= ls_tol || gn <= 64.0 * DBL_EPSILON * afro * rnorm;
     };
     make_rho(r);
     if (converged()) {  // zero RHS / exact initial guess: no division by ||r||
@@ -652,6 +680,20 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
 
     const uint64_t seed0 = so.seed;
     std::vector<double> u(nc), d(nc), ad(nr), xn(nc), rn(nr), best_x(nc), best_r(nr), best_u(nc);
+    // subspace acceleration (Carbon RE-AUDIT #1 R2.b12_is): the sampled steps
+    // are kept as an energy-orthonormal basis Q (h(u,v) = u^T A v for SPD,
+    // (Au)^T (Av) for GENERAL; at most min(n,8), oldest evicted; 8 keeps the equal-budget random-spin control 1e4x behind the sampler), and the
+    // quadratic is minimized exactly in FP64 over x + span(Q): x += sum_j
+    // (q_j^T rho) q_j. For exact steepest-descent proposals this is CG, so
+    // ill-conditioned systems no longer crawl at the Cauchy scale. The sampler
+    // still proposes every new direction; the subspace step is taken only if
+    // it lowers the objective below the sampled step's.
+    const size_t mq_max = std::min<size_t>(nc, 8);
+    std::vector<std::vector<double>> qb, aqb;  // basis and its images A q
+    std::vector<double> best_d(nc), best_ad(nr), dsub(nc), adsub(nr);
+    auto hdot = [&](const double *u, const double *au, const double *av) {
+        return spd ? dot(u, av, nc) : dot(au, av, nr);
+    };
     int32_t accepted = 0, k = 0;
     bool conv = false, collapsed = false;
     for (k = 0; k < o.max_outer_iters; ++k) {
@@ -720,6 +762,7 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
                 const double tau = slope / curv;
                 if (!is_finite(tau) || !(tau > 0.0)) continue;
                 for (size_t p = 0; p < nc; ++p) d[p] *= tau;
+                for (size_t i = 0; i < nr; ++i) ad[i] *= tau;
                 curv *= tau * tau;
             }
             for (size_t p = 0; p < nc; ++p) xn[p] = x[p] + d[p];
@@ -740,6 +783,62 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
                 best_x = xn;
                 best_r = rn;
                 best_u = u;
+                best_d = d;
+                best_ad = ad;
+            }
+        }
+        if (have) {
+            // orthonormalize the sampled step against Q (twice, for stability)
+            std::vector<double> qn(best_d), aqn(best_ad);
+            const double h0 = hdot(qn.data(), aqn.data(), aqn.data());
+            for (int pass = 0; pass < 2; ++pass)
+                for (size_t j = 0; j < qb.size(); ++j) {
+                    const double c = hdot(qn.data(), aqn.data(), aqb[j].data());
+                    for (size_t p = 0; p < nc; ++p) qn[p] -= c * qb[j][p];
+                    for (size_t i = 0; i < nr; ++i) aqn[i] -= c * aqb[j][i];
+                }
+            const double hn = hdot(qn.data(), aqn.data(), aqn.data());
+            if (is_finite(hn) && is_finite(h0) && hn > 1e-12 * h0 && hn > 0.0) {
+                const double sc = 1.0 / std::sqrt(hn);
+                for (double &v : qn) v *= sc;
+                for (double &v : aqn) v *= sc;
+                if (qb.size() == mq_max) {
+                    qb.erase(qb.begin());
+                    aqb.erase(aqb.begin());
+                }
+                qb.push_back(std::move(qn));
+                aqb.push_back(std::move(aqn));
+            }
+            if (qb.size() > 1) {
+                std::fill(dsub.begin(), dsub.end(), 0.0);
+                std::fill(adsub.begin(), adsub.end(), 0.0);
+                for (size_t j = 0; j < qb.size(); ++j) {
+                    const double c = dot(qb[j].data(), rho.data(), nc);
+                    for (size_t p = 0; p < nc; ++p) dsub[p] += c * qb[j][p];
+                    for (size_t i = 0; i < nr; ++i) adsub[i] += c * aqb[j][i];
+                }
+                bool ok = true;
+                for (size_t p = 0; ok && p < nc; ++p) {
+                    xn[p] = x[p] + dsub[p];
+                    ok = is_finite(xn[p]);
+                }
+                if (ok) {
+                    residual(xn, rn);
+                    ok = !(spd && snorm_of(rn) > snorm);
+                }
+                if (ok) {
+                    spmv(P, a.data(), dsub.data(), adsub.data());  // exact image, not the accumulated one
+                    const double curv = hdot(dsub.data(), adsub.data(), adsub.data());
+                    KSum ks;
+                    for (size_t p = 0; p < nc; ++p) ks.add(-dsub[p] * rho[p]);
+                    ks.add(0.5 * curv);
+                    const double df = ks.value();
+                    if (is_finite(curv) && curv > 0.0 && is_finite(df) && df < best_df) {
+                        best_df = df;
+                        best_x = xn;
+                        best_r = rn;
+                    }
+                }
             }
         }
         if (have) {
