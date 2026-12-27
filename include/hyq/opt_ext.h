@@ -108,9 +108,12 @@ typedef enum { HYQ_LS_STRONG_WOLFE = 0, HYQ_LS_ARMIJO = 1 } hyq_line_search;
  * max_evals, or when no descent can be found (precision limit). Once phi is flat to rounding
  * (|phi - phi0| <= 1e-12 |phi0|) a trial is accepted on the Hager-Zhang approximate Wolfe conditions.
  * Scale invariance (Trap #30): gradients are held internally times sig = 2^-e, an exact power of two
- * fixed from max|g0| at the first tell, and each line search runs on (f(x + a d) - f(x)) sig, so an
- * objective scaled by 1e-200 or 1e+200 follows the same path; the first (or reset) trial step is
- * floored at 8 ulp(max|x|). A trial point that would not be finite stops the run (HYQ_DONE,
+ * fixed from max|g0| at the first tell, and each line search runs on (f(x + a d) - f(x)) sig, so dot
+ * products, theta and the Cauchy / subspace solves neither underflow nor overflow at any objective
+ * scale (1e-200 and 1e+200 both converge). Without memory (first or reset step) the unbounded mode
+ * tries a unit-length step along -g; the bounded mode takes B0 = I, i.e. the longer of the classic raw
+ * step -g and the unit-scale step -g sig (so with bounds the path is scale-independent only while
+ * max|g0| < 1). Both are floored at 8 ulp(max|x|). A trial point that would not be finite stops the run (HYQ_DONE,
  * "done: trial point not finite (Trap #48)") instead of being asked.
  * best() returns the current (accepted) iterate and its raw told value. error() after HYQ_DONE reads
  * "done: <reason> (iters N, evals M)". */

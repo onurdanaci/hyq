@@ -515,7 +515,16 @@ static void lb_dir_bounded(lb_t *s) {
     double fp = 0.0, fpp, fpp0, dtmin, told = 0.0, th;
     if (s->cnt > 0 && lb_build_K(s) != 0) s->cnt = 0; /* degenerate memory: drop it */
     kk = 2 * s->cnt;
-    th = s->cnt > 0 ? s->theta : 1.0;
+    if (s->cnt > 0) {
+        th = s->theta;
+    } else { /* RA1-B1, B0 = th I in the sig-scaled units of s->g (max|s->g| in [0.5, 1)): th = sig is the classic
+                L-BFGS-B raw step -g (exact, sig is a power of two), th = 1 the scale-invariant unit step; take the
+                longer of the two, then lengthen it to >= 8 ulp(max|x|) so x + d != x */
+        double gn = 0.0, xm = 0.0;
+        for (i = 0; i < n; ++i) { gn = fmax(gn, fabs(s->g[i])); xm = fmax(xm, fabs(s->x[i])); }
+        th = fmin(s->sig, 1.0);
+        if (gn > 0.0 && gn / th < 8.0 * DBL_EPSILON * xm) th = gn / (8.0 * DBL_EPSILON * xm);
+    }
     /* breakpoints */
     for (i = 0; i < n; ++i) {
         const double gi = s->g[i];
@@ -622,7 +631,7 @@ static void lb_dir_bounded(lb_t *s) {
             double xb = s->xcp[i];
             if (s->dcp[i] != 0.0) {
                 double dh = -s->tb[i] / th;
-                if (kk > 0 && ok) { lb_wrow(s, i, s->wb); dh -= dot(s->wb, s->z, kk) / (th * th); }
+                if (kk > 0 && ok) { lb_wrow(s, i, s->wb); dh -= (dot(s->wb, s->z, kk) / th) / th; }
                 s->tb[i] = dh;
                 xb = s->xcp[i] + dh;
                 if (xb < s->lo[i]) xb = s->lo[i];
@@ -699,8 +708,9 @@ static void lb_push(lb_t *s) {
     const size_t n = s->n;
     const double sty = dot(s->sv, s->yv, n), ns = nrm2(s->sv, n), ny = nrm2(s->yv, n), yty = dot(s->yv, s->yv, n);
     size_t slot;
-    const double th = yty / sty;
+    double th;
     if (!isfinite(sty) || !isfinite(yty) || !(sty > s->o.curvature_eps * ns * ny) || !(sty > 0.0)) return;
+    th = yty / sty; /* only after sty > 0: y = 0 must not evaluate 0 / 0 (FE_INVALID), RA1-N1 */
     if (!(th > 0.0) || !isfinite(th)) return; /* yty underflow: theta = 0 would divide the direction by zero */
     if (s->cnt < s->m) { slot = (s->start + s->cnt) % s->m; s->cnt += 1; }
     else { slot = s->start; s->start = (s->start + 1) % s->m; }

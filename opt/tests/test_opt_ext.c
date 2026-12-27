@@ -3,6 +3,7 @@
  * plus API hygiene. Every gate prints its measured value. */
 #include "hyq/opt_ext.h"
 
+#include <fenv.h>
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
@@ -936,6 +937,62 @@ static void regress(void) {
     printf("  (M3: n * n and (n + 1) * n are now checked inside xcalloc2 before they are formed; only a 32-bit size_t can reach it)\n");
 }
 
+/* ================================================================== RE-AUDIT #2 regressions (Carbon RA1-B1, RA1-N1) */
+static double fg_lin(void *ctx, const double *x, size_t n, double *g) { size_t i; double f = 0.0; (void)ctx; for (i = 0; i < n; ++i) { g[i] = 1.0; f += x[i]; } return f; }
+static void regress2(void) {
+    printf("[re-audit #2] regressions for Carbon RA1-B1, RA1-N1\n");
+    {   /* RA1-B1 verbatim: L-BFGS-B, f = 0.5 x^2, bounds +-1e30, x0 = 1e20 (was: iters 0, "no descent direction") */
+        sq_t q = {0.5, 1, {0.0}};
+        double x0[1] = {1e20}, lo[1] = {-1e30}, hi[1] = {1e30}, xb[1], fb;
+        hyq_lbfgs_options lo_; hyq_grad_opt *o; int rc;
+        hyq_lbfgs_options_init(&lo_); lo_.lower = lo; lo_.upper = hi;
+        o = hyq_lbfgs_new(1, x0, &lo_);
+        (void)run_grad(o, 1, fg_sq, &q, 10000, NULL);
+        rc = o->best(o->self, xb, &fb);
+        CHECK(rc == HYQ_OK && fabs(xb[0]) <= 1e-6 && lb_iters(o) >= 1, "RA1-B1 L-BFGS-B 0.5 x^2 from 1e20, bounds +-1e30: x = %.6g, iters %zu (%s)",
+              xb[0], lb_iters(o), o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* RA1-B1, bounded twin of B4.1: the cnt == 0 Cauchy step must clear ulp(1e20) */
+        sq_t q = {2.5e-4, 2, {1e20 + 2097152.0, 1e20 - 2097152.0}};
+        double x0[2] = {1e20, 1e20}, lo[2] = {-1e30, -1e30}, hi[2] = {1e30, 1e30}, xb[2], fb;
+        hyq_lbfgs_options lo_; hyq_grad_opt *o; int rc;
+        hyq_lbfgs_options_init(&lo_); lo_.lower = lo; lo_.upper = hi;
+        o = hyq_lbfgs_new(2, x0, &lo_);
+        (void)run_grad(o, 2, fg_sq, &q, 10000, NULL);
+        rc = o->best(o->self, xb, &fb);
+        CHECK(rc == HYQ_OK && fabs(xb[0] - q.xs[0]) <= 65536.0 && fabs(xb[1] - q.xs[1]) <= 65536.0 && lb_iters(o) >= 1,
+              "RA1-B1 L-BFGS-B x0 = 1e20, |g0| = 1048.6: |x - x*| = (%.6g, %.6g) <= 4 ulp (%s)", fabs(xb[0] - q.xs[0]), fabs(xb[1] - q.xs[1]), o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* RA1-B1 units: the cnt == 0 bounded step is the classic raw -g (B0 = I), which for f = 0.5 |x - xs|^2 is the Newton
+           step; the 94f34a1 sig-scaled th = 1 took a 4x shorter step here and doubled the box-Rosenbrock gate (29 -> 60 iters) */
+        sq_t q = {0.5, 3, {2.0, -1.5, 0.75}};
+        double x0[3] = {0.0, 0.0, 0.0}, lo[3] = {-3, -3, -3}, hi[3] = {3, 3, 3}, xb[3], fb;
+        hyq_lbfgs_options lo_; hyq_grad_opt *o;
+        hyq_lbfgs_options_init(&lo_); lo_.lower = lo; lo_.upper = hi;
+        o = hyq_lbfgs_new(3, x0, &lo_);
+        (void)run_grad(o, 3, fg_sq, &q, 1000, NULL);
+        o->best(o->self, xb, &fb);
+        CHECK(max_abs_diff(xb, q.xs, 3) == 0.0 && lb_iters(o) == 1, "RA1-B1 L-BFGS-B first step = raw -g (Newton on 0.5 |x - xs|^2, max|g0| = 2): iters %zu, max|x - xs| = %.2e (%s)",
+              lb_iters(o), max_abs_diff(xb, q.xs, 3), o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* RA1-N1: a linear objective gives y = 0 (sty = 0); lb_push must not form 0 / 0 */
+        double x0[2] = {0.25, -0.5}, lo[2] = {-1.0, -1.0}, hi[2] = {1.0, 1.0}, xb[2], fb;
+        hyq_lbfgs_options lo_; hyq_grad_opt *o; int rc, inv;
+        hyq_lbfgs_options_init(&lo_); lo_.lower = lo; lo_.upper = hi;
+        o = hyq_lbfgs_new(2, x0, &lo_);
+        feclearexcept(FE_INVALID);
+        (void)run_grad(o, 2, fg_lin, NULL, 1000, NULL);
+        inv = fetestexcept(FE_INVALID) != 0;
+        rc = o->best(o->self, xb, &fb);
+        CHECK(rc == HYQ_OK && xb[0] == -1.0 && xb[1] == -1.0 && !inv, "RA1-N1 L-BFGS-B linear f on [-1, 1]^2: x = (%g, %g), FE_INVALID %d (%s)",
+              xb[0], xb[1], inv, o->error(o->self));
+        o->destroy(o->self);
+    }
+}
+
 int main(void) {
     printf("hyq opt_ext (HYQ_ABI %d)\n", HYQ_ABI);
     gate1();
@@ -943,6 +1000,7 @@ int main(void) {
     gate3();
     hygiene();
     regress();
+    regress2();
     printf("test_opt_ext: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
