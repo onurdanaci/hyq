@@ -6,6 +6,7 @@
 #include "hyq/adaptive.h"
 #include "hyq/alg.h"
 #include "ex_internal.h"
+#include "hyq/grad.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -222,6 +223,31 @@ static int sa_start_inner(sa_t *s, int32_t k) {
         q.shots_per_group = s->o.inner_shots_per_group; q.seed = sd;
         s->inner = hyq_qng_new(hyq_owned_circuit_get(s->cur), &s->H, x0, &q);
         if (!s->inner) return sa_fail(s, HYQ_E_ARG, "inner QNG rejected the ADAPT circuit");
+    } else if (s->o.inner_opt_kind == HYQ_ADAPT_INNER_LBFGS_PSR || s->o.inner_opt_kind == HYQ_ADAPT_INNER_ADAM_PSR) { /* r025b */
+        hyq_grad_vqe_options gv;
+        hyq_grad_opt *g;
+        if (s->o.inner_opt_kind == HYQ_ADAPT_INNER_LBFGS_PSR) {
+            hyq_lbfgs_options lo; hyq_lbfgs_options_init(&lo);
+            lo.max_iters = s->o.inner_max_evals; lo.max_evals = s->o.inner_max_evals; lo.grad_tol = 0.1 * s->o.grad_tol;
+            g = hyq_lbfgs_new(np, x0, &lo);
+        } else {
+            hyq_adam_options ao; hyq_adam_options_init(&ao); ao.max_iters = s->o.inner_max_evals;
+            ao.lr = s->o.inner_rhobeg > 0.0 ? s->o.inner_rhobeg : 0.05; ao.grad_tol = 0.1 * s->o.grad_tol;
+            g = hyq_adam_new(np, x0, &ao);
+        }
+        if (!g) return sa_fail(s, HYQ_E_ARG, "inner gradient optimizer rejected its options");
+        hyq_grad_vqe_options_init(&gv);
+        gv.shots_per_group = s->o.inner_shots_per_group; gv.group_commuting = s->o.group_commuting; gv.owns_grad_opt = 1;
+        s->inner = hyq_grad_vqe_new(hyq_owned_circuit_get(s->cur), &s->H, g, &gv); /* exact untied PSR (Trap #52) */
+        if (!s->inner) return sa_fail(s, HYQ_E_ARG, "inner gradient VQE rejected the ADAPT circuit");
+    } else if (s->o.inner_opt_kind == HYQ_ADAPT_INNER_QNSPSA) {
+        hyq_qnspsa_options qo;
+        hyq_qnspsa_options_init(&qo);
+        qo.max_steps = s->o.inner_max_evals; qo.seed = sd; qo.group_commuting = s->o.group_commuting;
+        qo.shots_per_group = s->o.inner_shots_per_group;
+        if (s->o.inner_rhobeg > 0.0) qo.a = s->o.inner_rhobeg;
+        s->inner = hyq_qnspsa_new(hyq_owned_circuit_get(s->cur), &s->H, x0, &qo);
+        if (!s->inner) return sa_fail(s, HYQ_E_ARG, "inner QN-SPSA rejected the ADAPT circuit");
     } else {
         hyq_vqe_options vo;
         if (s->o.inner_opt_kind == HYQ_ADAPT_INNER_COBYLA) {
@@ -233,10 +259,17 @@ static int sa_start_inner(sa_t *s, int32_t k) {
             hyq_spsa_options c; hyq_spsa_options_init(&c); c.max_evals = s->o.inner_max_evals; c.seed = sd;
             if (s->o.inner_rhobeg > 0.0) c.a = s->o.inner_rhobeg;
             s->iopt = hyq_spsa_new(np, x0, &c);
-        } else {
+        } else if (s->o.inner_opt_kind == HYQ_ADAPT_INNER_CMAES) {
             hyq_cmaes_options c; hyq_cmaes_options_init(&c); c.max_evals = s->o.inner_max_evals; c.seed = sd;
             if (s->o.inner_rhobeg > 0.0) c.sigma0 = s->o.inner_rhobeg;
             s->iopt = hyq_cmaes_new(np, x0, &c);
+        } else if (s->o.inner_opt_kind == HYQ_ADAPT_INNER_ROTOSOLVE) { /* r025b: NULL for incommensurate pools (Trap #52) */
+            hyq_rotosolve_options c; hyq_rotosolve_options_init(&c); c.max_evals = s->o.inner_max_evals;
+            s->iopt = hyq_rotosolve_opt_new(hyq_owned_circuit_get(s->cur), x0, &c);
+        } else {
+            hyq_spsa2_options c; hyq_spsa2_options_init(&c); c.max_evals = s->o.inner_max_evals; c.seed = sd;
+            if (s->o.inner_rhobeg > 0.0) c.a = s->o.inner_rhobeg;
+            s->iopt = hyq_spsa2_new(np, x0, &c);
         }
         if (!s->iopt) return sa_fail(s, HYQ_E_ARG, "inner optimizer rejected its options");
         hyq_vqe_options_init(&vo);
@@ -421,7 +454,7 @@ hyq_alg *hyq_shadow_adapt_new(const hyq_circuit *ref_circuit, const hyq_observab
     int32_t q;
     if (!ref_circuit || !H || !pool || pool_size < 1 || !o || o->struct_size != sizeof(hyq_shadow_adapt_options)) return NULL;
     if (o->max_ops < 1 || o->max_ops > 100000 || (o->use_exact_gradients != 0 && o->use_exact_gradients != 1) ||
-        (o->allow_repeat_adjacent != 0 && o->allow_repeat_adjacent != 1) || o->inner_opt_kind < 1 || o->inner_opt_kind > 4 ||
+        (o->allow_repeat_adjacent != 0 && o->allow_repeat_adjacent != 1) || o->inner_opt_kind < 1 || o->inner_opt_kind > HYQ_ADAPT_INNER_QNSPSA ||
         o->inner_max_evals < 1 || (o->group_commuting != 0 && o->group_commuting != 1) || o->fold < 1 || (o->fold % 2) == 0 ||
         !(isfinite(o->grad_tol) && o->grad_tol >= 0.0) || !(isfinite(o->inner_rhobeg) && o->inner_rhobeg >= 0.0)) return NULL;
     if (!o->use_exact_gradients && (o->n_snapshots < 1 || o->shadow_reps < 1 || o->mom_k < 1 || (size_t)o->mom_k > o->n_snapshots)) return NULL;

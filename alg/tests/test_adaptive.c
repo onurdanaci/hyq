@@ -940,7 +940,7 @@ static void test_validation(void) {
     { hyq_circuit r2 = REF; r2.nparams = 1; CHECK(hyq_shadow_adapt_new(&r2, &HJ, PL, 20, &so) == NULL, "parametrized ref refused"); }
     so.mom_k = 2000; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "mom_k > S"); hyq_shadow_adapt_options_init(&so);
     so.fold = 2; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "even fold"); hyq_shadow_adapt_options_init(&so);
-    so.inner_opt_kind = 5; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "inner kind 5"); hyq_shadow_adapt_options_init(&so);
+    so.inner_opt_kind = 10; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "inner kind 10 (5..9 added by r025b grad.h)"); hyq_shadow_adapt_options_init(&so);
     so.max_ops = 0; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "max_ops 0"); hyq_shadow_adapt_options_init(&so);
     { double u[4] = {0.01, 0.01, 0.01, 0.01}; so.ro_u = u; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "ro_u without ro_d"); hyq_shadow_adapt_options_init(&so); }
     { double u[4] = {0.6, 0.01, 0.01, 0.01}, d[4] = {0.5, 0.01, 0.01, 0.01}; so.ro_u = u; so.ro_d = d; CHECK(hyq_shadow_adapt_new(&REF, &HJ, PL, 20, &so) == NULL, "ro_u + ro_d >= 1"); hyq_shadow_adapt_options_init(&so); }

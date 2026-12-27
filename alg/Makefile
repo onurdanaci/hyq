@@ -5,11 +5,11 @@ ASAN_FLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-po
 UBSAN_FLAGS ?= -std=c99 -pedantic -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all -I../include
 
 BUILD := ../build
-ALG_SRC := src/vqls.c src/vqe.c src/skqd.c src/rtqkls.c src/hhl.c src/qkernel.c src/qaoa.c src/shadows.c src/primitives.c src/ansatz.c src/qkernel_ext.c src/qse.c src/vqd.c src/qng_varqite.c src/shadow_adapt.c
+ALG_SRC := src/vqls.c src/vqe.c src/skqd.c src/rtqkls.c src/hhl.c src/qkernel.c src/qaoa.c src/shadows.c src/primitives.c src/ansatz.c src/qkernel_ext.c src/qse.c src/vqd.c src/qng_varqite.c src/shadow_adapt.c src/psr_grad.c src/qnspsa_rotosolve.c
 ALG_OBJ := $(patsubst src/%.c,$(BUILD)/alg_%.o,$(ALG_SRC))
 DEP_SRC := ../opt/src/hyq_opt.c ../opt/src/cmaes_cobyla.c ../opt/src/grad_opt.c ../opt/src/dfree_opt.c ../core/src/hyq_run.c ../core/src/ref_sim.c ../core/src/wrappers.c
 
-.PHONY: all lib test test-asan test-vqls test-vqls-asan test-vqe-skqd test-vqe-skqd-asan test-rtqkls test-rtqkls-asan test-hhl test-hhl-asan test-qkernel test-qkernel-asan test-qaoa test-qaoa-asan test-shadows test-shadows-asan test-shadows-ubsan test-primitives test-primitives-asan test-primitives-ubsan test-ansatz test-ansatz-asan test-ansatz-ubsan test-excited test-excited-asan test-excited-ubsan test-adaptive test-adaptive-asan test-adaptive-ubsan clean
+.PHONY: all lib test test-grad test-grad-asan test-grad-ubsan test-asan test-vqls test-vqls-asan test-vqe-skqd test-vqe-skqd-asan test-rtqkls test-rtqkls-asan test-hhl test-hhl-asan test-qkernel test-qkernel-asan test-qaoa test-qaoa-asan test-shadows test-shadows-asan test-shadows-ubsan test-primitives test-primitives-asan test-primitives-ubsan test-ansatz test-ansatz-asan test-ansatz-ubsan test-excited test-excited-asan test-excited-ubsan test-adaptive test-adaptive-asan test-adaptive-ubsan clean
 
 all: lib
 
@@ -92,6 +92,7 @@ test: lib
 	@if [ -f tests/test_ansatz.c ]; then $(MAKE) test-ansatz; fi
 	@if [ -f tests/test_excited.c ]; then $(MAKE) test-excited; fi
 	@if [ -f tests/test_adaptive.c ]; then $(MAKE) test-adaptive; fi
+	@if [ -f tests/test_grad.c ]; then $(MAKE) test-grad; fi
 
 test-asan:
 	@if [ -f tests/test_vqls.c ]; then $(MAKE) test-vqls-asan; fi
@@ -105,6 +106,7 @@ test-asan:
 	@if [ -f tests/test_ansatz.c ]; then $(MAKE) test-ansatz-asan; fi
 	@if [ -f tests/test_excited.c ]; then $(MAKE) test-excited-asan; fi
 	@if [ -f tests/test_adaptive.c ]; then $(MAKE) test-adaptive-asan; fi
+	@if [ -f tests/test_grad.c ]; then $(MAKE) test-grad-asan; fi
 
 clean:
 	rm -f $(ALG_OBJ) $(BUILD)/libhyq_alg.a $(BUILD)/test_vqls $(BUILD)/test_vqls_asan $(BUILD)/test_vqe_skqd $(BUILD)/test_vqe_skqd_asan $(BUILD)/test_rtqkls $(BUILD)/test_rtqkls_asan $(BUILD)/test_hhl $(BUILD)/test_hhl_asan $(BUILD)/test_qkernel $(BUILD)/test_qkernel_asan $(BUILD)/test_qaoa $(BUILD)/test_qaoa_asan $(BUILD)/test_shadows $(BUILD)/test_shadows_asan $(BUILD)/test_shadows_ubsan $(BUILD)/test_primitives $(BUILD)/test_primitives_asan $(BUILD)/test_primitives_ubsan $(BUILD)/test_ansatz $(BUILD)/test_ansatz_asan $(BUILD)/test_ansatz_ubsan $(BUILD)/test_excited $(BUILD)/test_excited_asan $(BUILD)/test_excited_ubsan $(BUILD)/test_adaptive $(BUILD)/test_adaptive_asan $(BUILD)/test_adaptive_ubsan
@@ -188,3 +190,19 @@ test-adaptive-ubsan:
 	@mkdir -p $(BUILD)
 	$(CC) $(UBSAN_FLAGS) tests/test_adaptive.c $(ALG_SRC) $(DEP_SRC) -lm -o $(BUILD)/test_adaptive_ubsan
 	$(BUILD)/test_adaptive_ubsan
+
+# r025b PSR gradients / Rotosolve / QN-SPSA kill gate (links every alg source); -ubsan for Air (Trap #23)
+test-grad:
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) tests/test_grad.c $(ALG_SRC) $(DEP_SRC) -lm -o $(BUILD)/test_grad
+	$(BUILD)/test_grad
+
+test-grad-asan:
+	@mkdir -p $(BUILD)
+	$(CC) $(ASAN_FLAGS) tests/test_grad.c $(ALG_SRC) $(DEP_SRC) -lm -o $(BUILD)/test_grad_asan
+	$(BUILD)/test_grad_asan
+
+test-grad-ubsan:
+	@mkdir -p $(BUILD)
+	$(CC) $(UBSAN_FLAGS) tests/test_grad.c $(ALG_SRC) $(DEP_SRC) -lm -o $(BUILD)/test_grad_ubsan
+	$(BUILD)/test_grad_ubsan

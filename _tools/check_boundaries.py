@@ -74,6 +74,13 @@ def scan():
         extra = [i for i in INCLUDE_RE.findall(opt_ext_h.read_text(encoding="utf-8")) if i not in {"core.h", "opt.h"}]
         if extra:
             errors.append(f"include/hyq/opt_ext.h includes headers beyond core.h / opt.h: {extra}")
+    # r025b: include/hyq/grad.h is Layer B (circuit-aware): core.h, opt.h, opt_ext.h and primitives.h only
+    grad_h = ROOT / "include" / "hyq" / "grad.h"
+    if grad_h.is_file():
+        allowed = {"core.h", "opt.h", "opt_ext.h", "primitives.h"}
+        extra = [i for i in INCLUDE_RE.findall(grad_h.read_text(encoding="utf-8")) if i not in allowed]
+        if extra:
+            errors.append(f"include/hyq/grad.h includes headers beyond core.h / opt.h / opt_ext.h / primitives.h: {extra}")
 
     # No include/qising/*.h may include hyq/*, Python.h, qiskit.h, or CUDA headers
     qising_inc = ROOT / "include" / "qising"

@@ -3,6 +3,7 @@
    (energy QWC items + overlap items), and the final pure energies are re-measured at the optimizers' best points.
    Pure C99, no mutable global state. */
 #include "ex_internal.h"
+#include "hyq/grad.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -434,7 +435,7 @@ hyq_alg *hyq_vqd_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_opt
     double *x0 = NULL;
     if (!ansatz || !H || !o || o->struct_size != sizeof(hyq_vqd_options)) return NULL;
     if (o->n_states < 1 || o->n_states > 1024 || (o->group_commuting != 0 && o->group_commuting != 1)) return NULL;
-    if (o->default_opt_kind < 1 || o->default_opt_kind > 3 || o->max_evals_per_state < 1) return NULL;
+    if (o->default_opt_kind < 1 || o->default_opt_kind > HYQ_VQD_OPT_SPSA2 || o->default_opt_kind == 4 || o->max_evals_per_state < 1) return NULL;
     if (!isfinite(o->beta_default) || o->beta_default < 0.0) return NULL;
     if (hyq_owned_circuit_new(ansatz, &ans) < 0 || !ans) return NULL;
     A = hyq_owned_circuit_get(ans);
@@ -479,9 +480,27 @@ hyq_alg *hyq_vqd_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_opt
         } else if (o->default_opt_kind == 2) {
             hyq_spsa_options so; hyq_spsa_options_init(&so); so.max_evals = o->max_evals_per_state; so.seed = vq_mix(&rng);
             s->opts[k] = hyq_spsa_new((size_t)np, x0, &so);
-        } else {
+        } else if (o->default_opt_kind == 3) {
             hyq_cmaes_options cm; hyq_cmaes_options_init(&cm); cm.max_evals = o->max_evals_per_state; cm.seed = vq_mix(&rng);
             s->opts[k] = hyq_cmaes_new((size_t)np, x0, &cm);
+        } else if (o->default_opt_kind == HYQ_VQD_OPT_LBFGS_PSR || o->default_opt_kind == HYQ_VQD_OPT_ADAM_PSR) { /* r025b */
+            hyq_psr_opt_options po; hyq_grad_opt *g;
+            hyq_psr_opt_options_init(&po); po.owns_inner = 1;
+            if (o->default_opt_kind == HYQ_VQD_OPT_LBFGS_PSR) {
+                hyq_lbfgs_options lo; hyq_lbfgs_options_init(&lo);
+                lo.max_iters = o->max_evals_per_state; lo.max_evals = o->max_evals_per_state;
+                g = hyq_lbfgs_new((size_t)np, x0, &lo);
+            } else {
+                hyq_adam_options ao; hyq_adam_options_init(&ao); ao.max_iters = o->max_evals_per_state; ao.lr = 0.05;
+                g = hyq_adam_new((size_t)np, x0, &ao);
+            }
+            s->opts[k] = g ? hyq_psr_opt_new(A, g, &po) : NULL; /* STRICT: NULL for incommensurate ansatze (Trap #52) */
+        } else if (o->default_opt_kind == HYQ_VQD_OPT_ROTOSOLVE) {
+            hyq_rotosolve_options ro; hyq_rotosolve_options_init(&ro); ro.max_evals = o->max_evals_per_state;
+            s->opts[k] = hyq_rotosolve_opt_new(A, x0, &ro);
+        } else {
+            hyq_spsa2_options so; hyq_spsa2_options_init(&so); so.max_evals = o->max_evals_per_state; so.seed = vq_mix(&rng);
+            s->opts[k] = hyq_spsa2_new((size_t)np, x0, &so);
         }
         if (!s->opts[k]) goto fail;
         s->owned[k] = 1;
