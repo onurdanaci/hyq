@@ -14,6 +14,8 @@
 #include <string.h>
 
 static int g_pass = 0, g_fail = 0;
+/* RCHECK: CHECK that also prints passing results (audit regressions, so run records show the values) */
+#define RCHECK(cond, ...) do { if (cond) { ++g_pass; printf("  ok   "); } else { ++g_fail; printf("FAIL %s:%d: ", __FILE__, __LINE__); } printf(__VA_ARGS__); printf("\n"); } while (0)
 #define CHECK(cond, ...) do { if (cond) { ++g_pass; } else { ++g_fail; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static const double PI = 3.14159265358979323846;
@@ -400,7 +402,7 @@ static void gate2(void) {
     spy_init(&spy, 4, x0, 1, 1, 1);
     hyq_psr_opt_options_init(&po); po.owns_inner = 1;
     CHECK(hyq_psr_opt_new(hyq_owned_circuit_get(qc), &spy.base, &po) == NULL, "STRICT must reject irrational QAOA (Trap #52)");
-    CHECK(spy.destroyed == 1, "owns_inner: rejected bridge destroys inner (%d)", spy.destroyed);
+    CHECK(spy.destroyed == 0, "owns_inner: a rejected bridge never destroys inner (Carbon M1, as opt_ext.h) (%d)", spy.destroyed);
     CHECK(hyq_rotosolve_opt_new(hyq_owned_circuit_get(qc), x0, NULL) == NULL, "Rotosolve must reject irrational QAOA (Trap #52)");
     {   /* FALLBACK_FD: central differences on gamma, exact shifts on beta */
         hyq_opt *o; double gref[64]; hyq_grad_eval_info info; size_t n;
@@ -913,6 +915,234 @@ static void hygiene(void) {
 }
 
 /* ================================================================== main */
+/* ================================================================== Carbon AUDIT #1 regressions (B1-B3, M1-M2) */
+static hyq_op ry_op(int32_t q, double scale) {
+    hyq_op op; memset(&op, 0, sizeof(op));
+    op.gate = HYQ_RY; op.q[0] = q; op.a[0].param = 0; op.a[0].scale = scale; op.a[1].param = -1; op.a[2].param = -1;
+    return op;
+}
+static hyq_circuit mkc(uint64_t id, int32_t nq, int32_t np, size_t nops, const hyq_op *ops) {
+    hyq_circuit c; c.id = id; c.nqubits = nq; c.nparams = np; c.nops = nops; c.ops = ops; return c; /* ids unique: backends cache by id */
+}
+static int bad_best(void *self, double *x, double *f) { (void)self; (void)x; *f = 0.0; return HYQ_E_ARG; }
+static int nan_best(void *self, double *x, double *f) { spy_t *s = (spy_t *)self; memcpy(x, s->x, s->P * sizeof(double)); x[0] = NAN; *f = 0.0; return HYQ_OK; }
+typedef struct { hyq_backend base; hyq_backend *in; hyq_reply r; } nanb_t; /* reports cost.seconds = NaN */
+static int nanb_run(void *self, const hyq_request *q, const hyq_reply **out) {
+    nanb_t *b = (nanb_t *)self; const hyq_reply *r = NULL;
+    const int rc = b->in->run(b->in->self, q, &r);
+    if (rc < 0) return rc;
+    b->r = *r; b->r.cost.seconds = NAN; *out = &b->r;
+    return rc;
+}
+static const char *nanb_error(void *self) { (void)self; return "nanb"; }
+static void nanb_destroy(void *self) { (void)self; }
+/* one PSROpt batch with an explicit (all-zero) variance array: the path hyq_vqe takes for exact backends */
+static int drive_zero_var(hyq_opt *o, hyq_backend *B, const hyq_circuit *c, const hyq_observable *H) {
+    size_t n = 0, i; const double *pts = NULL; double vals[64], vars[64];
+    int rc = o->ask(o->self, &n, &pts);
+    if (rc != HYQ_NEED_DATA) return rc < 0 ? rc : -100;
+    for (i = 0; i < n; ++i) { vals[i] = energy(B, c, pts + i * (size_t)c->nparams, H); vars[i] = 0.0; }
+    return o->tell(o->self, vals, vars);
+}
+
+static void regress_audit1(void) {
+    hyq_backend *B1 = hyq_ref_statevector_new(1), *B2 = hyq_ref_statevector_new(2);
+    hyq_op op1 = ry_op(0, 1.0);
+    hyq_circuit c1 = mkc(9001, 1, 1, 1, &op1);
+    hyq_pauli pz = {0, 1, 1.0}; hyq_observable Hz = {1, &pz};
+    printf("[audit #1] regressions for Carbon B1-B3, M1-M2\n");
+    {   /* B1 verbatim: Adam track_value = 0 (gradient-only) */
+        double x0[1] = {0.5};
+        hyq_adam_options ao; hyq_grad_vqe_options gv; hyq_alg *alg; hyq_report rep; int rc, r2;
+        hyq_adam_options_init(&ao); ao.track_value = 0; ao.max_iters = 10; ao.lr = 0.2;
+        hyq_grad_vqe_options_init(&gv); gv.owns_grad_opt = 1;
+        alg = hyq_grad_vqe_new(&c1, &Hz, hyq_adam_new(1, x0, &ao), &gv);
+        rc = hyq_run(alg, B1, NULL, NULL); r2 = alg->report(alg->self, &rep);
+        RCHECK(rc >= 0 && r2 == 0 && rep.values && rep.converged == 1 && isfinite(rep.values[0]) && rep.error == 0.0 && fabs(rep.values[0] - cos(rep.values[1])) < 1e-12,
+              "B1 GradVQE track_value 0: rc %d, conv %d, E = %.12g = <Z>(xb = %.6g), error %g", rc, rep.converged, rep.values[0], rep.values[1], rep.error);
+        alg->destroy(alg->self);
+    }
+    {   /* B1: best() at xb already measured is reused (no extra circuit); best() failure / non-finite xb fail the run */
+        spy_t spy; double x0[1] = {0.7}; hyq_alg *alg; hyq_report rep; hyq_cost tot; int rc;
+        spy_init(&spy, 1, x0, 1, 0, 1);
+        alg = hyq_grad_vqe_new(&c1, &Hz, &spy.base, NULL);
+        rc = hyq_run(alg, B1, NULL, &tot); alg->report(alg->self, &rep);
+        RCHECK(rc >= 0 && tot.circuits == 1 && rep.values[0] == spy.v, "B1 best() == the measured point: %lu circuit(s), E = %.12g (reused)", (unsigned long)tot.circuits, rep.values[0]);
+        alg->destroy(alg->self);
+        spy_init(&spy, 1, x0, 0, 1, 1);
+        alg = hyq_grad_vqe_new(&c1, &Hz, &spy.base, NULL);
+        rc = hyq_run(alg, B1, NULL, &tot); alg->report(alg->self, &rep);
+        RCHECK(rc >= 0 && tot.circuits == 3 && fabs(rep.values[0] - cos(0.7)) < 1e-12, "B1 gradient-only spy: 2 shift circuits + 1 final <H>(xb) = %lu, E = %.12g", (unsigned long)tot.circuits, rep.values[0]);
+        alg->destroy(alg->self);
+        spy_init(&spy, 1, x0, 1, 0, 0); spy.base.best = bad_best;
+        alg = hyq_grad_vqe_new(&c1, &Hz, &spy.base, NULL);
+        rc = hyq_run(alg, B1, NULL, NULL);
+        RCHECK(rc == HYQ_E_ARG && alg->report(alg->self, &rep) == HYQ_E_ARG && strstr(alg->error(alg->self), "best failed"), "B1 best() < 0 fails the run: rc %d (%s)", rc, alg->error(alg->self));
+        alg->destroy(alg->self);
+        spy_init(&spy, 1, x0, 1, 0, 0); spy.base.best = nan_best;
+        alg = hyq_grad_vqe_new(&c1, &Hz, &spy.base, NULL);
+        rc = hyq_run(alg, B1, NULL, NULL);
+        RCHECK(rc == HYQ_E_NUMERIC, "B1 non-finite best() x fails with HYQ_E_NUMERIC (Trap #48): rc %d (%s)", rc, alg->error(alg->self));
+        alg->destroy(alg->self);
+    }
+    {   /* B2 verbatim: R = 2 double well, global minimum ~ +0.080084 (E* ~ -0.24840336), trap at -0.076697 */
+        hyq_op ops[2]; hyq_circuit c; hyq_pauli t[4] = {{0, 3, 0.25}, {0, 1, -0.2492}, {0, 2, -0.2492}, {1, 0, -1e-5}};
+        hyq_observable H = {4, t}; double x0[1] = {-0.02}, xb[1] = {0}, fb = 0; hyq_opt *opt; hyq_alg *vqe; hyq_vqe_options vo;
+        ops[0] = ry_op(0, 1.0); ops[1] = ry_op(1, 1.0);
+        c = mkc(9002, 2, 1, 2, ops);
+        opt = hyq_rotosolve_opt_new(&c, x0, NULL);
+        hyq_vqe_options_init(&vo);
+        vqe = hyq_vqe_new(&c, &H, opt, &vo);
+        hyq_run(vqe, B2, NULL, NULL);
+        opt->best(opt->self, xb, &fb);
+        RCHECK(xb[0] > 0.05 && xb[0] < 0.11 && fb < -0.2484033, "B2 Rotosolve R = 2 double well from -0.02: xb = %.6f, fb = %.8f (global well; the old trap was -0.076697 / -0.24840178)", xb[0], fb);
+        vqe->destroy(vqe->self); opt->destroy(opt->self);
+    }
+    {   /* B3.1 verbatim: scale 1e160, exact backend: Inf * 0 variance */
+        hyq_op op = ry_op(0, 1e160); hyq_circuit c = mkc(9003, 1, 1, 1, &op);
+        double th[1] = {0.0}, g[1], gvv[1]; hyq_grad_eval_info info;
+        int rc = hyq_eval_psr_gradient(&c, &Hz, th, B1, NULL, &info, g, gvv);
+        RCHECK(rc == 0 && isfinite(g[0]) && gvv[0] == 0.0, "B3.1 eval_psr_gradient scale 1e160, shots 0: rc %d, g %g, var %g", rc, g[0], gvv[0]);
+    }
+    {   /* B3: PSROpt bscale 1e160 with explicit zero variances (gv * bscale^2 = 0 * Inf) */
+        hyq_op op = ry_op(0, 1e160); hyq_circuit c = mkc(9004, 1, 1, 1, &op);
+        spy_t spy; double x0[1] = {0.0}; hyq_opt *o; int rc;
+        spy_init(&spy, 1, x0, 0, 1, 1);
+        o = hyq_psr_opt_new(&c, &spy.base, NULL);
+        rc = o ? drive_zero_var(o, B1, &c, &Hz) : -99;
+        RCHECK(rc == HYQ_OK && spy.gv[0] == 0.0 && isfinite(spy.g[0]), "B3 PSROpt base scale 1e160, zero variances: tell %d, g %g, var %g", rc, spy.g[0], spy.gv[0]);
+        if (o) o->destroy(o->self);
+    }
+    {   /* B3: FALLBACK_FD with fd_step 1e-170 and zero variances: 0 / (4 h^2) = 0 / 0 */
+        hyq_op ops[2]; hyq_circuit c; spy_t spy; double x0[1] = {0.3}; hyq_psr_opt_options po; hyq_opt *o; int rc;
+        ops[0] = ry_op(0, 1.0); ops[1] = ry_op(0, sqrt(2.0));
+        c = mkc(9005, 1, 1, 2, ops);
+        hyq_psr_opt_options_init(&po); po.policy = HYQ_PSR_FALLBACK_FD; po.fd_step = 1e-170;
+        spy_init(&spy, 1, x0, 0, 1, 1);
+        o = hyq_psr_opt_new(&c, &spy.base, &po);
+        rc = o ? drive_zero_var(o, B1, &c, &Hz) : -99;
+        RCHECK(rc == HYQ_OK && spy.gv[0] == 0.0, "B3 FALLBACK_FD h = 1e-170, zero variances: tell %d, var %g", rc, spy.gv[0]);
+        if (o) o->destroy(o->self);
+    }
+    {   /* B3.3 verbatim: QN-SPSA metric_c = 1e-170 */
+        double x0[1] = {0.5}; hyq_qnspsa_options qo; hyq_alg *alg; int rc;
+        hyq_qnspsa_options_init(&qo); qo.metric_c = 1e-170; qo.max_steps = 2;
+        alg = hyq_qnspsa_new(&c1, &Hz, x0, &qo);
+        rc = hyq_run(alg, B1, NULL, NULL);
+        RCHECK(rc >= 0, "B3.3 QN-SPSA metric_c 1e-170: rc %d (%s)", rc, alg->error(alg->self));
+        alg->destroy(alg->self);
+    }
+    {   /* B3: QN-SPSA step with ||dtheta||_2 > DBL_MAX (a = 1e200) is capped, not failed */
+        hyq_op ops[2]; hyq_circuit c; hyq_pauli t[2] = {{0, 1, 1.0}, {0, 2, 0.5}}; hyq_observable H = {2, t};
+        double x0[2] = {0.5, -0.4}; hyq_qnspsa_options qo; hyq_alg *alg; hyq_report rep; int rc;
+        ops[0] = ry_op(0, 1.0); ops[1] = ry_op(1, 1.0); ops[1].a[0].param = 1;
+        c = mkc(9006, 2, 2, 2, ops);
+        hyq_qnspsa_options_init(&qo); qo.a = 1e200; qo.max_step_norm = 0.5; qo.max_steps = 3;
+        alg = hyq_qnspsa_new(&c, &H, x0, &qo);
+        double dn = NAN;
+        rc = hyq_run(alg, B2, NULL, NULL);
+        if (alg->report(alg->self, &rep) == HYQ_OK && rep.values) dn = hypot(rep.values[1] - x0[0], rep.values[2] - x0[1]);
+        RCHECK(rc >= 0 && dn <= 1.5 + 1e-12, "B3 QN-SPSA a = 1e200, max_step_norm 0.5: rc %d, ||theta - theta0|| = %.6g <= 3 x 0.5 (%s)", rc, dn, alg->error(alg->self));
+        alg->destroy(alg->self);
+    }
+    {   /* M1: ABI checks (Trap #22); a NULL return never destroys the caller's optimizer; backend cost.seconds */
+        spy_t spy; double x0[1] = {0.1}, g[1], gvv[1]; hyq_grad_vqe_options gv; hyq_psr_opt_options po; hyq_grad_eval_info info;
+        nanb_t nb; hyq_backend bad; int rc;
+        spy_init(&spy, 1, x0, 1, 1, 1); spy.base.abi = HYQ_ABI + 1;
+        hyq_grad_vqe_options_init(&gv); gv.owns_grad_opt = 1;
+        hyq_psr_opt_options_init(&po); po.owns_inner = 1;
+        RCHECK(hyq_grad_vqe_new(&c1, &Hz, &spy.base, &gv) == NULL && hyq_psr_opt_new(&c1, &spy.base, &po) == NULL && spy.destroyed == 0,
+              "M1 grad_opt / inner with abi != HYQ_ABI: NULL, never destroyed (owns = 1; destroyed %d)", spy.destroyed);
+        spy.base.abi = HYQ_ABI; gv.fold = 2; po.max_fourier_degree = 0;
+        RCHECK(hyq_grad_vqe_new(&c1, &Hz, &spy.base, &gv) == NULL && hyq_psr_opt_new(&c1, &spy.base, &po) == NULL && spy.destroyed == 0,
+              "M1 invalid options with owns = 1: NULL, the caller's optimizer survives (destroyed %d)", spy.destroyed);
+        bad = *B1; bad.abi = HYQ_ABI + 1;
+        rc = hyq_eval_psr_gradient(&c1, &Hz, x0, &bad, NULL, &info, g, gvv);
+        RCHECK(rc == HYQ_E_ARG, "M1 eval_psr_gradient on a backend with abi != HYQ_ABI: %d", rc);
+        memset(&nb, 0, sizeof(nb)); nb.in = B1; nb.base.abi = HYQ_ABI; nb.base.self = &nb; nb.base.run = nanb_run; nb.base.error = nanb_error; nb.base.destroy = nanb_destroy;
+        rc = hyq_eval_psr_gradient(&c1, &Hz, x0, &nb.base, NULL, &info, g, gvv);
+        RCHECK(rc == HYQ_E_BACKEND, "M1 eval_psr_gradient with reply cost.seconds = NaN: %d (HYQ_E_BACKEND, as hyq_run)", rc);
+    }
+    {   /* M2: Rotosolve noise flag is sticky; a fatal error stays an error */
+        hyq_op ops[2]; hyq_circuit c; double x0[2] = {0.3, -0.2}, vals[8], vars[8]; const double *pts; size_t n, n3 = 0, i; hyq_opt *o; int r1, r2;
+        ops[0] = ry_op(0, 1.0); ops[1] = ry_op(1, 1.0); ops[1].a[0].param = 1;
+        c = mkc(9007, 2, 2, 2, ops);
+        o = hyq_rotosolve_opt_new(&c, x0, NULL);
+        for (i = 0; i < 3; ++i) {
+            size_t k;
+            if (o->ask(o->self, &n, &pts) != HYQ_NEED_DATA) break;
+            if (i == 2) n3 = n;
+            for (k = 0; k < n; ++k) { vals[k] = energy(B2, &c, pts + k * 2, &Hz); vars[k] = i == 0 ? 1e-3 : 0.0; }
+            o->tell(o->self, vals, vars);
+        }
+        RCHECK(n3 == 3, "M2 Rotosolve: after one noisy batch, a zero-variance batch does not re-enable E0 reuse (batch %lu == 3)", (unsigned long)n3);
+        o->destroy(o->self);
+        ops[0] = ry_op(0, 1e-310); c = mkc(9008, 1, 1, 1, ops);
+        o = hyq_rotosolve_opt_new(&c, x0, NULL);
+        r1 = o ? o->ask(o->self, &n, &pts) : -99; r2 = o ? o->ask(o->self, &n, &pts) : -99;
+        RCHECK(r1 == HYQ_E_NUMERIC && r2 == HYQ_E_NUMERIC, "M2 Rotosolve base scale 1e-310 (shift overflows): ask %d, then %d again (sticky, not HYQ_DONE)", r1, r2);
+        if (o) o->destroy(o->self);
+    }
+    B1->destroy(B1->self); B2->destroy(B2->self);
+}
+
+/* N1: DESTRUCTIVE_SWAP / SWAP_TEST overlap circuits in hyq_eval_fubini_study and hyq_qnspsa_new; sampled BLOCK_DIAG */
+static void regress_n1(void) {
+    hyq_owned_circuit *own = NULL;
+    const hyq_circuit *c;
+    hyq_backend *B = hyq_ref_statevector_new(31);
+    double th[16], gA[256], gM[256];
+    hyq_grad_eval_options eo; hyq_grad_eval_info info;
+    size_t P, i;
+    int m, mk;
+    hyq_ansatz_ry_cz_new(2, 2, 0, &own);
+    c = hyq_owned_circuit_get(own); P = (size_t)c->nparams;
+    for (i = 0; i < P; ++i) th[i] = 0.3 + 0.17 * (double)i;
+    for (mk = HYQ_GRAD_METRIC_DIAG; mk <= HYQ_GRAD_METRIC_FULL; mk += 2) { /* DIAG and FULL use the overlap circuits */
+        hyq_grad_eval_options_init(&eo); eo.metric_kind = mk; eo.overlap_mode = HYQ_GRAD_OVERLAP_ADJOINT;
+        hyq_eval_fubini_study(c, th, B, &eo, &info, gA);
+        for (m = HYQ_GRAD_OVERLAP_DESTRUCTIVE_SWAP; m <= HYQ_GRAD_OVERLAP_SWAP_TEST; ++m) {
+            double e = 0.0; int rc;
+            eo.overlap_mode = m;
+            rc = hyq_eval_fubini_study(c, th, B, &eo, &info, gM);
+            for (i = 0; i < P * P; ++i) e = fmax(e, fabs(gM[i] - gA[i]));
+            RCHECK(rc == HYQ_OK && e < 1e-12, "N1 eval_fubini_study %s, overlap %s == ADJOINT: max|d| = %.2e (%lu items)", mk == HYQ_GRAD_METRIC_FULL ? "FULL" : "DIAG",
+                   m == HYQ_GRAD_OVERLAP_SWAP_TEST ? "SWAP_TEST" : "DESTRUCTIVE_SWAP", e, (unsigned long)info.nitems);
+        }
+    }
+    {   /* QN-SPSA on the three overlap modes, exact backend: the same trajectory up to rounding */
+        hyq_pauli t[3] = {{0, 3, 1.0}, {1, 0, 0.7}, {2, 0, 0.7}}; hyq_observable H = {3, t};
+        double E[4]; hyq_qnspsa_options qo; hyq_alg *alg; hyq_report rep;
+        for (m = HYQ_GRAD_OVERLAP_ADJOINT; m <= HYQ_GRAD_OVERLAP_SWAP_TEST; ++m) {
+            hyq_qnspsa_options_init(&qo); qo.overlap_mode = m; qo.max_steps = 40; qo.seed = 4;
+            alg = hyq_qnspsa_new(c, &H, th, &qo);
+            E[m] = (hyq_run(alg, B, NULL, NULL) >= 0 && alg->report(alg->self, &rep) == HYQ_OK) ? rep.values[0] : NAN;
+            alg->destroy(alg->self);
+        }
+        RCHECK(fabs(E[2] - E[1]) < 1e-6 && fabs(E[3] - E[1]) < 1e-6, "N1 QN-SPSA 40 steps, overlap ADJOINT / DESTRUCTIVE_SWAP / SWAP_TEST: E = %.12f / %.12f / %.12f (1e-6: overlap rounding x 1/(8 eps^2) = 1250 per step)", E[1], E[2], E[3]);
+    }
+    {   /* sampled BLOCK_DIAG vs exact: 8 seeds x 20000 shots, mean within 4 standard errors of the seed spread */
+        double gx[256], acc[256], acc2[256], worst = 0.0; int sd; const int S = 8;
+        hyq_grad_eval_options_init(&eo); eo.metric_kind = HYQ_GRAD_METRIC_BLOCK_DIAG;
+        hyq_eval_fubini_study(c, th, B, &eo, &info, gx);
+        memset(acc, 0, sizeof(acc)); memset(acc2, 0, sizeof(acc2));
+        for (sd = 0; sd < S; ++sd) {
+            hyq_backend *Bs = hyq_ref_statevector_new(500 + (uint64_t)sd);
+            eo.shots_per_group = 20000;
+            hyq_eval_fubini_study(c, th, Bs, &eo, &info, gM);
+            for (i = 0; i < P * P; ++i) { acc[i] += gM[i]; acc2[i] += gM[i] * gM[i]; }
+            Bs->destroy(Bs->self);
+        }
+        for (i = 0; i < P * P; ++i) {
+            const double mu = acc[i] / S, sdv = sqrt(fmax(acc2[i] / S - mu * mu, 0.0) * S / (S - 1)), z = fabs(mu - gx[i]) / (sdv / sqrt((double)S) + 1e-15);
+            if (gx[i] != 0.0 || mu != 0.0) worst = fmax(worst, z);
+        }
+        RCHECK(worst < 4.0, "N1 sampled BLOCK_DIAG (20000 shots, 8 seeds) vs exact: worst |mean - exact| = %.2f standard errors", worst);
+    }
+    hyq_owned_circuit_destroy(own);
+    B->destroy(B->self);
+}
+
 int main(void) {
     gate1();
     gate2();
@@ -920,6 +1150,8 @@ int main(void) {
     gate4();
     adapt_kinds();
     hygiene();
+    regress_audit1();
+    regress_n1();
     printf("test_grad: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -113,7 +113,7 @@ typedef struct {
     int32_t policy;             /* STRICT (default): NULL if any used parameter is incommensurate;
                                    FALLBACK_FD: central differences for incommensurate parameters             */
     int32_t max_fourier_degree; /* 1 .. HYQ_GRAD_MAX_DEGREE (default 16): R_p above it counts as incommensurate */
-    int32_t owns_inner;         /* 1 => destroy() also destroys inner (and a NULL return destroys it too)    */
+    int32_t owns_inner;         /* 1 => destroy() also destroys inner; a NULL return never destroys it       */
     int32_t reserved;
     double  fd_step;            /* FALLBACK_FD central step h > 0 (default 1e-4)                             */
 } hyq_psr_opt_options;
@@ -122,8 +122,10 @@ void hyq_psr_opt_options_init(hyq_psr_opt_options *opts);
 /* inner must optimize c->nparams parameters. Each inner request becomes ONE batch:
    - [x] if a value is needed, then
    - 2 R_p shifted points per used parameter (2 per FD parameter) if a gradient is needed.
-   tell(values, variances) carries the batch's energies (variances may be NULL => 0). best() and error()
-   delegate to inner (error() reports the bridge's own failures first). */
+   tell(values, variances) carries the batch's energies (variances may be NULL => exact; then inner is told
+   grad_var = NULL). best() and error() delegate to inner (error() reports the bridge's own rejections first).
+   NULL if no parameter of c is used (every n_occurrences == 0), inner->abi != HYQ_ABI, or the options are
+   invalid; a NULL return never destroys inner, whatever owns_inner says. */
 hyq_opt *hyq_psr_opt_new(const hyq_circuit *c, hyq_grad_opt *inner, const hyq_psr_opt_options *opts);
 
 /* ---- Rotosolve (R_p = 1) and generalized Fourier Rotosolve (R_p >= 2) ---- */
@@ -142,14 +144,19 @@ void hyq_rotosolve_options_init(hyq_rotosolve_options *opts);
 /* Cyclic coordinate minimization over the used parameters of c (x0 [c->nparams] finite). Each coordinate step
    is ONE batch on x = b_p theta_p.
    - R_p = 1: points x0 + pi/2 and x0 - pi/2, plus x0 itself unless E(x0) is known exactly. E(x0) is known
-     exactly only when the previous tell carried no positive variance; any variances[i] > 0 makes every later
-     step re-measure x0 (3 fresh points, never a stale E0).
+     exactly only while no tell so far carried a positive variance: once any variances[i] > 0, every later step
+     re-measures x0 (3 fresh points, never a stale E0), even after a batch whose sample variances are all 0.
      E = a + alpha cos(x - x0) + beta sin(x - x0), delta* = hypot(alpha, beta) <= tol ? 0 : atan2(-beta, -alpha).
    - 2 <= R_p <= max_fourier_degree: points x0 + 2 pi k / (2R + 1), k = 0..2R (k = 0 reused when exact). The
-     coefficients come from the exact DFT reconstruction. The global minimum on [-pi, pi) comes from a 16 R
-     grid scan plus Brent refinement; it is accepted only if it beats the reconstruction at delta = 0.
-   NULL if any used parameter is incommensurate or has R_p > max_fourier_degree.
-   best() is the lowest measured point. */
+     coefficients come from the exact DFT reconstruction. The global minimum on [-pi, pi): the sign of f' is
+     scanned on 64 R cells, every cell where f' goes from - to + is polished by a safeguarded Newton /
+     bisection on f', and the lowest of all polished minima and grid points is taken; it is accepted only if it
+     beats the reconstruction at delta = 0.
+   NULL if any used parameter is incommensurate or has R_p > max_fourier_degree, or if no parameter is used
+   (every n_occurrences == 0).
+   best() is the lowest energy seen: a measured point or, while every tell is exact (no positive variance), the
+   reconstructed minimum the coordinate step moved to (not itself measured). A fatal HYQ_E_NUMERIC (Trap #48)
+   is sticky: later asks return it again, never HYQ_DONE. */
 hyq_opt *hyq_rotosolve_opt_new(const hyq_circuit *c, const double *x0, const hyq_rotosolve_options *opts);
 
 /* ---- Quantum-natural SPSA (Gacon, Zoufal, Carleo, Woerner 2021) ---- */
@@ -205,7 +212,7 @@ typedef struct {
                                  (g_PSD + lambda I)^-1 grad instead of grad (natural Adam / momentum)       */
     int32_t  overlap_mode;    /* HYQ_GRAD_OVERLAP_* for DIAG / FULL (default ADJOINT)                       */
     double   reg_lambda;      /* metric Tikhonov damping >= 1e-12 (default 1e-3)                            */
-    int32_t  owns_grad_opt;   /* 1 => destroy() also destroys grad_opt (and a NULL return destroys it too)  */
+    int32_t  owns_grad_opt;   /* 1 => destroy() also destroys grad_opt; a NULL return never destroys it     */
     int32_t  reserved;
 } hyq_grad_vqe_options;
 
@@ -213,9 +220,13 @@ void hyq_grad_vqe_options_init(hyq_grad_vqe_options *opts);
 /* Each grad_opt request (x, need_value, need_grad) is ONE backend request:
    - <H>(x) if need_value;
    - 2U shifted <H> evaluations if need_grad, plus the metric items when metric_kind != NONE.
-   It stops when grad_opt->ask returns HYQ_DONE. Report values = [E_best, theta_best[0..P-1]] from
-   grad_opt->best (E_best is the last measured energy when grad_opt tracks no values); error = sqrt(Var E) at that
-   point; problem_size = quantum_size = 2^n. */
+   When grad_opt->ask returns HYQ_DONE, theta_best = grad_opt->best(): a best() failure or non-finite theta_best
+   fails the run (Trap #31 / #48). E_best = <H>(theta_best) is reused when theta_best is the point measured last,
+   otherwise ONE final value-only request measures it (as hyq_vqe). Report values = [E_best, theta_best[0..P-1]];
+   error = sqrt(Var E_best) (0 when exact); converged = 1 after that measurement; problem_size = quantum_size = 2^n.
+   A report before then is interim: grad_opt->best() so far, with the energy and error only of a point actually
+   measured (else NaN). NULL if grad_opt->abi != HYQ_ABI or the options are invalid; a NULL return never destroys
+   grad_opt, whatever owns_grad_opt says. */
 hyq_alg *hyq_grad_vqe_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_grad_opt *grad_opt,
                           const hyq_grad_vqe_options *opts);
 /* E at every value-bearing request (borrowed; valid until the next feed or destroy). HYQ_E_ARG otherwise. */

@@ -19,7 +19,7 @@ typedef struct {
     double *b;               /* base scale [P] */
     double *x, *pts, *bx;
     double E0, bf, sweep_E;
-    int E0_known, have_best;
+    int E0_known, have_best, ever_noisy, failed_rc; /* M2: sticky noise flag and sticky fatal error */
     size_t npts, evals, max_evals, sweeps, max_sweeps;
     double ftol, dead_tol;
     int awaiting, done, reuse;
@@ -33,10 +33,11 @@ static void rs_done(rs_t *s, const char *why) {
 
 static int rs_ask(void *self, size_t *npoints, const double **points) {
     rs_t *s = (rs_t *)self;
-    const size_t P = (size_t)s->P;
+    size_t P, n = 0, N;
     int32_t p, R, k, k0;
-    size_t n = 0, N;
-    if (!npoints || !points) return HYQ_E_ARG;
+    if (!s || !npoints || !points) return HYQ_E_ARG; /* N2 */
+    P = (size_t)s->P;
+    if (s->failed_rc) return s->failed_rc; /* M2: a fatal HYQ_E_NUMERIC stays an error, never turns into HYQ_DONE */
     *npoints = 0; *points = NULL;
     if (s->awaiting) return HYQ_E_ARG;
     if (s->done) return HYQ_DONE;
@@ -58,7 +59,7 @@ static int rs_ask(void *self, size_t *npoints, const double **points) {
     }
     for (k = 0; (size_t)k < n; ++k)
         if (!isfinite(s->pts[(size_t)k * P + (size_t)p]) || !hyq__ex_angles_finite(hyq_owned_circuit_get(s->c), s->pts + (size_t)k * P)) {
-            rs_done(s, "non-finite point or bound angle (Trap #48)"); return HYQ_E_NUMERIC;
+            rs_done(s, "non-finite point or bound angle (Trap #48)"); s->failed_rc = HYQ_E_NUMERIC; return HYQ_E_NUMERIC;
         }
     s->npts = n; s->awaiting = 1;
     *npoints = n; *points = s->pts;
@@ -90,12 +91,12 @@ static void rs_note_best(rs_t *s, const double *x, double f) {
 
 static int rs_tell(void *self, const double *values, const double *variances) {
     rs_t *s = (rs_t *)self;
-    const size_t P = (size_t)s->P;
-    const int32_t p = s->order[s->idx], R = s->R[p];
+    size_t P, i;
+    int32_t p, R;
     double delta = 0.0, Enew, E0;
     int noisy = 0;
-    size_t i;
-    if (!s->awaiting) return HYQ_E_ARG;
+    if (!s || !s->awaiting) return HYQ_E_ARG; /* N2 */
+    P = (size_t)s->P; p = s->order[s->idx]; R = s->R[p];
     if (!values) return HYQ_E_ARG;
     for (i = 0; i < s->npts; ++i) {
         if (!isfinite(values[i])) return HYQ_E_NUMERIC;
@@ -131,36 +132,50 @@ static int rs_tell(void *self, const double *values, const double *variances) {
         }
         f0 = rs_f(R, c0, ca, cb, 0.0);
         if (!(amp > s->dead_tol * (1.0 + fabs(E0)))) { delta = 0.0; Enew = E0; }
-        else {
-            const int32_t G = 16 * R;
+        else { /* B2: global minimum of the degree-R trig polynomial. f' is scanned on G = 64 R cells (a degree-R
+                  polynomial has at most 2R critical points); every cell where f' goes - to + is polished by a
+                  safeguarded Newton / bisection on f', and the lowest of all polished minima and grid points wins */
+            const int32_t G = 64 * R;
             const double h = 2.0 * HYQ__GR_PI / (double)G;
-            double bestd = 0.0, bestf = f0, lo, hi, d, d2;
+            double bestd = 0.0, bestf = f0, d2, ga, gb;
             int32_t g, it;
+            ga = rs_df(R, ca, cb, -HYQ__GR_PI, &d2);
             for (g = 0; g < G; ++g) {
-                const double dg = -HYQ__GR_PI + h * (double)g, fg = rs_f(R, c0, ca, cb, dg);
-                if (fg < bestf) { bestf = fg; bestd = dg; }
-            }
-            lo = bestd - h; hi = bestd + h; d = bestd;
-            if (rs_df(R, ca, cb, lo, &d2) < 0.0 && rs_df(R, ca, cb, hi, &d2) > 0.0) {
-                for (it = 0; it < 100; ++it) { /* safeguarded Newton on f' in [lo, hi] */
-                    const double g1 = rs_df(R, ca, cb, d, &d2);
-                    double dn;
-                    if (g1 < 0.0) lo = d; else if (g1 > 0.0) hi = d; else break;
-                    dn = (d2 > 0.0) ? d - g1 / d2 : 0.5 * (lo + hi);
-                    if (!(dn > lo && dn < hi)) dn = 0.5 * (lo + hi);
-                    if (fabs(dn - d) <= 1e-15 * (1.0 + fabs(d))) { d = dn; break; }
-                    d = dn;
+                const double a = -HYQ__GR_PI + h * (double)g, b = (g + 1 == G) ? HYQ__GR_PI : a + h, fa = rs_f(R, c0, ca, cb, a);
+                if (fa < bestf) { bestf = fa; bestd = a; }
+                gb = rs_df(R, ca, cb, b, &d2);
+                if (ga < 0.0 && gb > 0.0) {
+                    double lo = a, hi = b, d = 0.5 * (a + b), fd;
+                    for (it = 0; it < 200; ++it) {
+                        const double g1 = rs_df(R, ca, cb, d, &d2);
+                        double dn;
+                        if (g1 < 0.0) lo = d;
+                        else if (g1 > 0.0) hi = d;
+                        else if (d2 > 0.0) break; /* exact stationary minimum */
+                        else lo = d;              /* exact zero that is not a minimum: keep bisecting */
+                        dn = (d2 > 0.0) ? d - g1 / d2 : 0.5 * (lo + hi);
+                        if (!(dn > lo && dn < hi)) dn = 0.5 * (lo + hi);
+                        if (fabs(dn - d) <= 1e-15 * (1.0 + fabs(d)) || !(hi > lo)) { d = dn; break; }
+                        d = dn;
+                    }
+                    fd = rs_f(R, c0, ca, cb, d);
+                    if (fd < bestf) { bestf = fd; bestd = d; }
                 }
+                ga = gb;
             }
-            if (rs_f(R, c0, ca, cb, d) < bestf) bestf = rs_f(R, c0, ca, cb, d); else d = bestd;
-            if (bestf < f0) { delta = d; Enew = bestf; }
+            if (bestf < f0) { delta = bestd; Enew = bestf; }
             else { delta = 0.0; Enew = E0; }
             while (delta >= HYQ__GR_PI) delta -= 2.0 * HYQ__GR_PI;
             while (delta < -HYQ__GR_PI) delta += 2.0 * HYQ__GR_PI;
         }
     }
-    s->x[p] += delta / s->b[p];
-    if (!isfinite(s->x[p])) { s->x[p] -= delta / s->b[p]; rs_done(s, "non-finite iterate (Trap #48)"); return HYQ_E_NUMERIC; }
+    {   /* M2: validate before storing (x - (-Inf) used to leave NaN behind) */
+        const double xn = s->x[p] + delta / s->b[p];
+        if (!isfinite(xn)) { rs_done(s, "non-finite iterate (Trap #48)"); s->failed_rc = HYQ_E_NUMERIC; return HYQ_E_NUMERIC; }
+        s->x[p] = xn;
+    }
+    s->ever_noisy |= noisy;
+    noisy = s->ever_noisy; /* M2: one zero-sample-variance shot batch must not re-enable E0 reuse or the ftol stop */
     s->E0 = Enew;
     s->E0_known = !noisy; /* Trap #52d: a noisy reconstruction never stands in for a fresh E0 */
     if (!noisy) rs_note_best(s, s->x, Enew);
@@ -174,7 +189,7 @@ static int rs_tell(void *self, const double *values, const double *variances) {
 
 static int rs_best(void *self, double *x, double *f) {
     rs_t *s = (rs_t *)self;
-    if (!x || !f) return HYQ_E_ARG;
+    if (!s || !x || !f) return HYQ_E_ARG;
     if (s->have_best) { memcpy(x, s->bx, (size_t)s->P * sizeof(double)); *f = s->bf; }
     else { memcpy(x, s->x, (size_t)s->P * sizeof(double)); *f = NAN; }
     return HYQ_OK;
@@ -234,7 +249,7 @@ hyq_opt *hyq_rotosolve_opt_new(const hyq_circuit *c, const double *x0, const hyq
     if (s->nused == 0) goto fail;
     if (maxN < 3) maxN = 3;
     s->x = (double *)malloc(P * sizeof(double)); s->bx = (double *)malloc(P * sizeof(double));
-    s->pts = (double *)calloc(maxN * P, sizeof(double));
+    s->pts = (double *)hyq__gr_calloc2(maxN, P, sizeof(double)); /* M3 */
     if (!s->x || !s->bx || !s->pts) goto fail;
     memcpy(s->x, x0, P * sizeof(double));
     s->P = c->nparams; s->max_evals = o.max_evals; s->max_sweeps = o.max_sweeps; s->ftol = o.ftol; s->dead_tol = o.dead_tol;
@@ -261,7 +276,7 @@ typedef struct {
     hyq_qnspsa_options o;
     int phase, status, awaiting;
     size_t k;                         /* completed steps */
-    double *th, *thn, *d0, *d1, *d2, *gbar, *ghat, *grad, *dl, *tp;
+    double *th, *thn, *d0, *d1, *d2, *gbar, *grad, *dl, *tp; /* N2: unused ghat removed */
     double E_cur, V_cur, E_fin, V_fin;
     int have_fin;
     double *traj; size_t ntraj, tcap;
@@ -332,7 +347,7 @@ static int qs_build(qs_t *s) {
 static int qs_next(void *self, const hyq_request **out) {
     qs_t *s = (qs_t *)self;
     int rc;
-    if (!out) return HYQ_E_ARG;
+    if (!s || !out) return HYQ_E_ARG;
     *out = NULL;
     if (s->phase == QS_FAILED) return s->status;
     if (s->phase == QS_DONE) return HYQ_DONE;
@@ -360,10 +375,11 @@ static void qs_advance(qs_t *s) {
 static int qs_feed(void *self, const hyq_reply *rep) {
     qs_t *s = (qs_t *)self;
     static const hyq_result none;
-    const size_t P = (size_t)s->P, ne = hyq__ex_hplan_nitems(&s->hp);
+    size_t P, ne, i, j;
     const hyq_result *R;
-    size_t i, j;
     int rc;
+    if (!s) return HYQ_E_ARG;
+    P = (size_t)s->P; ne = hyq__ex_hplan_nitems(&s->hp);
     if (s->phase == QS_FAILED) return s->status;
     if (!s->awaiting) return qs_fail(s, HYQ_E_ARG, "feed without an outstanding request");
     if (!rep || rep->request_id != s->req.id || rep->nitems != s->nitems || (rep->nitems && !rep->results))
@@ -376,7 +392,7 @@ static int qs_feed(void *self, const hyq_reply *rep) {
         const double ck = s->o.c / pow((double)s->k + 1.0, s->o.gamma), e = s->o.metric_c;
         const double ak = s->o.a / pow((double)s->k + 1.0 + s->o.A, s->o.alpha);
         const double kk = (double)s->k + 1.0; /* 1-based step index */
-        double Ep, Em, Vp, Vm, F[4], FV, dF, nrm = 0.0;
+        double Ep, Em, Vp, Vm, F[4], FV, dF, cf, nrm = 0.0, vmax = 0.0;
         int c;
         if ((rc = hyq__ex_hplan_sum(&s->hp, R, &Ep, &Vp, &s->flags)) < 0) return qs_fail(s, rc, "non-finite energy");
         R += ne;
@@ -391,19 +407,29 @@ static int qs_feed(void *self, const hyq_reply *rep) {
             R += ne;
         }
         dF = F[0] - F[1] - F[2] + F[3];
+        /* B3: -dF / (8 e^2) as ((-dF / 8) / e) / e, and exactly 0 when dF = 0, so metric_c = 1e-170 forms neither
+           e * e = 0 nor 0 / 0 */
+        cf = dF == 0.0 ? 0.0 : ((-0.125 * dF) / e) / e;
         for (i = 0; i < P; ++i) {
             s->grad[i] = (Ep - Em) / (2.0 * ck) * s->d0[i];
             for (j = 0; j < P; ++j) {
-                const double gh = -dF / (8.0 * e * e) * (s->d1[i] * s->d2[j] + s->d2[i] * s->d1[j]);
+                const double gh = cf * (s->d1[i] * s->d2[j] + s->d2[i] * s->d1[j]);
                 s->gbar[i * P + j] = kk / (kk + 1.0) * s->gbar[i * P + j] + gh / (kk + 1.0); /* gbar_0 = I keeps weight 1/(k+1) */
             }
         }
         if ((rc = hyq__gr_psd_solve(P, s->gbar, s->grad, ak, s->o.reg_lambda, 1, s->dl)) < 0) return qs_fail(s, rc, "metric solve failed");
-        for (i = 0; i < P; ++i) nrm += s->dl[i] * s->dl[i];
-        nrm = sqrt(nrm);
-        if (!isfinite(nrm)) return qs_fail(s, HYQ_E_NUMERIC, "non-finite step");
-        if (s->o.max_step_norm > 0.0 && nrm > s->o.max_step_norm)
-            for (i = 0; i < P; ++i) s->dl[i] *= s->o.max_step_norm / nrm;
+        /* B3: overflow-free L2 cap (as r025a clip_l2): vmax = max|dl|, u = ||dl / vmax||_2 in [1, sqrt(P)]; a finite step
+           with ||dl||_2 > DBL_MAX is capped, not failed, and an uncapped step is left bit-identical */
+        for (i = 0; i < P; ++i) vmax = fmax(vmax, fabs(s->dl[i]));
+        if (!isfinite(vmax)) return qs_fail(s, HYQ_E_NUMERIC, "non-finite step");
+        if (vmax > 0.0 && s->o.max_step_norm > 0.0) {
+            for (i = 0; i < P; ++i) { const double t = s->dl[i] / vmax; nrm += t * t; }
+            nrm = sqrt(nrm);
+            if (nrm > s->o.max_step_norm / vmax) {
+                const double f = s->o.max_step_norm / nrm;
+                for (i = 0; i < P; ++i) s->dl[i] = (s->dl[i] / vmax) * f;
+            }
+        }
         for (i = 0; i < P; ++i) {
             s->thn[i] = s->th[i] + s->dl[i];
             if (!isfinite(s->thn[i])) return qs_fail(s, HYQ_E_NUMERIC, "non-finite parameters after the step (Trap #48)");
@@ -430,7 +456,7 @@ static int qs_feed(void *self, const hyq_reply *rep) {
 
 static int qs_report(void *self, hyq_report *out) {
     qs_t *s = (qs_t *)self;
-    if (!out) return HYQ_E_ARG;
+    if (!s || !out) return HYQ_E_ARG;
     if (s->phase == QS_FAILED) return s->status;
     s->vals[0] = s->have_fin ? s->E_fin : NAN;
     memcpy(s->vals + 1, s->th, (size_t)s->P * sizeof(double));
@@ -455,7 +481,7 @@ static void qs_destroy(void *self) {
     if (s->have_hp) hyq__ex_hplan_free(&s->hp);
     if (s->have_ov) hyq__gr_ov_free(&s->ov);
     hyq_owned_circuit_destroy(s->A);
-    free(s->th); free(s->thn); free(s->d0); free(s->d1); free(s->d2); free(s->gbar); free(s->ghat); free(s->grad); free(s->dl);
+    free(s->th); free(s->thn); free(s->d0); free(s->d1); free(s->d2); free(s->gbar); free(s->grad); free(s->dl);
     free(s->tp); free(s->traj); free(s->items); free(s->vals);
     free(s);
 }
@@ -500,7 +526,7 @@ hyq_alg *hyq_qnspsa_new(const hyq_circuit *ansatz, const hyq_observable *H, cons
     nth = 3 * P + 4 * 2 * P;
     s->th = (double *)malloc(P * sizeof(double)); s->thn = (double *)malloc(P * sizeof(double));
     s->d0 = (double *)malloc(P * sizeof(double)); s->d1 = (double *)malloc(P * sizeof(double)); s->d2 = (double *)malloc(P * sizeof(double));
-    s->gbar = (double *)calloc(P * P, sizeof(double)); s->grad = (double *)calloc(P, sizeof(double)); s->dl = (double *)calloc(P, sizeof(double));
+    s->gbar = (double *)hyq__gr_calloc2(P, P, sizeof(double)); /* M3 */ s->grad = (double *)calloc(P, sizeof(double)); s->dl = (double *)calloc(P, sizeof(double));
     s->tp = (double *)calloc(nth, sizeof(double)); s->items = (hyq_item *)calloc(s->icap, sizeof(hyq_item));
     s->vals = (double *)calloc(P + 1, sizeof(double));
     if (!s->th || !s->thn || !s->d0 || !s->d1 || !s->d2 || !s->gbar || !s->grad || !s->dl || !s->tp || !s->items || !s->vals) goto fail;

@@ -6,7 +6,22 @@
 #include "hyq/grad.h"
 #include "ex_internal.h"
 
+#include <stdint.h>
+#include <stdlib.h>
+
 #define HYQ__GR_PI 3.14159265358979323846
+
+/* M3: size arithmetic that never wraps: an overflow saturates to SIZE_MAX, which no allocation can satisfy */
+static inline size_t hyq__gr_mul(size_t a, size_t b) { return (a && b > SIZE_MAX / a) ? SIZE_MAX : a * b; }
+static inline size_t hyq__gr_add(size_t a, size_t b) { return (b > SIZE_MAX - a) ? SIZE_MAX : a + b; }
+static inline void *hyq__gr_calloc2(size_t a, size_t b, size_t size) {
+    const size_t n = hyq__gr_mul(a, b);
+    return (n == SIZE_MAX || hyq__gr_mul(n ? n : 1, size) == SIZE_MAX) ? NULL : calloc(n ? n : 1, size);
+}
+static inline void *hyq__gr_malloc2(size_t a, size_t b, size_t size) {
+    const size_t n = hyq__gr_mul(hyq__gr_mul(a, b), size);
+    return n == SIZE_MAX ? NULL : malloc(n ? n : 1);
+}
 
 /* one lowered occurrence: theta~ = s theta[p] + b on Pauli (x, z); t = ASAP time */
 typedef struct { int32_t p; double s, b; uint64_t x, z; size_t t; } hyq__gr_occ;

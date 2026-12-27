@@ -228,9 +228,10 @@ int hyq_inspect_param_spectrum(const hyq_circuit *c, hyq_param_spectrum *out) {
     hyq_owned_circuit *own = NULL;
     hyq__gr_lowered L;
     int rc;
-    if (!c || !out) return HYQ_E_ARG;
+    if (!c || (!out && c->nparams != 0)) return HYQ_E_ARG; /* N2: nparams == 0 needs no output array */
     if ((rc = hyq_owned_circuit_new(c, &own)) < 0) return rc;
     if (c->nparams < 0) { hyq_owned_circuit_destroy(own); return HYQ_E_ARG; }
+    if (!out) { hyq_owned_circuit_destroy(own); return HYQ_OK; }
     rc = hyq__gr_lower(hyq_owned_circuit_get(own), &L);
     hyq_owned_circuit_destroy(own);
     if (rc < 0) return rc;
@@ -346,7 +347,7 @@ int hyq__gr_ov_value(const hyq__gr_ov *ov, const hyq_result *r, double *F, doubl
         if (ov->mode == HYQ_GRAD_OVERLAP_DESTRUCTIVE_SWAP)
             return hyq_prim_destructive_swap_parity(ov->nq, r->nkeys, r->keys, r->counts, F, V) < 0 ? HYQ_E_BACKEND : HYQ_OK;
         *F = (double)c0 / (double)tot;
-        *V = *F * (1.0 - *F) / (double)tot;
+        *V = *F * (1.0 - *F) / (double)(tot > 1 ? tot - 1 : 1); /* N2: unbiased variance of the mean */
         return HYQ_OK;
     }
 }
@@ -382,7 +383,7 @@ static int gr_psd_inverse(size_t P, const double *g, double lambda, int abs_mode
     double mx = 0.0;
     size_t i, j, k;
     if (P == 0) return HYQ_OK;
-    a = (double *)malloc(P * P * sizeof(double)); V = (double *)malloc(P * P * sizeof(double));
+    a = (double *)hyq__gr_malloc2(P, P, sizeof(double)); V = (double *)hyq__gr_malloc2(P, P, sizeof(double));
     w = (double *)malloc(P * sizeof(double));
     if (!a || !V || !w) { free(a); free(V); free(w); return HYQ_E_MEMORY; }
     for (i = 0; i < P; ++i)
@@ -421,7 +422,7 @@ int hyq__gr_psd_solve(size_t P, const double *g, const double *v, double alpha, 
     size_t i, j;
     int rc;
     if (P == 0) return HYQ_OK;
-    M = (double *)malloc(P * P * sizeof(double));
+    M = (double *)hyq__gr_malloc2(P, P, sizeof(double));
     if (!M) return HYQ_E_MEMORY;
     if ((rc = gr_psd_inverse(P, g, lambda, abs_mode, M)) < 0) { free(M); return rc; }
     for (i = 0; i < P; ++i) {
@@ -554,7 +555,7 @@ static int gr_eng_init(gr_eng *e, const hyq_circuit *A, const hyq_observable *H,
     e->thu = (double *)calloc(e->L.U ? e->L.U : 1, sizeof(double));
     e->gu = (double *)calloc(e->L.U ? e->L.U : 1, sizeof(double));
     e->gvu = (double *)calloc(e->L.U ? e->L.U : 1, sizeof(double));
-    e->gt = (metric != HYQ_GRAD_METRIC_NONE) ? (double *)calloc(e->L.U ? e->L.U * e->L.U : 1, sizeof(double)) : NULL;
+    e->gt = (metric != HYQ_GRAD_METRIC_NONE) ? (double *)hyq__gr_calloc2(e->L.U, e->L.U, sizeof(double)) : NULL;
     if (!e->thu || !e->gu || !e->gvu || (metric != HYQ_GRAD_METRIC_NONE && !e->gt)) return HYQ_E_MEMORY;
     (void)P;
     return HYQ_OK;
@@ -565,7 +566,7 @@ static size_t gr_metric_items(const gr_eng *e) {
     if (U == 0) return 0;
     if (e->metric == HYQ_GRAD_METRIC_BLOCK_DIAG) return e->nblk;
     if (e->metric == HYQ_GRAD_METRIC_DIAG) return U;
-    return U + 2 * U * (U - 1);
+    return hyq__gr_add(U, hyq__gr_mul(hyq__gr_mul(U, U - 1), 2)); /* M3 */
 }
 
 /* fill items for (nv, ng, nm) at theta; HYQ_E_NUMERIC on a non-finite angle (Trap #48) */
@@ -577,13 +578,14 @@ static int gr_eng_build(gr_eng *e, const double *theta, int nv, int ng, int nm) 
     double *tp;
     if ((nv || ng) && !e->have_hp) return HYQ_E_ARG;
     if (nm && e->metric == HYQ_GRAD_METRIC_NONE) nm = 0;
-    if (nv) ni += ne;
-    if (ng) { ni += 2 * U * ne; nt += 2 * U * U; }
+    if (nv) ni = hyq__gr_add(ni, ne); /* M3: every count saturates instead of wrapping */
+    if (ng) { ni = hyq__gr_add(ni, hyq__gr_mul(hyq__gr_mul(2, U), ne)); nt = hyq__gr_add(nt, hyq__gr_mul(hyq__gr_mul(2, U), U)); }
     if (nm) {
         const size_t mi = gr_metric_items(e);
-        ni += mi;
-        if (e->metric != HYQ_GRAD_METRIC_BLOCK_DIAG) nt += mi * 2 * U;
+        ni = hyq__gr_add(ni, mi);
+        if (e->metric != HYQ_GRAD_METRIC_BLOCK_DIAG) nt = hyq__gr_add(nt, hyq__gr_mul(hyq__gr_mul(mi, 2), U));
     }
+    if (ni > SIZE_MAX / sizeof(hyq_item) || nt > SIZE_MAX / sizeof(double)) return HYQ_E_MEMORY;
     if (!e->items || ni > e->icap) {
         const size_t cap = ni ? ni : 1;
         hyq_item *p = (hyq_item *)realloc(e->items, cap * sizeof(hyq_item));
@@ -668,7 +670,7 @@ static int gr_eng_parse(gr_eng *e, const hyq_result *R, double *E, double *V, do
             const size_t p = (size_t)e->L.occ[u].p;
             const double s = e->L.occ[u].s;
             grad[p] += s * e->gu[u];
-            if (gvar) gvar[p] += s * s * e->gvu[u];
+            if (gvar && e->gvu[u] != 0.0) gvar[p] += (s * e->gvu[u]) * s; /* B3: s = 1e160 with exact (zero) variance gave Inf * 0 */
         }
         for (i = 0; i < P; ++i) if (!isfinite(grad[i]) || (gvar && !isfinite(gvar[i]))) return HYQ_E_NUMERIC;
     }
@@ -763,7 +765,7 @@ static int gr_eval(const hyq_circuit *ansatz, const hyq_observable *H, const dou
     int32_t i;
     int rc;
     const int want_m = metric != NULL;
-    if (!ansatz || !theta || !backend || !backend->run || !info || (!want_m && (!H || !grad))) return HYQ_E_ARG;
+    if (!ansatz || !theta || !backend || backend->abi != HYQ_ABI || !backend->run || !info || (!want_m && (!H || !grad))) return HYQ_E_ARG; /* M1: Trap #22 */
     if ((rc = gr_eval_opts(opts_in, &o)) < 0) return rc;
     if (want_m && (o.metric_kind < 1 || o.metric_kind > 3)) return HYQ_E_ARG;
     if ((rc = hyq_owned_circuit_new(ansatz, &own)) < 0) return rc;
@@ -782,6 +784,7 @@ static int gr_eval(const hyq_circuit *ansatz, const hyq_observable *H, const dou
         req.id = o.request_id ? o.request_id : 1; req.nitems = e.nitems; req.items = e.items;
         rc = backend->run(backend->self, &req, &rep);
         if (rc >= 0) rc = gr_reply_ok(&e, rep, req.id);
+        if (rc >= 0 && (!isfinite(rep->cost.seconds) || rep->cost.seconds < 0.0)) rc = HYQ_E_BACKEND; /* M1: as hyq_run */
     }
     if (rc >= 0) {
         static const hyq_result none;
@@ -840,10 +843,10 @@ static int po_ask(void *self, size_t *npoints, const double **points) {
     po_t *s = (po_t *)self;
     const double *xp = NULL;
     int32_t nv = 0, ng = 0, p;
-    const size_t P = (size_t)s->P;
-    size_t n = 0, i;
+    size_t P, n = 0, i;
     int rc;
-    if (!npoints || !points) return HYQ_E_ARG;
+    if (!s || !npoints || !points) return HYQ_E_ARG;
+    P = (size_t)s->P;
     *npoints = 0; *points = NULL;
     if (s->failed) return s->status;
     if (s->awaiting) return HYQ_E_ARG;
@@ -891,13 +894,15 @@ static int po_tell(void *self, const double *values, const double *variances) {
     int32_t p;
     double v = 0.0, vv = 0.0;
     int rc;
+    if (!s) return HYQ_E_ARG;
     if (s->failed) return s->status;
     if (!s->awaiting) return HYQ_E_ARG;
     if (!values && s->npts) return HYQ_E_ARG;
-    for (i = 0; i < s->npts; ++i) {
-        if (!isfinite(values[i])) return HYQ_E_NUMERIC;
-        if (variances && !(isfinite(variances[i]) && variances[i] >= 0.0)) return HYQ_E_NUMERIC;
-    }
+    for (i = 0; i < s->npts; ++i) /* N2: a local rejection reports its own reason, not the inner optimizer's */
+        if (!isfinite(values[i]) || (variances && !(isfinite(variances[i]) && variances[i] >= 0.0))) {
+            snprintf(s->err, sizeof(s->err), "hyq_psr_opt: told value or variance %lu is not finite / negative", (unsigned long)i);
+            return HYQ_E_NUMERIC;
+        }
     if (s->nv) { v = values[0]; vv = variances ? variances[0] : 0.0; k = 1; }
     if (s->ng)
         for (p = 0; p < s->P; ++p) {
@@ -911,16 +916,24 @@ static int po_tell(void *self, const double *values, const double *variances) {
                     g += w * (values[k] - values[k + 1]);
                     if (variances) gv += w * w * (variances[k] + variances[k + 1]);
                 }
-                g *= s->bscale[p]; gv *= s->bscale[p] * s->bscale[p];
+                g *= s->bscale[p]; if (gv != 0.0) gv = (gv * s->bscale[p]) * s->bscale[p]; /* B3: never Inf * 0 */
             } else if (s->mode[p] == PO_FD) {
                 g = (values[k] - values[k + 1]) / (2.0 * s->h);
-                if (variances) gv = (variances[k] + variances[k + 1]) / (4.0 * s->h * s->h);
+                if (variances) { /* B3: (v / 2h) / 2h, so h = 1e-170 neither underflows h * h to 0 nor forms 0 / 0 */
+                    const double vs = variances[k] + variances[k + 1];
+                    gv = vs == 0.0 ? 0.0 : (vs / (2.0 * s->h)) / (2.0 * s->h);
+                }
                 k += 2;
             }
-            if (!isfinite(g) || !isfinite(gv)) return HYQ_E_NUMERIC;
+            if (!isfinite(g) || !isfinite(gv)) {
+                snprintf(s->err, sizeof(s->err), "hyq_psr_opt: gradient or variance of parameter %d is not finite", (int)p);
+                return HYQ_E_NUMERIC;
+            }
             s->grad[p] = g; s->gvar[p] = gv;
         }
-    rc = s->inner->tell(s->inner->self, v, vv, s->ng ? s->grad : NULL, s->ng ? s->gvar : NULL);
+    s->err[0] = '\0'; /* from here on po_error() reports the inner optimizer */
+    /* N2: gradient variances only when variances were told (NULL = exact, as the inner optimizer expects) */
+    rc = s->inner->tell(s->inner->self, v, vv, s->ng ? s->grad : NULL, (s->ng && variances) ? s->gvar : NULL);
     if (rc < 0) return rc; /* the inner request (and ours) stays outstanding */
     s->awaiting = 0;
     return HYQ_OK;
@@ -928,6 +941,7 @@ static int po_tell(void *self, const double *values, const double *variances) {
 
 static int po_best(void *self, double *x, double *f) {
     po_t *s = (po_t *)self;
+    if (!s || !x || !f) return HYQ_E_ARG;
     return s->inner->best(s->inner->self, x, f);
 }
 
@@ -963,9 +977,8 @@ hyq_opt *hyq_psr_opt_new(const hyq_circuit *c, hyq_grad_opt *inner, const hyq_ps
     size_t P, maxpts = 0;
     int32_t p;
     int used = 0;
-    const int owns = opts && opts->struct_size == sizeof(*opts) && opts->owns_inner == 1;
     memset(&L, 0, sizeof(L));
-    if (!inner || !inner->ask || !inner->tell || !inner->best || !inner->destroy) goto fail;
+    if (!inner || inner->abi != HYQ_ABI || !inner->ask || !inner->tell || !inner->best || !inner->destroy) goto fail; /* M1: Trap #22 */
     if (opts) { if (opts->struct_size != sizeof(*opts)) goto fail; o = *opts; } else hyq_psr_opt_options_init(&o);
     if ((o.policy != HYQ_PSR_STRICT && o.policy != HYQ_PSR_FALLBACK_FD) || o.max_fourier_degree < 1 ||
         o.max_fourier_degree > HYQ_GRAD_MAX_DEGREE || (o.owns_inner != 0 && o.owns_inner != 1) ||
@@ -990,7 +1003,7 @@ hyq_opt *hyq_psr_opt_new(const hyq_circuit *c, hyq_grad_opt *inner, const hyq_ps
     }
     if (!used) goto fail;
     maxpts += 1;
-    s->x = (double *)calloc(P, sizeof(double)); s->pts = (double *)calloc(maxpts * P, sizeof(double));
+    s->x = (double *)calloc(P, sizeof(double)); s->pts = (double *)hyq__gr_calloc2(maxpts, P, sizeof(double));
     s->grad = (double *)calloc(P, sizeof(double)); s->gvar = (double *)calloc(P, sizeof(double));
     if (!s->x || !s->pts || !s->grad || !s->gvar) goto fail;
     s->inner = inner; s->owns = o.owns_inner; s->P = c->nparams; s->h = o.fd_step;
@@ -1000,14 +1013,13 @@ hyq_opt *hyq_psr_opt_new(const hyq_circuit *c, hyq_grad_opt *inner, const hyq_ps
     free(sp); hyq__gr_lowered_free(&L);
     return &s->base;
 fail:
-    if (s) { s->owns = 0; po_destroy(s); }
+    if (s) { s->owns = 0; po_destroy(s); } /* M1: like opt_ext.h, a NULL return never destroys the caller's inner */
     free(sp); hyq__gr_lowered_free(&L); hyq_owned_circuit_destroy(own);
-    if (owns && inner && inner->destroy) inner->destroy(inner->self);
     return NULL;
 }
 
 /* ================================================================== gradient VQE runner */
-enum { GV_RUN, GV_DONE, GV_FAILED };
+enum { GV_RUN, GV_FINAL, GV_DONE, GV_FAILED };
 
 typedef struct {
     hyq_alg base;
@@ -1019,8 +1031,10 @@ typedef struct {
     double lambda;
     int phase, status, awaiting;
     double *x, *grad, *gvar, *g, *M, *gout, *gvout, *xb;
-    double E_last, V_last;
-    int have_E;
+    double E_last, V_last, E_best, V_best;
+    double *xE;              /* [P] the point E_last / V_last were measured at */
+    int have_E, have_best;
+    uint64_t shots;
     double *traj; size_t ntraj, tcap;
     hyq_request req; uint64_t req_id;
     uint32_t flags;
@@ -1039,13 +1053,28 @@ static int gv_next(void *self, const hyq_request **out) {
     const double *xp = NULL;
     int32_t nv = 0, ng = 0, i;
     int rc;
-    if (!out) return HYQ_E_ARG;
+    if (!s || !out) return HYQ_E_ARG;
     *out = NULL;
     if (s->phase == GV_FAILED) return s->status;
     if (s->phase == GV_DONE) return HYQ_DONE;
     if (!s->awaiting) {
         rc = s->go->ask(s->go->self, &xp, &nv, &ng);
-        if (rc == HYQ_DONE) { s->phase = GV_DONE; return HYQ_DONE; }
+        if (rc == HYQ_DONE) { /* B1: report <H>(best()), measured there; mirrors vqe.c VE_FINAL */
+            double f = NAN;
+            const int r2 = s->go->best(s->go->self, s->xb, &f);
+            if (r2 < 0) return gv_fail(s, r2, "gradient optimizer best failed");
+            for (i = 0; i < s->P; ++i) if (!isfinite(s->xb[i])) return gv_fail(s, HYQ_E_NUMERIC, "gradient optimizer best returned non-finite parameters (Trap #48)");
+            if (s->have_E && memcmp(s->xE, s->xb, (size_t)s->P * sizeof(double)) == 0) {
+                s->E_best = s->E_last; s->V_best = s->V_last; s->have_best = 1; s->phase = GV_DONE;
+                return HYQ_DONE;
+            }
+            rc = gr_eng_build(&s->e, s->xb, 1, 0, 0);
+            if (rc < 0) return gv_fail(s, rc, rc == HYQ_E_NUMERIC ? "non-finite bound angle at best (Trap #48)" : "out of memory");
+            s->req.id = ++s->req_id; s->req.nitems = s->e.nitems; s->req.items = s->e.items;
+            s->awaiting = 1; s->phase = GV_FINAL;
+            *out = &s->req;
+            return HYQ_NEED_DATA;
+        }
         if (rc < 0) return gv_fail(s, rc, "gradient optimizer ask failed");
         if (rc != HYQ_NEED_DATA || !xp || (!nv && !ng)) return gv_fail(s, HYQ_E_ARG, "gradient optimizer returned an invalid request");
         for (i = 0; i < s->P; ++i) if (!isfinite(xp[i])) return gv_fail(s, HYQ_E_NUMERIC, "non-finite parameter (Trap #48)");
@@ -1062,10 +1091,11 @@ static int gv_next(void *self, const hyq_request **out) {
 static int gv_feed(void *self, const hyq_reply *rep) {
     gv_t *s = (gv_t *)self;
     static const hyq_result none;
-    const size_t P = (size_t)s->P;
+    size_t P, i, j;
     double E = NAN, V = 0.0;
-    size_t i, j;
     int rc;
+    if (!s) return HYQ_E_ARG;
+    P = (size_t)s->P;
     if (s->phase == GV_FAILED) return s->status;
     if (!s->awaiting) return gv_fail(s, HYQ_E_ARG, "feed without an outstanding request");
     if (!rep || rep->request_id != s->req.id || rep->nitems != s->e.nitems || (rep->nitems && !rep->results))
@@ -1075,6 +1105,7 @@ static int gv_feed(void *self, const hyq_reply *rep) {
     s->awaiting = 0;
     rc = gr_eng_parse(&s->e, rep->nitems ? rep->results : &none, &E, &V, s->grad, s->gvar, s->g, &s->flags);
     if (rc < 0) return gv_fail(s, rc, "missing or non-finite energy, gradient or metric");
+    if (s->phase == GV_FINAL) { s->E_best = E; s->V_best = V; s->have_best = 1; s->phase = GV_DONE; return HYQ_OK; }
     if (s->e.nv) {
         if (s->ntraj == s->tcap) {
             const size_t nc = s->tcap ? 2 * s->tcap : 64;
@@ -1084,6 +1115,7 @@ static int gv_feed(void *self, const hyq_reply *rep) {
         }
         s->traj[s->ntraj++] = E;
         s->E_last = E; s->V_last = V; s->have_E = 1;
+        memcpy(s->xE, s->x, P * sizeof(double));
     }
     if (s->e.ng && s->e.nm) { /* natural gradient: n = M grad, Var n_i = sum_j M_ij^2 Var grad_j */
         if ((rc = gr_psd_inverse(P, s->g, s->lambda, 0, s->M)) < 0) return gv_fail(s, rc, "metric solve failed");
@@ -1103,18 +1135,32 @@ static int gv_feed(void *self, const hyq_reply *rep) {
 
 static int gv_report(void *self, hyq_report *out) {
     gv_t *s = (gv_t *)self;
-    double f = NAN;
-    if (!out) return HYQ_E_ARG;
+    size_t P;
+    double f = NAN, err = NAN;
+    if (!s || !out) return HYQ_E_ARG;
+    P = (size_t)s->P;
     if (s->phase == GV_FAILED) return s->status;
-    if (s->go->best(s->go->self, s->xb, &f) < 0) { memcpy(s->xb, s->x, (size_t)s->P * sizeof(double)); f = NAN; }
-    if (!isfinite(f)) f = s->have_E ? s->E_last : NAN;
+    if (s->phase == GV_DONE && s->have_best) { /* <H> measured at xb (B1) */
+        f = s->E_best;
+        err = s->shots == 0 ? 0.0 : sqrt(s->V_best > 0.0 ? s->V_best : 0.0);
+    } else { /* interim: the optimizer's best so far, never another point's energy or error */
+        size_t i;
+        int ok = s->go->best(s->go->self, s->xb, &f) >= 0;
+        for (i = 0; ok && i < P; ++i) ok = isfinite(s->xb[i]);
+        if (!ok) { memcpy(s->xb, s->x, P * sizeof(double)); f = NAN; }
+        if (s->have_E && memcmp(s->xE, s->xb, P * sizeof(double)) == 0) {
+            if (!isfinite(f)) f = s->E_last;
+            err = s->shots == 0 ? 0.0 : sqrt(s->V_last > 0.0 ? s->V_last : 0.0);
+        }
+        if (!isfinite(f)) f = NAN;
+    }
     s->vals[0] = f;
-    memcpy(s->vals + 1, s->xb, (size_t)s->P * sizeof(double));
+    memcpy(s->vals + 1, s->xb, P * sizeof(double));
     memset(&s->rep, 0, sizeof(s->rep));
     s->rep.converged = s->phase == GV_DONE;
     s->rep.flags = s->flags;
-    s->rep.nvalues = 1 + (size_t)s->P; s->rep.values = s->vals;
-    s->rep.error = s->have_E ? sqrt(s->V_last) : NAN;
+    s->rep.nvalues = 1 + P; s->rep.values = s->vals;
+    s->rep.error = err;
     s->rep.problem_size = s->rep.quantum_size = 1ULL << s->nq;
     *out = s->rep;
     return HYQ_OK;
@@ -1131,7 +1177,7 @@ static void gv_destroy(void *self) {
     if (s->owns && s->go && s->go->destroy) s->go->destroy(s->go->self);
     gr_eng_free(&s->e);
     free(s->x); free(s->grad); free(s->gvar); free(s->g); free(s->M); free(s->gout); free(s->gvout); free(s->xb);
-    free(s->traj); free(s->vals);
+    free(s->xE); free(s->traj); free(s->vals);
     free(s);
 }
 
@@ -1150,8 +1196,7 @@ hyq_alg *hyq_grad_vqe_new(const hyq_circuit *ansatz, const hyq_observable *H, hy
     const hyq_circuit *A;
     gv_t *s = NULL;
     size_t P;
-    const int owns = opts && opts->struct_size == sizeof(*opts) && opts->owns_grad_opt == 1;
-    if (!grad_opt || !grad_opt->ask || !grad_opt->tell || !grad_opt->best || !grad_opt->destroy) goto fail;
+    if (!grad_opt || grad_opt->abi != HYQ_ABI || !grad_opt->ask || !grad_opt->tell || !grad_opt->best || !grad_opt->destroy) goto fail;
     if (opts) { if (opts->struct_size != sizeof(*opts)) goto fail; o = *opts; } else hyq_grad_vqe_options_init(&o);
     if ((o.group_commuting != 0 && o.group_commuting != 1) || o.fold < 1 || o.fold % 2 == 0 || o.metric_kind < 0 ||
         o.metric_kind > 3 || o.overlap_mode < 1 || o.overlap_mode > 3 || !(isfinite(o.reg_lambda) && o.reg_lambda >= 1e-12) ||
@@ -1165,13 +1210,16 @@ hyq_alg *hyq_grad_vqe_new(const hyq_circuit *ansatz, const hyq_observable *H, hy
                     o.metric_shots ? o.metric_shots : o.shots_per_group) < 0) goto fail;
     P = (size_t)A->nparams;
     s->x = (double *)calloc(P, sizeof(double)); s->grad = (double *)calloc(P, sizeof(double));
-    s->gvar = (double *)calloc(P, sizeof(double)); s->g = (double *)calloc(P * P, sizeof(double));
-    s->M = (double *)calloc(P * P, sizeof(double)); s->gout = (double *)calloc(P, sizeof(double));
+    s->gvar = (double *)calloc(P, sizeof(double)); s->gout = (double *)calloc(P, sizeof(double));
     s->gvout = (double *)calloc(P, sizeof(double)); s->xb = (double *)calloc(P, sizeof(double));
-    s->vals = (double *)calloc(P + 1, sizeof(double));
-    if (!s->x || !s->grad || !s->gvar || !s->g || !s->M || !s->gout || !s->gvout || !s->xb || !s->vals) goto fail;
+    s->xE = (double *)calloc(P, sizeof(double)); s->vals = (double *)calloc(P + 1, sizeof(double));
+    if (!s->x || !s->grad || !s->gvar || !s->gout || !s->gvout || !s->xb || !s->xE || !s->vals) goto fail;
+    if (o.metric_kind != HYQ_GRAD_METRIC_NONE) { /* M3: the P x P metric buffers only when a metric is requested */
+        s->g = (double *)hyq__gr_calloc2(P, P, sizeof(double)); s->M = (double *)hyq__gr_calloc2(P, P, sizeof(double));
+        if (!s->g || !s->M) goto fail;
+    }
     s->go = grad_opt; s->owns = o.owns_grad_opt; s->nq = A->nqubits; s->P = A->nparams;
-    s->metric = o.metric_kind; s->lambda = o.reg_lambda; s->phase = GV_RUN;
+    s->metric = o.metric_kind; s->lambda = o.reg_lambda; s->phase = GV_RUN; s->shots = o.shots_per_group;
     s->base.abi = HYQ_ABI; s->base.self = s;
     s->base.next = gv_next; s->base.feed = gv_feed; s->base.report = gv_report; s->base.error = gv_error; s->base.destroy = gv_destroy;
     hyq_owned_circuit_destroy(own);
@@ -1179,8 +1227,7 @@ hyq_alg *hyq_grad_vqe_new(const hyq_circuit *ansatz, const hyq_observable *H, hy
 fail:
     if (s) { s->owns = 0; gv_destroy(s); }
     hyq_owned_circuit_destroy(own);
-    if (owns && grad_opt && grad_opt->destroy) grad_opt->destroy(grad_opt->self);
-    return NULL;
+    return NULL; /* M1: like opt_ext.h, a NULL return never destroys the caller's grad_opt */
 }
 
 int hyq_grad_vqe_trajectory(const hyq_alg *alg, size_t *nsteps_out, const double **energies_out) {

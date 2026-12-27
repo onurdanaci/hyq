@@ -109,7 +109,7 @@ test-asan:
 	@if [ -f tests/test_grad.c ]; then $(MAKE) test-grad-asan; fi
 
 clean:
-	rm -f $(ALG_OBJ) $(BUILD)/libhyq_alg.a $(BUILD)/test_vqls $(BUILD)/test_vqls_asan $(BUILD)/test_vqe_skqd $(BUILD)/test_vqe_skqd_asan $(BUILD)/test_rtqkls $(BUILD)/test_rtqkls_asan $(BUILD)/test_hhl $(BUILD)/test_hhl_asan $(BUILD)/test_qkernel $(BUILD)/test_qkernel_asan $(BUILD)/test_qaoa $(BUILD)/test_qaoa_asan $(BUILD)/test_shadows $(BUILD)/test_shadows_asan $(BUILD)/test_shadows_ubsan $(BUILD)/test_primitives $(BUILD)/test_primitives_asan $(BUILD)/test_primitives_ubsan $(BUILD)/test_ansatz $(BUILD)/test_ansatz_asan $(BUILD)/test_ansatz_ubsan $(BUILD)/test_excited $(BUILD)/test_excited_asan $(BUILD)/test_excited_ubsan $(BUILD)/test_adaptive $(BUILD)/test_adaptive_asan $(BUILD)/test_adaptive_ubsan
+	rm -f $(ALG_OBJ) $(BUILD)/libhyq_alg.a $(BUILD)/test_vqls $(BUILD)/test_vqls_asan $(BUILD)/test_vqe_skqd $(BUILD)/test_vqe_skqd_asan $(BUILD)/test_rtqkls $(BUILD)/test_rtqkls_asan $(BUILD)/test_hhl $(BUILD)/test_hhl_asan $(BUILD)/test_qkernel $(BUILD)/test_qkernel_asan $(BUILD)/test_qaoa $(BUILD)/test_qaoa_asan $(BUILD)/test_shadows $(BUILD)/test_shadows_asan $(BUILD)/test_shadows_ubsan $(BUILD)/test_primitives $(BUILD)/test_primitives_asan $(BUILD)/test_primitives_ubsan $(BUILD)/test_ansatz $(BUILD)/test_ansatz_asan $(BUILD)/test_ansatz_ubsan $(BUILD)/test_excited $(BUILD)/test_excited_asan $(BUILD)/test_excited_ubsan $(BUILD)/test_adaptive $(BUILD)/test_adaptive_asan $(BUILD)/test_adaptive_ubsan $(BUILD)/test_grad $(BUILD)/test_grad_asan $(BUILD)/test_grad_ubsan
 
 # r022a: shadows kill gate (reference statevector oracle); -ubsan for hosts without ASan (Air, Trap #23)
 test-shadows:
