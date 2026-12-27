@@ -332,3 +332,6 @@
 - [20261227T142902Z-laptop-02-qising-embed-py-laptop02](20261227T142902Z-laptop-02-qising-embed-py-laptop02/CONTEXT.md) - laptop-02 (r024d-ising-embed-py-dwave): qising-embed-py-laptop02 [183.538s] (pass)
 - [20261227T142904Z-local-qising-embed-py-air](20261227T142904Z-local-qising-embed-py-air/CONTEXT.md) - local (r024d-ising-embed-py-dwave): qising-embed-py-air [119.44s] (pass)
 - [20261227T143533Z-laptop-01-qising-embed-py-laptop01](20261227T143533Z-laptop-01-qising-embed-py-laptop01/CONTEXT.md) - laptop-01 (r024d-ising-embed-py-dwave): qising-embed-py-laptop01 [386.572s] (pass)
+- [20261227T145322Z-laptop-01-qising-cuda-laptop01](20261227T145322Z-laptop-01-qising-cuda-laptop01/CONTEXT.md) - laptop-01 (r024c-ising-cuda-kernels): qising-cuda-laptop01 [925.365s] (pass)
+- [20261227T145324Z-laptop-02-qising-cuda-stub-laptop02](20261227T145324Z-laptop-02-qising-cuda-stub-laptop02/CONTEXT.md) - laptop-02 (r024c-ising-cuda-kernels): qising-cuda-stub-laptop02 [104.399s] (pass)
+- [20261227T145326Z-local-qising-cuda-stub-air](20261227T145326Z-local-qising-cuda-stub-air/CONTEXT.md) - local (r024c-ising-cuda-kernels): qising-cuda-stub-air [113.176s] (pass)

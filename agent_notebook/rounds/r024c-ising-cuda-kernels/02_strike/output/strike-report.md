@@ -135,3 +135,42 @@ Pass.
 - **PT noise floor.** TVD measures about 0.014–0.02 at 300k samples. In quick mode (3000 samples, under the sanitizers) TVD was 0.118, and the gate is waived there. The run checks memory safety only, not the distribution.
 - **Max-Cut timing** comes from a 3050 Ti Laptop on battery or AC, as found. There is no comparison against the published Gset G1 optimum (11624), and no other GPUs were tested.
 - **Not run:** the ALICE and DelftBlue GPU partitions (not used without the owner's permission) and the `snellius` cluster (forbidden).
+
+## Audit #1 response (Carbon `b88ab0f`: RA-C1–C4 BLOCKER, RA-C5–C7 MEDIUM, RA-C8–C9 NB): fixed at `0f478de`
+
+All nine findings are accepted and fixed. Carbon's `polemos_r024c.c` was run unmodified apart from P7.5 `reads = 500k`, as the re-strike gate asks:
+- **Air** stub + UBSan: **2/2**, previously 0/2.
+- **laptop-01** sm_86: **17/17**, previously 9/8.
+
+| ID | Fix | Probe after |
+|---|---|---|
+| RA-C1 | CUDA_PT now runs on the CPU samplers' FP64 exponent window, [−960, 960]: the model is shifted by a power of two only when its largest coefficient leaves the window. The β ladder is geometric in log2 space, and each replica's β is a (mantissa, exponent) pair. Pairs cover the calibration (`pb_inv` replaces `log(2)/d`) and the neighbour differences used by swaps (β_k − β_{k+1} = dm·2^de). The kernels form βΔE as `ldexp(m·ΔE, e)`, which can be 0, finite or +Inf, but never NaN. The `E_NUMERIC` "ladder not finite" exit is gone. **Flips are heat-bath (Glauber), p = 1/(1 + e^{βΔE}), replacing Metropolis.** With Metropolis, an underflowed βΔE = 0 accepts every flip, so the chain alternates between s and −s: P3a gave TVD 0.0316 once the scale bug was fixed. Heat-bath gives ½ there (the uniform limit) and 0 at +Inf. On a color class, which is an independent set, it is an exact Gibbs update. | P2a/P2b TVD 0.0098, P2c exact, P3a TVD 0.0078, P3b 1000/1000 in the doublet |
+| RA-C2 | SAMPLE_DIST clamps C ≤ reads, as the CPU PT does. The guard is now `Rt > INT32_MAX / C ∨ n > INT32_MAX / (C·Rt)`, checked by division before any product. | P4 `E_UNSUPPORTED` |
+| RA-C3 | The presolve path no longer short-circuits `nr == 0` around a CUDA backend. `qisingi_gpu_sample` validates the backend and mode, device presence (`cudaGetDeviceCount`) and the VRAM budget of the per-read state before returning on an empty model, and the stub always returns `E_UNSUPPORTED`. Binary least squares forces presolve, so P1b is covered too. | P1a/P1b `E_UNSUPPORTED` (Air), P1c `E_MEMORY` (sm_86) |
+| RA-C4 | `load_factored` takes its power of two from the hollow couplers only: off-diagonal M_pq·w_a·w_b, and M_pp·w_a·w_b with a ≠ b (two largest \|w\|). When no hollow coupler exists, M and Diag are zeroed, so J = 0 exactly, as `load_model` sees it. Otherwise the self-terms are kept within 2^100 of the scale, so FP32 never overflows while cancelling them. | P5: explicit and factored both status 0, rel 0 |
+| RA-C5 | `load_model(window = true)` gives CUDA_PT and the host FP64 polish (explicit SB too) the same window. Only FP32 SB keeps the [0.5, 1) normalization. | P6a CUDA_PT 16/16, P6b CUDA_DSB + polish 16/16 |
+| RA-C6 | Every host staging buffer of an async copy (`tv`, `th`, `tw`, `td`, `hx` in `run_sb`; `tinv`, `tmap`, `inf`, `acc` and the β pairs in `run_pt`) is declared before `Session S`, so it outlives the destructor's stream synchronize on every early exit. | static fix; memcheck clean (see fleet) |
+| RA-C7 | `test_gauge` runs with `greedy_polish = 0` (pure GPU dynamics). Each trial also asserts that 64 infinite-temperature CPU_SA reads stay above the exact ground state. | P7.2 pass; 3 new gates |
+| RA-C8 | Root `test-qising` forwards `USE_CUDA`. The Makefile comment now states that `make qising` builds libqising and that `all` stays libhyq-only (the firewall), and that the sanitizer variants always link the stub. | — |
+| RA-C9 | HUBO on CUDA backends now runs in OPTIMIZE via the existing quadratized path. SAMPLE_DIST still returns `E_UNSUPPORTED`, because CUDA_PT has no native k-local energy. The factored-M transpose lookup uses `std::lower_bound` on the sorted rows. | 2 new gates |
+
+**New regression gates in `test_ising_cuda.c` (`test_audit1`), mirroring the probe settings:**
+- Stub: 7 → 11. RA-C3 presolve and binary LS; RA-C9 HUBO OPTIMIZE and SAMPLE_DIST.
+- CUDA: 42 → 53. RA-C3 VRAM limit and exact presolved solve; RA-C9 cubic HUBO reaching its ground state −1.75; RA-C1 uniform and cold limits; RA-C2; RA-C4 explicit and factored; RA-C5 PT + polish and DSB + polish.
+- Each probe scenario fails on the old code (Carbon's measurements above), and every gate passes at `0f478de`.
+
+**What changed in measured behaviour:**
+- **PT N=12 SAMPLE_DIST** (kill gate 3): TVD 0.0140 over 300k samples, against 0.0137 with Metropolis. Flip acceptance is 0.355; heat-bath accepts less often than Metropolis by design.
+- **P7.5:** TVD 0.0125 at 500k reads.
+- **Unchanged:** BSB, DSB and the linear solve (factored = explicit, 12 and 21 steps).
+- **Multi-scale without polish:** in P6, CUDA_PT gets 7/16 ground hits with polish off. Its auto-calibrated ladder resolves the 1e200 scale and treats the 1e-130 field as noise. That is a sampling-temperature property, not a flush: the field now survives in FP64 and the polish uses it. The regression gate therefore runs with polish on, as Carbon's P6 does.
+
+**Fleet at `0f478de`:**
+- `20261227T145322Z-laptop-01-qising-cuda-laptop01` passes:
+  - CUDA 53/0.
+  - compute-sanitizer memcheck: 0 errors, 0 leaks (QUICK mode, 49 gates).
+  - racecheck: 0 hazards.
+  - libhyq + libqising coexistence: 12/12 and 12/12.
+  - Stub plus UBSan/ASan; boundaries.
+- `20261227T145324Z-laptop-02-qising-cuda-stub-laptop02` and `20261227T145326Z-local-qising-cuda-stub-air` pass (stub 11/0; ASan on laptop-02; UBSan, header-check and boundaries on Air).
+- Static checks: 43 exports, all `qising_*`; check_boundaries passes; links 0 broken.

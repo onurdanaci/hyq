@@ -1,4 +1,21 @@
-pass: r024c kill gates 1–7 met on laptop-01 (RTX 3050 Ti, sm_86) at 726dc60, re-verified at d017324.
+pass: r024c Carbon AUDIT #1 (RA-C1..C4 BLOCKER, RA-C5..C7 MEDIUM, RA-C8..C9 NB) fixed at 0f478de.
+
+- **Carbon's polemos_r024c.c** (P7.5 at 500k reads, per the gate): Air stub + UBSan 2/2 (was 0/2); laptop-01 sm_86 17/17 (was 9/8).
+- **Fixes:**
+  - CUDA_PT runs on the FP64 [-960, 960] window, with a log2-space β ladder as (mantissa, exponent) pairs and heat-bath flips: no Inf/NaN/E_NUMERIC, and βΔE → 0 is the uniform limit.
+  - Division-based n·C·Rt guard, plus C ≤ reads.
+  - CUDA backends check the device, options and VRAM on presolve-emptied models.
+  - Factored scale is taken from the hollow couplers; the FP64 window applies to polish.
+  - Host staging buffers outlive the Session.
+  - Gauge test runs with polish 0 and a random control; HUBO OPTIMIZE runs on CUDA; test-qising forwards USE_CUDA; lower_bound lookup.
+- **Gates:** test_ising_cuda 53/0 on CUDA (+11 audit regressions, +3 gauge controls), 11/0 on the stub; core 542/0, solvers 266/0, embed 47/0.
+  - memcheck 0 errors / 0 leaks; racecheck 0 hazards; coexistence pass.
+  - PT N=12 TVD 0.0140; linsolve factored = explicit (12 and 21 steps).
+- **Fleet:** 20261227T145322Z-laptop-01-qising-cuda-laptop01, 20261227T145324Z-laptop-02-qising-cuda-stub-laptop02 and 20261227T145326Z-local-qising-cuda-stub-air all pass.
+
+See strike-report.md, "Audit #1 response".
+
+Previous verdict (9473bd4, superseded by Carbon AUDIT #1 FAIL b88ab0f): r024c kill gates 1–7 met on laptop-01 (RTX 3050 Ti, sm_86) at 726dc60, re-verified at d017324.
 
 1. **Factored vs explicit parity:** FP32 max 1.19e-6 (< 1e-5); FP64 max 2.1e-15 (< 1e-12); SPD and AᵀA, bSB and dSB.
 2. **Gauge invariance:** 3/3 trials × BSB and DSB equal the exact ground energy.

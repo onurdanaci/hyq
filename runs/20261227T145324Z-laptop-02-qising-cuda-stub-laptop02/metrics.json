@@ -1,0 +1,10 @@
+{
+  "run_id": "20261227T145324Z-laptop-02-qising-cuda-stub-laptop02",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r024c-ising-cuda-kernels",
+  "commit": "0f478de",
+  "exit_code": 0,
+  "elapsed_seconds": 104.399,
+  "command": "caffeinate -dimsu -t 1800 & CP=$!; trap \"kill $CP\" EXIT; step(){ n=$1; shift; \"$@\" > /tmp/q024c_$n.log 2>&1; rc=$?; grep -aE \"passed|DIGEST|exports-check|header-check|extra-symbols|^pass|SUMMARY|LEAK|linsolve|Max-Cut|maxcut|TVD|parity|VRAM|coexist\" /tmp/q024c_$n.log | sed \"s/^/[$n] /\"; [ $rc -eq 0 ] || { echo \"[$n] FAILED rc=$rc\"; tail -25 /tmp/q024c_$n.log; exit $rc; }; }; step clean make -s -C ising clean; step test make -C ising test; step asan make -C ising test-asan"
+}
