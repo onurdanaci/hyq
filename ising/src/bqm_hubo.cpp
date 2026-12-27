@@ -179,18 +179,33 @@ int32_t bqm_from_canonical(qising_context_t *ctx, int32_t n, int32_t vartype, st
     return QISING_OK;
 }
 
+// Energies are summed in units of 2^e, max(|c|, |E_0|) = f 2^e, and scaled
+// back once: exact (power of two), so a partial sum can overflow only when
+// the energy itself does (-1e308 - 1e308 + 1e308 stays -1e308), and the
+// result is +-Inf exactly when the true energy exceeds the FP64 range.
+namespace {
+int energy_exp(double max_abs, double offset) {
+    const double m = std::max(max_abs, std::fabs(offset));
+    int e = 0;
+    if (m > 0.0 && std::isfinite(m)) (void)std::frexp(m, &e);
+    return e;
+}
+}  // namespace
+
 double bqm_energy_spins(const qising_bqm_t *b, const int8_t *s) {
+    const int ex = energy_exp(b->max_abs, b->offset);
     KSum e;
-    e.add(b->offset);
-    for (int32_t i = 0; i < b->n; ++i) e.add(b->h[(size_t)i] * (double)s[i]);
+    e.add(std::ldexp(b->offset, -ex));
+    for (int32_t i = 0; i < b->n; ++i) e.add(std::ldexp(b->h[(size_t)i], -ex) * (double)s[i]);
     for (size_t k = 0; k < b->uval.size(); ++k)
-        e.add(b->uval[k] * (double)(s[b->urow[k]] * s[b->ucol[k]]));
-    return e.value();
+        e.add(std::ldexp(b->uval[k], -ex) * (double)(s[b->urow[k]] * s[b->ucol[k]]));
+    return std::ldexp(e.value(), ex);
 }
 
 double hubo_energy_spins(const qising_hubo_t *hb, const int8_t *s) {
+    const int ex = energy_exp(hb->max_abs, hb->offset);
     KSum e;
-    e.add(hb->offset);
+    e.add(std::ldexp(hb->offset, -ex));
     size_t nt = hb->coef.size();
     for (size_t t = 0; t < nt; ++t) {
         double p = 1.0;
@@ -205,9 +220,9 @@ double hubo_energy_spins(const qising_hubo_t *hb, const int8_t *s) {
                 p *= (double)v;
             }
         }
-        e.add(hb->coef[t] * p);
+        e.add(std::ldexp(hb->coef[t], -ex) * p);
     }
-    return e.value();
+    return std::ldexp(e.value(), ex);
 }
 
 }  // namespace qisingi
@@ -451,7 +466,7 @@ QISING_EXPORT int32_t qising_bqm_eval_energy(const qising_bqm_t *bqm, int32_t va
     int32_t st = sample_to_spins(bqm->n, vartype, sample, s);
     if (st != QISING_OK) return st;
     *energy_out = bqm_energy_spins(bqm, s.data());
-    return QISING_OK;
+    return is_finite(*energy_out) ? QISING_OK : QISING_E_NUMERIC;  // energy overflows FP64
     QISING_CATCH(nullptr)
 }
 
@@ -494,8 +509,13 @@ QISING_EXPORT int32_t qising_bqm_export_qubo(const qising_bqm_t *bqm, double *q_
         lin[(size_t)bqm->urow[k]].add(-2.0 * jv);
         lin[(size_t)bqm->ucol[k]].add(-2.0 * jv);
         off.add(jv);
-        if (q) q[k] = 4.0 * jv;
+        if (!is_finite(4.0 * jv)) return QISING_E_NUMERIC;  // binary coefficient overflows
     }
+    for (int32_t i = 0; i < bqm->n; ++i)
+        if (!is_finite(lin[(size_t)i].value())) return QISING_E_NUMERIC;
+    if (!is_finite(off.value())) return QISING_E_NUMERIC;
+    if (q)
+        for (size_t k = 0; k < bqm->uval.size(); ++k) q[k] = 4.0 * bqm->uval[k];
     if (q_linear)
         for (int32_t i = 0; i < bqm->n; ++i) q_linear[i] = lin[(size_t)i].value();
     if (row) std::copy(bqm->urow.begin(), bqm->urow.end(), row);
@@ -603,7 +623,7 @@ QISING_EXPORT int32_t qising_hubo_eval_energy(const qising_hubo_t *hubo, int32_t
     int32_t st = sample_to_spins(hubo->n, vartype, sample, s);
     if (st != QISING_OK) return st;
     *energy_out = hubo_energy_spins(hubo, s.data());
-    return QISING_OK;
+    return is_finite(*energy_out) ? QISING_OK : QISING_E_NUMERIC;  // energy overflows FP64
     QISING_CATCH(nullptr)
 }
 

@@ -9,6 +9,7 @@
 #include "qising_internal.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
@@ -28,15 +29,41 @@ enum : uint64_t { TAG_CAL = 1, TAG_SA = 2, TAG_SA_DIST = 3, TAG_TABU = 4, TAG_SQ
 
 // ---- energy models -------------------------------------------------------------------
 // Spins are int8 +-1; F is a per-configuration local-field cache (BQM only).
+// The dynamics run on a copy scaled by 2^-e, where max(|h|, |J|) = f 2^e and
+// f in [0.5, 1): exact (power of two), so every Metropolis / tabu decision
+// is the one of the unscaled model, but fields and energy differences stay
+// finite and normal for 1e308 and subnormal models alike. Temperatures and
+// transverse fields are mapped into these units by the driver. energy() is
+// the offset-free scaled energy used for internal comparisons only; the
+// reported energies are recomputed on the caller's model.
+inline int scale_exp(double m) {
+    int e = 0;
+    if (m > 0.0 && std::isfinite(m)) (void)std::frexp(m, &e);
+    return e;
+}
+
 struct BqmModel {
     const qising_bqm_t *b;
+    int e = 0;
+    std::vector<double> h, cv, uv;
+    double mx = 0.0;
+    explicit BqmModel(const qising_bqm_t *bb) : b(bb), e(scale_exp(bb->max_abs)) {
+        h.resize(b->h.size());
+        cv.resize(b->cv.size());
+        uv.resize(b->uval.size());
+        for (size_t i = 0; i < h.size(); ++i) h[i] = std::ldexp(b->h[i], -e);
+        for (size_t k = 0; k < cv.size(); ++k) cv[k] = std::ldexp(b->cv[k], -e);
+        for (size_t k = 0; k < uv.size(); ++k) uv[k] = std::ldexp(b->uval[k], -e);
+        mx = std::ldexp(b->max_abs, -e);
+    }
     int32_t n() const { return b->n; }
-    double scale() const { return b->max_abs; }
+    int exp2() const { return e; }
+    double scale() const { return mx; }
     void init(const int8_t *s, double *F) const {
         for (int32_t i = 0; i < b->n; ++i) {
-            double f = b->h[(size_t)i];
+            double f = h[(size_t)i];
             for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k)
-                f += b->cv[(size_t)k] * (double)s[b->ci[(size_t)k]];
+                f += cv[(size_t)k] * (double)s[b->ci[(size_t)k]];
             F[i] = f;  // F_i = h_i + sum_l J_il s_l
         }
     }
@@ -44,22 +71,36 @@ struct BqmModel {
     void flip(int8_t *s, double *F, int32_t i) const {  // O(deg) local-field update
         s[i] = (int8_t)-s[i];
         const double t = 2.0 * (double)s[i];
-        for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k) F[b->ci[(size_t)k]] += t * b->cv[(size_t)k];
+        for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k) F[b->ci[(size_t)k]] += t * cv[(size_t)k];
     }
-    double energy(const int8_t *s) const { return bqm_energy_spins(b, s); }
+    double energy(const int8_t *s) const {
+        KSum en;
+        for (int32_t i = 0; i < b->n; ++i) en.add(h[(size_t)i] * (double)s[i]);
+        for (size_t k = 0; k < uv.size(); ++k) en.add(uv[k] * (double)(s[b->urow[k]] * s[b->ucol[k]]));
+        return en.value();
+    }
 };
 
 // Native k-local hypergraph model (no quadratization): used in SAMPLE_DIST.
 struct HuboModel {
     const qising_hubo_t *hb;
+    int e = 0;
+    std::vector<double> coef;
+    double mx = 0.0;
+    explicit HuboModel(const qising_hubo_t *h) : hb(h), e(scale_exp(h->max_abs)) {
+        coef.resize(hb->coef.size());
+        for (size_t t = 0; t < coef.size(); ++t) coef[t] = std::ldexp(hb->coef[t], -e);
+        mx = std::ldexp(hb->max_abs, -e);
+    }
     int32_t n() const { return hb->n; }
-    double scale() const { return hb->max_abs; }
+    int exp2() const { return e; }
+    double scale() const { return mx; }
     void init(const int8_t *, double *) const {}
     double delta(const int8_t *s, const double *, int32_t i) const {
         double d = 0.0;
         for (int64_t a = hb->inc_ptr[(size_t)i]; a < hb->inc_ptr[(size_t)i + 1]; ++a) {
             const size_t t = (size_t)hb->inc_term[(size_t)a];
-            const double c = hb->coef[t];
+            const double c = coef[t];
             if (hb->vartype == QISING_VARTYPE_SPIN) {
                 double p = 1.0;
                 for (int64_t k = hb->tp[t]; k < hb->tp[t + 1]; ++k) p *= (double)s[hb->tv[(size_t)k]];
@@ -79,7 +120,25 @@ struct HuboModel {
         return d;
     }
     void flip(int8_t *s, double *, int32_t i) const { s[i] = (int8_t)-s[i]; }
-    double energy(const int8_t *s) const { return hubo_energy_spins(hb, s); }
+    double energy(const int8_t *s) const {
+        KSum en;
+        for (size_t t = 0; t < coef.size(); ++t) {
+            double p = 1.0;
+            for (int64_t k = hb->tp[t]; k < hb->tp[t + 1]; ++k) {
+                const int8_t v = s[hb->tv[(size_t)k]];
+                if (hb->vartype == QISING_VARTYPE_BINARY) {
+                    if (v < 0) {
+                        p = 0.0;
+                        break;
+                    }
+                } else {
+                    p *= (double)v;
+                }
+            }
+            en.add(coef[t] * p);
+        }
+        return en.value();
+    }
 };
 
 struct Plan {
@@ -157,6 +216,21 @@ void calibrate(const Model &m, uint64_t seed, double &bmin, double &bmax) {
     if (bmin > bmax) std::swap(bmin, bmax);
 }
 
+// Geometric ladder bmin (f = 0) .. bmax (f = 1); log space only when the
+// ratio overflows (e.g. beta_min = 1e-200, beta_max = 1e200).
+inline double ladder(double bmin, double bmax, double f) {
+    const double ratio = bmax / bmin;
+    if (std::isfinite(ratio)) return bmin * std::pow(ratio, f);
+    return std::exp(std::log(bmin) + f * (std::log(bmax) - std::log(bmin)));
+}
+
+// beta in caller units -> model units (x 2^e), clamped to a finite value so
+// that beta * gamma and beta * dE never form Inf * 0.
+inline double beta_units(double beta, int e) {
+    const double b = std::ldexp(beta, e);
+    return std::isfinite(b) ? b : DBL_MAX;
+}
+
 template <class Model>
 inline bool metropolis(const Model &m, int8_t *s, double *F, int32_t i, double beta, Rng &rng) {
     double d = m.delta(s, F, i);
@@ -196,9 +270,8 @@ void sa_read(const Model &m, const Plan &p, double bmin, double bmax, uint64_t r
     for (int32_t i = 0; i < n; ++i) s[(size_t)i] = rng.spin();
     m.init(s.data(), F.data());
     const int32_t K = p.o.num_sweeps;
-    const double ratio = bmax / bmin;
     for (int32_t k = 0; k < K; ++k) {
-        double beta = K == 1 ? bmax : bmin * std::pow(ratio, (double)k / (double)(K - 1));
+        double beta = K == 1 ? bmax : ladder(bmin, bmax, (double)k / (double)(K - 1));
         for (int32_t i = 0; i < n; ++i) a.acc += metropolis(m, s.data(), F.data(), i, beta, rng);
         a.att += (uint64_t)n;
     }
@@ -314,7 +387,7 @@ struct Pimc {
             return;
         }
         const double bp = beta / (double)P;
-        const double x = beta * gamma / (double)P;
+        const double x = gamma > 0.0 ? beta * gamma / (double)P : 0.0;
         const double pb = 2.0 / (std::exp(2.0 * x) + 1.0);  // exp overflow -> 0
         for (int32_t i = 0; i < n; ++i) {
             int32_t t0 = -1;
@@ -407,13 +480,18 @@ int32_t run_cpu(qising_context_t *ctx, const Model &m, const Plan &p, int8_t *sp
         return fail(ctx, QISING_E_UNSUPPORTED, "qising: CPU_TABU is an optimizer; SAMPLE_DIST needs CPU_SA or CPU_SQA_PIMC");
     Plan q = p;
     if (dist) q.o.greedy_polish = 0;  // mode-gated: never polish distribution samples
-    double bmin = o.beta_min, bmax = o.beta_max;
+    // temperatures and transverse fields in the scaled model units (exact)
+    const int ex = m.exp2();
+    q.o.beta = beta_units(o.beta, ex);
+    q.o.gamma = std::ldexp(o.gamma, -ex);
+    double bmin = o.beta_min > 0.0 ? beta_units(o.beta_min, ex) : 0.0;
+    double bmax = o.beta_max > 0.0 ? beta_units(o.beta_max, ex) : 0.0;
     if (!dist && (o.backend == QISING_BACKEND_CPU_SA || o.backend == QISING_BACKEND_CPU_SQA_PIMC) &&
         (!(bmin > 0.0) || !(bmax > 0.0)))
         calibrate(m, o.seed, bmin, bmax);
-    double g0 = o.gamma_start > 0.0 ? o.gamma_start : 2.0 * m.scale();
+    double g0 = o.gamma_start > 0.0 ? std::ldexp(o.gamma_start, -ex) : 2.0 * m.scale();
     if (!(g0 > 0.0)) g0 = 1.0;
-    const double g1 = o.gamma_end;
+    const double g1 = std::ldexp(o.gamma_end, -ex);
     // work units: reads (OPTIMIZE) or chains (SAMPLE_DIST)
     uint64_t units = R;
     if (dist) {
@@ -488,7 +566,7 @@ int32_t run_tabu(qising_context_t *ctx, const BqmModel &m, const Plan &p, int8_t
 }
 
 int32_t run_bqm_cpu(qising_context_t *ctx, const qising_bqm_t *b, const Plan &p, int8_t *spins, double *rate) {
-    BqmModel m{b};
+    BqmModel m(b);
     if (p.o.backend == QISING_BACKEND_CPU_TABU) {
         if (p.o.mode == QISING_MODE_SAMPLE_DIST)
             return fail(ctx, QISING_E_UNSUPPORTED, "qising: CPU_TABU is an optimizer; SAMPLE_DIST needs CPU_SA or CPU_SQA_PIMC");
@@ -617,7 +695,10 @@ QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_
         S->vars_fixed_presolve = 0;
         S->mean_accept_rate = rate;
     }
-    for (size_t r = 0; r < R; ++r) S->energies[r] = bqm_energy_spins(bqm, S->samples + r * (size_t)n);
+    for (size_t r = 0; r < R; ++r) {
+        S->energies[r] = bqm_energy_spins(bqm, S->samples + r * (size_t)n);
+        if (!is_finite(S->energies[r])) return fail(ctx, QISING_E_NUMERIC, "qising: sample energy overflows FP64");
+    }
     finish_set(S, bqm->vartype, o, t0);
     *out = S;
     g.s = nullptr;
@@ -646,7 +727,7 @@ QISING_EXPORT int32_t qising_sample_hubo(qising_context_t *ctx, const qising_hub
     qising_sampleset_t *S = g.s;
     const int32_t n = hubo->n;
     const size_t R = (size_t)o.num_reads;
-    HuboModel hm{hubo};
+    HuboModel hm(hubo);
     if (o.mode == QISING_MODE_SAMPLE_DIST) {
         // native k-local energy, no quadratization, no presolve, no polish
         double rate = 0.0;
@@ -686,7 +767,10 @@ QISING_EXPORT int32_t qising_sample_hubo(qising_context_t *ctx, const qising_hub
         }
         S->mean_accept_rate = inner->mean_accept_rate;
     }
-    for (size_t r = 0; r < R; ++r) S->energies[r] = hubo_energy_spins(hubo, S->samples + r * (size_t)n);
+    for (size_t r = 0; r < R; ++r) {
+        S->energies[r] = hubo_energy_spins(hubo, S->samples + r * (size_t)n);
+        if (!is_finite(S->energies[r])) return fail(ctx, QISING_E_NUMERIC, "qising: sample energy overflows FP64");
+    }
     finish_set(S, hubo->vartype, o, t0);
     *out = S;
     g.s = nullptr;

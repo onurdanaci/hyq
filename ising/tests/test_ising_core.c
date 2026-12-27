@@ -655,6 +655,405 @@ static void test_qpbo(qising_context_t *ctx) {
     }
 }
 
+/* ---- Carbon r024a audit regressions (BLOCKER-1/2, MEDIUM-1) -------------------------- */
+/* integer model scaled by 2^k (exact): every energy is exactly representable */
+static void raw_int(Raw *q, int n, int m, int big) {
+    int k;
+    memset(q, 0, sizeof *q);
+    q->n = n;
+    q->m = m;
+    for (k = 0; k < n; ++k) q->h[k] = (double)(t_int(21) - 10);
+    for (k = 0; k < m; ++k) {
+        int a = t_int(n), b = t_int(n);
+        if (a == b) b = (a + 1) % n;
+        q->r[k] = a;
+        q->c[k] = b;
+        q->v[k] = (double)(t_int(21) - 10);
+    }
+    if (big) q->h[t_int(n)] = (t_next() >> 63) ? 0x1p50 : -0x1p50; /* ~1e15 field next to O(1)-O(10) terms */
+}
+static void raw_scale(Raw *q, int k) {
+    int i;
+    for (i = 0; i < q->n; ++i) q->h[i] = ldexp(q->h[i], k);
+    for (i = 0; i < q->m; ++i) q->v[i] = ldexp(q->v[i], k);
+    q->off = ldexp(q->off, k);
+}
+/* exact persistency check: min over states consistent with fx == global min */
+static int persistent_exact(const Raw *q, const int8_t *fx) {
+    int8_t s[64];
+    double emin = INFINITY, cmin = INFINITY;
+    uint32_t x;
+    int i;
+    for (x = 0; x < (1u << q->n); ++x) {
+        double e;
+        int ok = 1;
+        idx_to_spins(q->n, x, s);
+        e = raw_energy(q, s);
+        if (e < emin) emin = e;
+        for (i = 0; i < q->n; ++i)
+            if (fx[i] && s[i] != fx[i]) ok = 0;
+        if (ok && e < cmin) cmin = e;
+    }
+    return cmin == emin;
+}
+
+static void test_audit_r024a(qising_context_t *ctx) {
+    int trial, i, bad_sub = 0, bad_big = 0, same_sub = 1, fixed_big = 0;
+    /* BLOCKER-1a: Carbon's subnormal instance, ground state (-1,-1) at -14e-320 */
+    {
+        double h[2] = {10e-320, -1e-320}, j[1] = {-5e-320};
+        int32_t r[1] = {0}, c[1] = {1};
+        qising_bqm_t *b = NULL;
+        int8_t fx[2];
+        int32_t nf = -1;
+        double e;
+        qising_bqm_create_ising_coo(ctx, 2, h, 1, r, c, j, 0.0, &b);
+        CHECK(qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL) == QISING_OK && fx[0] != 1 && fx[1] != 1,
+              "subnormal QPBO keeps the ground state (fx = %d %d)", fx[0], fx[1]);
+        e = sample_min(ctx, b, QISING_BACKEND_CPU_SA, 4, 50, 1, 1, NULL, NULL);
+        CHECK(e < 0.0 && fabs(e - (-10e-320 + 1e-320 - 5e-320)) <= 4e-323, "subnormal presolved SA optimum %g", e);
+        qising_bqm_destroy(b);
+    }
+    /* BLOCKER-1a: integer models at 2^-1070 (subnormal, exact) fix exactly what the integer model fixes */
+    for (trial = 0; trial < 150; ++trial) {
+        Raw q, qs;
+        qising_bqm_t *b, *bs;
+        int8_t fx[64], fs[64];
+        int32_t nf = 0, nfs = 0;
+        raw_int(&q, 6 + trial % 6, 4 + trial % 9, 0);
+        if (trial % 3 == 0)
+            for (i = 0; i < q.n; i += 2) q.h[i] *= 8.0;
+        qs = q;
+        raw_scale(&qs, -1070);
+        b = raw_make(ctx, &q);
+        bs = raw_make(ctx, &qs);
+        qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL);
+        qising_bqm_presolve_qpbo(ctx, bs, fs, &nfs, NULL, NULL);
+        if (nf != nfs || memcmp(fx, fs, (size_t)q.n) != 0) same_sub = 0;
+        if (!persistent_exact(&q, fx)) ++bad_sub;
+        qising_bqm_destroy(b);
+        qising_bqm_destroy(bs);
+    }
+    CHECK(same_sub && bad_sub == 0, "subnormal QPBO == integer QPBO and persistent (%d violations)", bad_sub);
+    /* BLOCKER-1b: Carbon's multi-scale instance and 400 random 2^50-field models */
+    {
+        Raw q;
+        int8_t fx[64];
+        int32_t nf = 0;
+        qising_bqm_t *b;
+        memset(&q, 0, sizeof q);
+        q.n = 5;
+        q.h[0] = 1e15;
+        q.h[1] = -20;
+        q.h[2] = q.h[3] = q.h[4] = 100;
+        q.m = 3;
+        for (i = 0; i < 3; ++i) {
+            q.r[i] = 1;
+            q.c[i] = 2 + i;
+            q.v[i] = -10;
+        }
+        b = raw_make(ctx, &q);
+        qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL);
+        CHECK(persistent_exact(&q, fx), "Carbon multi-scale instance persistent (fx1 = %d)", fx[1]);
+        qising_bqm_destroy(b);
+    }
+    for (trial = 0; trial < 400; ++trial) {
+        Raw q;
+        int8_t fx[64];
+        int32_t nf = 0;
+        qising_bqm_t *b;
+        raw_int(&q, 6 + trial % 7, 5 + trial % 11, 1);
+        b = raw_make(ctx, &q);
+        qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL);
+        fixed_big += nf;
+        if (!persistent_exact(&q, fx)) ++bad_big;
+        qising_bqm_destroy(b);
+    }
+    CHECK(bad_big == 0 && fixed_big > 400, "2^50-field models: %d persistency violations, %d fixed", bad_big, fixed_big);
+    /* BLOCKER-2: overflow is reported, finite energies stay finite */
+    {
+        double h[2] = {1e308, 1e308}, j[1] = {1e308}, e = 0.0, q[2], qq[1], off;
+        int32_t r[1] = {0}, c[1] = {1}, qr[1], qc[1];
+        int8_t pp[2] = {1, 1}, mm[2] = {-1, -1};
+        qising_bqm_t *b = NULL;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        CHECK(qising_bqm_create_ising_coo(ctx, 2, h, 1, r, c, j, 0.0, &b) == QISING_OK, "1e308 model");
+        CHECK(qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, pp, &e) == QISING_E_NUMERIC, "E(+,+) = 3e308 overflows");
+        CHECK(qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, mm, &e) == QISING_OK && e == -1e308, "E(-,-) = -1e308 exact (%g)", e);
+        CHECK(qising_bqm_export_qubo(b, q, qr, qc, qq, &off) == QISING_E_NUMERIC, "export_qubo 2e308 -> E_NUMERIC");
+        qising_sample_options_init(&o);
+        o.num_reads = 6;
+        o.num_sweeps = 30;
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss && ss->min_energy == -1e308, "1e308 SA optimum finite");
+        for (i = 0; ss && i < ss->num_reads; ++i) CHECK(isfinite(ss->energies[i]), "finite read energy");
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(b);
+    }
+    {
+        int64_t tp[3] = {0, 2, 4};
+        int32_t tv[4] = {0, 1, 1, 2};
+        double co[2] = {1e308, 1e308}, e = 0.0;
+        int8_t on[3] = {1, 1, 1}, off3[3] = {0, 1, 0};
+        qising_hubo_t *hb = NULL;
+        CHECK(qising_hubo_create(ctx, 3, QISING_VARTYPE_BINARY, 2, tp, tv, co, 0.0, &hb) == QISING_OK, "1e308 HUBO");
+        CHECK(qising_hubo_eval_energy(hb, QISING_VARTYPE_BINARY, on, &e) == QISING_E_NUMERIC, "HUBO 2e308 overflows");
+        CHECK(qising_hubo_eval_energy(hb, QISING_VARTYPE_BINARY, off3, &e) == QISING_OK && e == 0.0, "HUBO finite state");
+        qising_hubo_destroy(hb);
+    }
+    /* BLOCKER-2: subnormal auto-calibration and overflowing beta ratio */
+    {
+        int be;
+        for (be = 0; be < 3; ++be) {
+            const int backs[3] = {QISING_BACKEND_CPU_SA, QISING_BACKEND_CPU_TABU, QISING_BACKEND_CPU_SQA_PIMC};
+            Raw q, qs;
+            qising_bqm_t *b, *bs;
+            qising_sampleset_t *s1 = NULL, *s2 = NULL;
+            qising_sample_options_t o;
+            int same = 1;
+            raw_int(&q, 12, 20, 0);
+            qs = q;
+            raw_scale(&qs, -1070);
+            b = raw_make(ctx, &q);
+            bs = raw_make(ctx, &qs);
+            qising_sample_options_init(&o);
+            o.backend = backs[be];
+            o.num_reads = 4;
+            o.num_sweeps = 200;
+            o.trotter_slices = 8;
+            o.seed = 5;
+            qising_sample_bqm(ctx, b, &o, &s1);
+            qising_sample_bqm(ctx, bs, &o, &s2);
+            same = s1 && s2 && memcmp(s1->samples, s2->samples, (size_t)(4 * 12)) == 0;
+            for (i = 0; same && i < 4; ++i) same = s2->energies[i] == ldexp(s1->energies[i], -1070);
+            CHECK(same && s1->min_energy == raw_brute_min(&q), "backend %d at 2^-1070: identical samples, exact optimum", backs[be]);
+            qising_sampleset_free(s1);
+            qising_sampleset_free(s2);
+            qising_bqm_destroy(b);
+            qising_bqm_destroy(bs);
+        }
+    }
+    {
+        Raw q;
+        qising_bqm_t *b;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        raw_int(&q, 12, 20, 0);
+        b = raw_make(ctx, &q);
+        qising_sample_options_init(&o);
+        o.beta_min = 1e-200;
+        o.beta_max = 1e200;
+        o.num_reads = 8;
+        o.num_sweeps = 300;
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss && ss->min_energy == raw_brute_min(&q),
+              "beta ladder 1e-200 .. 1e200 (ratio overflows) still anneals");
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(b);
+    }
+    /* beta_max = 1e200 stays finite after the overflowing-ratio ladder: a 2^-1000 gap is
+       still thermal (beta * dE ~ 1e-101), so the weak spin is ~50/50, not quenched */
+    {
+        double h[2] = {1.0, 0x1p-1000};
+        qising_bqm_t *b = NULL;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        int at_min = 0;
+        qising_bqm_create_ising_coo(ctx, 2, h, 0, NULL, NULL, NULL, 0.0, &b);
+        qising_sample_options_init(&o);
+        o.beta_min = 1e-200;
+        o.beta_max = 1e200;
+        o.num_reads = 400;
+        o.num_sweeps = 3;
+        o.greedy_polish = 0;
+        o.seed = 9;
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss, "1e-200 .. 1e200 ladder run");
+        for (i = 0; ss && i < ss->num_reads; ++i) at_min += ss->samples[(size_t)i * 2 + 1] == -1;
+        CHECK(at_min > 140 && at_min < 260, "ladder top beta 1e200 finite: 2^-1000 gap thermal (%d / 400 at min)", at_min);
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(b);
+    }
+    /* sample energies that overflow are reported, not returned: E_min = -1e308 - 1e308 */
+    {
+        double h[1] = {1e308};
+        qising_bqm_t *b = NULL;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        qising_bqm_create_ising_coo(ctx, 1, h, 0, NULL, NULL, NULL, -1e308, &b);
+        qising_sample_options_init(&o);
+        o.num_reads = 2;
+        o.num_sweeps = 10;
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_E_NUMERIC, "-inf optimum -> E_NUMERIC");
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(b);
+    }
+    {
+        int64_t tp[2] = {0, 2};
+        int32_t tv[2] = {0, 1};
+        double co[1] = {-1e308};
+        qising_hubo_t *hb = NULL;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        qising_hubo_create(ctx, 2, QISING_VARTYPE_BINARY, 1, tp, tv, co, -1e308, &hb);
+        qising_sample_options_init(&o);
+        o.num_reads = 2;
+        o.num_sweeps = 10;
+        CHECK(qising_sample_hubo(ctx, hb, &o, &ss) == QISING_E_NUMERIC, "HUBO -inf optimum -> E_NUMERIC");
+        qising_sampleset_free(ss);
+        ss = NULL;
+        o.mode = QISING_MODE_SAMPLE_DIST; /* native HUBO chain: only the read-out guard sees it */
+        o.beta = 1.0;
+        o.burn_in_sweeps = 4;
+        CHECK(qising_sample_hubo(ctx, hb, &o, &ss) == QISING_E_NUMERIC, "HUBO dist -inf read-out -> E_NUMERIC");
+        qising_sampleset_free(ss);
+        qising_hubo_destroy(hb);
+    }
+    /* export_qubo: 4J overflows while every binary linear term cancels to 0 */
+    {
+        const double a = 0.6e308;
+        double j[4] = {a, -a, a, -a}, q[4], qq[4], off;
+        int32_t r[4] = {0, 1, 2, 0}, c[4] = {1, 2, 3, 3}, qr[4], qc[4];
+        qising_bqm_t *b = NULL;
+        CHECK(qising_bqm_create_ising_coo(ctx, 4, NULL, 4, r, c, j, 0.0, &b) == QISING_OK, "0.6e308 cycle");
+        CHECK(qising_bqm_export_qubo(b, q, qr, qc, qq, &off) == QISING_E_NUMERIC, "export_qubo 4J = 2.4e308 -> E_NUMERIC");
+        qising_bqm_destroy(b);
+    }
+    /* SQA SAMPLE_DIST: H * 2^-40 with beta * 2^40, Gamma * 2^-40 is the same chain */
+    {
+        Raw q, qs;
+        qising_bqm_t *b, *bs;
+        qising_sampleset_t *s1 = NULL, *s2 = NULL;
+        qising_sample_options_t o, os;
+        const uint64_t keep = t_state;
+        raw_random(&q, 8, 12, 0, 1.0);
+        t_state = keep;
+        qs = q;
+        raw_scale(&qs, -40);
+        b = raw_make(ctx, &q);
+        bs = raw_make(ctx, &qs);
+        qising_sample_options_init(&o);
+        o.backend = QISING_BACKEND_CPU_SQA_PIMC;
+        o.mode = QISING_MODE_SAMPLE_DIST;
+        o.beta = 1.5;
+        o.gamma = 0.7;
+        o.trotter_slices = 8;
+        o.num_reads = 64;
+        o.seed = 3;
+        os = o;
+        os.beta = ldexp(o.beta, 40);
+        os.gamma = ldexp(o.gamma, -40);
+        qising_sample_bqm(ctx, b, &o, &s1);
+        qising_sample_bqm(ctx, bs, &os, &s2);
+        CHECK(s1 && s2 && memcmp(s1->samples, s2->samples, (size_t)(64 * 8)) == 0, "SQA dist chain invariant under H*2^k, beta/2^k, Gamma*2^k");
+        qising_sampleset_free(s1);
+        qising_sampleset_free(s2);
+        qising_bqm_destroy(b);
+        qising_bqm_destroy(bs);
+    }
+    /* multi-scale battery (weights 2^0 .. 2^69, exact-cancellation multiples): the
+       weak-persistency stage must stand down when dust arcs remain among free literals */
+    {
+        int bad = 0, tot = 0;
+        uint64_t keep = t_state;
+        t_state = 0xA11CE5ULL;
+        for (trial = 0; trial < 4000; ++trial) {
+            const int span = t_int(70), n = 2 + t_int(10), m = t_int(n * 3 + 1);
+            double h[12], j[36], gmin = INFINITY, cmin = INFINITY, e;
+            int32_t r[36], c[36], nf = 0, k;
+            int8_t fx[12], s[12];
+            uint32_t x;
+            qising_bqm_t *b = NULL;
+            for (k = 0; k < n + m; ++k) {
+                double v = t_int(3) == 0 ? ldexp(1.0, t_int(span + 1)) * (double)(t_int(5) + 1)
+                                         : ldexp(t_unif(0.5, 1.5), t_int(span + 1));
+                if (t_int(2)) v = -v;
+                if (k < n) {
+                    h[k] = t_int(3) == 0 ? 0.0 : v;
+                } else {
+                    r[k - n] = t_int(n);
+                    c[k - n] = (r[k - n] + 1 + t_int(n - 1)) % n;
+                    j[k - n] = v;
+                }
+            }
+            qising_bqm_create_ising_coo(ctx, n, h, m, r, c, j, 0.0, &b);
+            qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL);
+            tot += nf;
+            for (x = 0; x < (1u << n); ++x) {
+                int ok = 1;
+                idx_to_spins(n, x, s);
+                for (k = 0; k < n; ++k) ok &= !fx[k] || fx[k] == s[k];
+                qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, s, &e);
+                if (e < gmin) gmin = e;
+                if (ok && e < cmin) cmin = e;
+            }
+            bad += !(cmin <= gmin);
+            qising_bqm_destroy(b);
+        }
+        t_state = keep;
+        /* a model whose max flow leaves dust among the free literals (SCC order unsafe) */
+        {
+            double hd[9] = {0x1.4p+10, -0x1.2e08429362442p+6, 0.0, 0.0, -0x1.66eefb01eaa45p+6, 0.0,
+                            0x1.1b8813544b495p+11, 0x1.af14d0832d617p+9, 0.0};
+            int32_t rd[25] = {3, 6, 0, 7, 0, 2, 2, 6, 8, 2, 2, 5, 4, 4, 8, 5, 5, 0, 0, 3, 8, 1, 4, 7, 7};
+            int32_t cd[25] = {0, 7, 5, 2, 6, 4, 0, 5, 0, 1, 6, 7, 3, 1, 3, 3, 7, 8, 3, 2, 4, 7, 1, 0, 2};
+            double jd[25] = {0x1.0a0483de7e3fdp+9, -0x1.457768360c40ap+9, 0x1p+6, -0x1p+11, 0x1p+7,
+                             -0x1.0a85f63740fb9p+7, 0x1.69754f0655dcep+8, -0x1.3b7de2711e8b3p+0, -0x1.8p+6,
+                             -0x1.6d9eeac928232p+3, -0x1p+6, -0x1.70b18e799334cp+2, 0x1p+7, -0x1.8p+13,
+                             -0x1.c718917e9bc95p+10, 0x1.4p+14, -0x1p+10, -0x1.4p+6, -0x1.4ed6fe64e9efp+9,
+                             -0x1.25ac487c3d17bp+6, 0x1p+1, -0x1p+9, 0x1p+12, 0x1.41ed8ae003026p+2,
+                             -0x1.7a23121564aa2p+5};
+            double gmin = INFINITY, cmin = INFINITY, e;
+            int32_t nf = 0, k;
+            int8_t fx[9], s[9];
+            uint32_t x;
+            qising_bqm_t *b = NULL;
+            qising_bqm_create_ising_coo(ctx, 9, hd, 25, rd, cd, jd, 0.0, &b);
+            qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL);
+            for (x = 0; x < (1u << 9); ++x) {
+                int ok = 1;
+                idx_to_spins(9, x, s);
+                for (k = 0; k < 9; ++k) ok &= !fx[k] || fx[k] == s[k];
+                qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, s, &e);
+                if (e < gmin) gmin = e;
+                if (ok && e < cmin) cmin = e;
+            }
+            CHECK(cmin <= gmin, "dust-arc model keeps the ground state (%d fixed, %.17g vs %.17g)", nf, cmin, gmin);
+            qising_bqm_destroy(b);
+        }
+        CHECK(bad == 0 && tot > 10000, "multi-scale QPBO battery: %d violations, %d fixed (4000 models)", bad, tot);
+    }
+    /* MEDIUM-1: TABU / SQA decisions do not depend on the offset */
+    {
+        int be;
+        for (be = 0; be < 2; ++be) {
+            Raw q, qo;
+            qising_bqm_t *b, *bo;
+            qising_sampleset_t *s1 = NULL, *s2 = NULL;
+            qising_sample_options_t o;
+            raw_random(&q, 14, 24, 0, 1.0);
+            q.off = 0.0;
+            qo = q;
+            qo.off = be ? 1e20 : 1e17;
+            b = raw_make(ctx, &q);
+            bo = raw_make(ctx, &qo);
+            qising_sample_options_init(&o);
+            o.backend = be ? QISING_BACKEND_CPU_SQA_PIMC : QISING_BACKEND_CPU_TABU;
+            o.num_reads = 4;
+            o.num_sweeps = 300;
+            o.trotter_slices = 8;
+            o.gamma_end = be ? 0.8 : 0.0; /* SQA: slices stay distinct, the read-out argmin matters */
+            o.greedy_polish = 0;
+            qising_sample_bqm(ctx, b, &o, &s1);
+            qising_sample_bqm(ctx, bo, &o, &s2);
+            CHECK(s1 && s2 && memcmp(s1->samples, s2->samples, (size_t)(4 * 14)) == 0,
+                  "%s samples identical at offset %g", be ? "SQA" : "TABU", qo.off);
+            qising_sampleset_free(s1);
+            qising_sampleset_free(s2);
+            qising_bqm_destroy(b);
+            qising_bqm_destroy(bo);
+        }
+    }
+}
+
 /* ---- exact TFIM diagonal via Jacobi eigendecomposition ------------------------------- */
 static void jacobi_eig(int N, double *A, double *V) {
     int i, j, k, sweep;
@@ -999,6 +1398,7 @@ int main(int argc, char **argv) {
     test_ir(ctx);
     test_ground_states(ctx);
     test_qpbo(ctx);
+    test_audit_r024a(ctx);
     test_sqa_tfim(ctx);
     test_sa_kl(ctx);
     test_invariance(ctx);

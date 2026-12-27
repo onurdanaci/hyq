@@ -11,8 +11,9 @@
 // l_v -> comp(l_u) with capacity a/2 each, and a linear term a [l] the pair
 // l -> T, S -> comp(l). Hence h_i > 0: S -> v_i, vbar_i -> T; h_i < 0:
 // v_i -> T, S -> vbar_i; J < 0: v_i <-> v_j, vbar_i <-> vbar_j; J > 0:
-// vbar_i <-> v_j, v_i <-> vbar_j (capacities |h_i|, |J_ij|, divided by
-// M = max(|h|, |J|)).
+// vbar_i <-> v_j, v_i <-> vbar_j (capacities |h_i|, |J_ij| scaled by 2^-e
+// with M = max(|h|, |J|) = f 2^e, f in [0.5, 1): exact, and finite even for a
+// subnormal M, where 1 / M would overflow).
 //
 // After Dinic's max flow the residual is symmetrised,
 //     c_sym(u -> w) = (c_f(u -> w) + c_f(comp(w) -> comp(u))) / 2,
@@ -20,8 +21,15 @@
 // Literals reachable from S are strongly persistent; then the strongly
 // connected components of the remaining residual graph are assigned in
 // reverse topological order (Tarjan's completion order), skipping
-// self-complementary components (weak persistency). Arcs count as open when
-// c_sym > 64 * DBL_EPSILON in the scaled units.
+// self-complementary components (weak persistency).
+//
+// Rounding noise is judged per arc: an arc is open when its residual exceeds
+// 64 * DBL_EPSILON times its own capacity (never a global threshold, which
+// would erase O(1) arcs next to a 1e15 field). Residuals in (0, threshold]
+// are "dust" of unknown sign. A literal is fixed strongly only if it is
+// reachable with dust closed and its complement is unreachable with dust
+// open (reachability is monotone, so this holds for every reading of the
+// dust); the weak stage is skipped whenever dust touches the free literals.
 #include "qising_internal.hpp"
 
 #include <algorithm>
@@ -36,6 +44,7 @@ struct Net {
     std::vector<int32_t> to;
     std::vector<double> res;
     std::vector<int64_t> mirror;
+    std::vector<double> thr;            // per-arc noise threshold: 64 eps * capacity
     std::vector<int64_t> adj_ptr, adj;  // CSR of edge ids per tail node
 
     int64_t add_edge(int32_t u, int32_t w, double cap, std::vector<int32_t> &tail) {
@@ -46,6 +55,8 @@ struct Net {
         to.push_back(u);
         res.push_back(0.0);
         tail.push_back(w);
+        thr.push_back(64.0 * DBL_EPSILON * cap);  // pair invariant: res[e] + res[e^1] = cap
+        thr.push_back(64.0 * DBL_EPSILON * cap);
         mirror.push_back(-1);
         mirror.push_back(-1);
         return e;
@@ -60,8 +71,9 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
     *n_fixed = 0;
     const double M = b->max_abs;
     if (n == 0 || M == 0.0) return QISING_OK;  // constant function: nothing to fix
-    const double thr = 64.0 * DBL_EPSILON;
-    const double inv = 1.0 / M;
+    int ex = 0;
+    (void)std::frexp(M, &ex);
+    auto scaled = [ex](double v) { return std::ldexp(v, -ex); };
     const int32_t S = 2 * n, T = 2 * n + 1;
     auto lit = [](int32_t i, int s) { return 2 * i + (s > 0 ? 0 : 1); };
 
@@ -83,13 +95,13 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
     };
     auto term2 = [&](int32_t lu, int32_t lv, double cap) { arc_pair(lu, lv ^ 1, cap); };
     for (int32_t i = 0; i < n; ++i) {
-        double h = b->h[(size_t)i] * inv;
+        double h = scaled(b->h[(size_t)i]);
         if (h > 0.0) arc_pair(lit(i, +1), T, h);        // [s_i=+]: v̄_i -> T, S -> v_i
         else if (h < 0.0) arc_pair(lit(i, -1), T, -h);  // [s_i=-]: v_i -> T, S -> v̄_i
     }
     for (size_t k = 0; k < b->uval.size(); ++k) {
         int32_t i = b->urow[k], j = b->ucol[k];
-        double J = b->uval[k] * inv;
+        double J = scaled(b->uval[k]);
         if (J < 0.0) {
             term2(lit(i, +1), lit(j, -1), -J);
             term2(lit(i, -1), lit(j, +1), -J);
@@ -122,7 +134,7 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
             for (int64_t a = g.adj_ptr[(size_t)u]; a < g.adj_ptr[(size_t)u + 1]; ++a) {
                 int64_t e = g.adj[(size_t)a];
                 int32_t w = g.to[(size_t)e];
-                if (g.res[(size_t)e] > thr && level[(size_t)w] < 0) {
+                if (g.res[(size_t)e] > g.thr[(size_t)e] && level[(size_t)w] < 0) {
                     level[(size_t)w] = level[(size_t)u] + 1;
                     queue[(size_t)qt++] = w;
                 }
@@ -149,7 +161,7 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
             for (; it[(size_t)u] < g.adj_ptr[(size_t)u + 1]; ++it[(size_t)u]) {
                 int64_t e = g.adj[(size_t)it[(size_t)u]];
                 int32_t w = g.to[(size_t)e];
-                if (g.res[(size_t)e] > thr && level[(size_t)w] == level[(size_t)u] + 1) {
+                if (g.res[(size_t)e] > g.thr[(size_t)e] && level[(size_t)w] == level[(size_t)u] + 1) {
                     path.push_back(e);
                     u = w;
                     adv = true;
@@ -170,9 +182,12 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
     std::vector<double> rs((size_t)E);
     for (int64_t e = 0; e < E; ++e) rs[(size_t)e] = 0.5 * (g.res[(size_t)e] + g.res[(size_t)g.mirror[(size_t)e]]);
 
-    // strong persistency: literals reachable from S
-    std::vector<uint8_t> seen((size_t)g.N, 0);
-    {
+    // symmetrised threshold (mirror arcs carry equal capacities)
+    auto open_arc = [&](int64_t e) { return rs[(size_t)e] > std::max(g.thr[(size_t)e], g.thr[(size_t)g.mirror[(size_t)e]]); };
+    auto dust_arc = [&](int64_t e) { return rs[(size_t)e] > 0.0 && !open_arc(e); };
+    // strong persistency: reachable from S with dust closed (R) / open (R')
+    auto reach = [&](bool with_dust, std::vector<uint8_t> &seen) {
+        seen.assign((size_t)g.N, 0);
         int32_t qh = 0, qt = 0;
         seen[(size_t)S] = 1;
         queue[(size_t)qt++] = S;
@@ -181,24 +196,35 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
             for (int64_t a = g.adj_ptr[(size_t)x]; a < g.adj_ptr[(size_t)x + 1]; ++a) {
                 int64_t e = g.adj[(size_t)a];
                 int32_t w = g.to[(size_t)e];
-                if (rs[(size_t)e] > thr && !seen[(size_t)w]) {
+                if ((open_arc(e) || (with_dust && dust_arc(e))) && !seen[(size_t)w]) {
                     seen[(size_t)w] = 1;
                     queue[(size_t)qt++] = w;
                 }
             }
         }
-    }
+    };
+    std::vector<uint8_t> seen, seen_d;
+    reach(false, seen);
+    reach(true, seen_d);
     int32_t nf = 0;
     for (int32_t i = 0; i < n; ++i) {
-        bool p = seen[(size_t)lit(i, +1)] != 0, m = seen[(size_t)lit(i, -1)] != 0;
-        if (p != m) {
-            fixed[i] = p ? (int8_t)1 : (int8_t)-1;
+        const int32_t lp = lit(i, +1), lm = lit(i, -1);
+        if (seen[(size_t)lp] && !seen_d[(size_t)lm]) {
+            fixed[i] = (int8_t)1;
+            ++nf;
+        } else if (seen[(size_t)lm] && !seen_d[(size_t)lp]) {
+            fixed[i] = (int8_t)-1;
             ++nf;
         }
     }
 
     // weak persistency: Tarjan SCC on the remaining literals
     auto active = [&](int32_t x) { return x < 2 * n && fixed[x >> 1] == 0; };
+    for (int64_t e = 0; e < E; ++e)
+        if (dust_arc(e) && active(tail[(size_t)e]) && active(g.to[(size_t)e])) {
+            *n_fixed = nf;  // dust among the free literals: the SCC order is not certain
+            return QISING_OK;
+        }
     std::vector<int32_t> idx((size_t)g.N, -1), low((size_t)g.N, 0), stk, comp_nodes;
     std::vector<uint8_t> on((size_t)g.N, 0);
     std::vector<int32_t> cs_node;     // call stack nodes
@@ -219,7 +245,7 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
             for (; a < g.adj_ptr[(size_t)x + 1]; ++a) {
                 int64_t e = g.adj[(size_t)a];
                 int32_t w = g.to[(size_t)e];
-                if (!(rs[(size_t)e] > thr) || !active(w)) continue;
+                if (!open_arc(e) || !active(w)) continue;
                 if (idx[(size_t)w] < 0) {
                     idx[(size_t)w] = low[(size_t)w] = counter++;
                     stk.push_back(w);

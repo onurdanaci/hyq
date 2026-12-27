@@ -124,16 +124,23 @@ struct Rng {
     uint64_t below(uint64_t m) { return m ? next() % m : 0; }
 };
 
-// Neumaier compensated sum: keeps E_0 and energies accurate to ~1 ulp.
+// Neumaier compensated sum: keeps E_0 and energies accurate to ~1 ulp. An
+// overflow (or a non-finite term) is sticky: value() then returns the +-Inf /
+// NaN instead of the NaN that (Inf - Inf) in the compensation would produce.
 struct KSum {
     double s = 0.0, c = 0.0;
     void add(double x) {
         double t = s + x;
+        if (!std::isfinite(t)) {
+            s = t;
+            c = 0.0;
+            return;
+        }
         if (std::fabs(s) >= std::fabs(x)) c += (s - t) + x;
         else c += (x - t) + s;
         s = t;
     }
-    double value() const { return s + c; }
+    double value() const { return std::isfinite(s) ? s + c : s; }
 };
 
 inline bool is_finite(double x) { return std::isfinite(x) != 0; }
