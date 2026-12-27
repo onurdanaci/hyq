@@ -1,0 +1,6 @@
+/* GNU ld version script: export the public qising_* C ABI only (hides the
+ * libstdc++ template instantiations that keep default visibility). */
+QISING_1 {
+    global: qising_*;
+    local: *;
+};

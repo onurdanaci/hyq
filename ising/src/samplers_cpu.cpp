@@ -1,0 +1,697 @@
+// qising: deterministic CPU samplers (CPU_SA, CPU_TABU, CPU_SQA_PIMC) and the
+// qising_sample_bqm / qising_sample_hubo dispatch.
+//
+// Determinism: every read (OPTIMIZE) or Markov chain (SAMPLE_DIST) owns a
+// SplitMix64 stream keyed on (seed, first read id, purpose tag); OpenMP only
+// distributes whole reads/chains, so outputs are bitwise identical for any
+// thread count. Reported energies are recomputed exactly in FP64 on the
+// caller's model (including E_0), never taken from incremental bookkeeping.
+#include "qising_internal.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <memory>
+
+#ifdef _OPENMP
+#include <omp.h>
+#define QISING_PRAGMA(x) _Pragma(#x)
+#else
+#define QISING_PRAGMA(x)
+#endif
+
+using namespace qisingi;
+
+namespace {
+
+enum : uint64_t { TAG_CAL = 1, TAG_SA = 2, TAG_SA_DIST = 3, TAG_TABU = 4, TAG_SQA = 5, TAG_SQA_DIST = 6 };
+
+// ---- energy models -------------------------------------------------------------------
+// Spins are int8 +-1; F is a per-configuration local-field cache (BQM only).
+struct BqmModel {
+    const qising_bqm_t *b;
+    int32_t n() const { return b->n; }
+    double scale() const { return b->max_abs; }
+    void init(const int8_t *s, double *F) const {
+        for (int32_t i = 0; i < b->n; ++i) {
+            double f = b->h[(size_t)i];
+            for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k)
+                f += b->cv[(size_t)k] * (double)s[b->ci[(size_t)k]];
+            F[i] = f;  // F_i = h_i + sum_l J_il s_l
+        }
+    }
+    double delta(const int8_t *s, const double *F, int32_t i) const { return -2.0 * (double)s[i] * F[i]; }
+    void flip(int8_t *s, double *F, int32_t i) const {  // O(deg) local-field update
+        s[i] = (int8_t)-s[i];
+        const double t = 2.0 * (double)s[i];
+        for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k) F[b->ci[(size_t)k]] += t * b->cv[(size_t)k];
+    }
+    double energy(const int8_t *s) const { return bqm_energy_spins(b, s); }
+};
+
+// Native k-local hypergraph model (no quadratization): used in SAMPLE_DIST.
+struct HuboModel {
+    const qising_hubo_t *hb;
+    int32_t n() const { return hb->n; }
+    double scale() const { return hb->max_abs; }
+    void init(const int8_t *, double *) const {}
+    double delta(const int8_t *s, const double *, int32_t i) const {
+        double d = 0.0;
+        for (int64_t a = hb->inc_ptr[(size_t)i]; a < hb->inc_ptr[(size_t)i + 1]; ++a) {
+            const size_t t = (size_t)hb->inc_term[(size_t)a];
+            const double c = hb->coef[t];
+            if (hb->vartype == QISING_VARTYPE_SPIN) {
+                double p = 1.0;
+                for (int64_t k = hb->tp[t]; k < hb->tp[t + 1]; ++k) p *= (double)s[hb->tv[(size_t)k]];
+                d += -2.0 * c * p;
+            } else {  // binary: x_i' - x_i = -s_i
+                bool on = true;
+                for (int64_t k = hb->tp[t]; k < hb->tp[t + 1]; ++k) {
+                    int32_t j = hb->tv[(size_t)k];
+                    if (j != i && s[j] < 0) {
+                        on = false;
+                        break;
+                    }
+                }
+                if (on) d += -c * (double)s[i];
+            }
+        }
+        return d;
+    }
+    void flip(int8_t *s, double *, int32_t i) const { s[i] = (int8_t)-s[i]; }
+    double energy(const int8_t *s) const { return hubo_energy_spins(hb, s); }
+};
+
+struct Plan {
+    qising_sample_options_t o;
+    int nthreads = 1;
+};
+
+int32_t validate(qising_context_t *ctx, const qising_sample_options_t *in, Plan &p) {
+    if (in) {
+        if (!size_ok(in)) return fail(ctx, QISING_E_ARG, "qising: sample options struct_size mismatch");
+        p.o = *in;
+        p.o.struct_size = sizeof p.o;
+    } else {
+        qising_sample_options_init(&p.o);
+    }
+    const qising_sample_options_t &o = p.o;
+    if (o.backend < 0 || o.backend > QISING_BACKEND_REF_KRYLOV_FP64) return fail(ctx, QISING_E_ARG, "qising: unknown backend");
+    if (o.mode != QISING_MODE_OPTIMIZE && o.mode != QISING_MODE_SAMPLE_DIST) return fail(ctx, QISING_E_ARG, "qising: unknown mode");
+    if (o.num_reads < 1 || o.num_sweeps < 1) return fail(ctx, QISING_E_ARG, "qising: num_reads and num_sweeps must be >= 1");
+    const double reals[] = {o.beta_min, o.beta_max, o.beta, o.gamma, o.gamma_start, o.gamma_end, o.penalty_safety, o.chain_kappa};
+    for (double x : reals)
+        if (!is_finite(x)) return fail(ctx, QISING_E_ARG, "qising: non-finite sample option");
+    if (!(o.beta > 0.0)) return fail(ctx, QISING_E_ARG, "qising: beta must be > 0");
+    if (o.gamma < 0.0 || o.gamma_end < 0.0) return fail(ctx, QISING_E_ARG, "qising: transverse fields must be >= 0");
+    if (!(o.penalty_safety > 0.0)) return fail(ctx, QISING_E_ARG, "qising: penalty_safety must be > 0");
+    if (!(o.chain_kappa > 0.0)) return fail(ctx, QISING_E_ARG, "qising: chain_kappa must be > 0");
+    if (o.trotter_slices < 1 || o.trotter_slices > 65536) return fail(ctx, QISING_E_ARG, "qising: trotter_slices outside [1, 65536]");
+    if ((o.use_presolve | 1) != 1 || (o.greedy_polish | 1) != 1 || (o.auto_scale | 1) != 1)
+        return fail(ctx, QISING_E_ARG, "qising: use_presolve / greedy_polish / auto_scale must be 0 or 1");
+    if (o.tabu_tenure < 0 || o.tabu_restarts < 1 || o.num_threads < 0 || o.num_threads > 4096 || o.burn_in_sweeps < 0 ||
+        o.thin_sweeps < 1 || o.num_chains < 0 || o.pt_num_replicas < 0)
+        return fail(ctx, QISING_E_ARG, "qising: integer sample option out of range");
+    if (o.reserved != 0) return fail(ctx, QISING_E_ARG, "qising: reserved must be 0");
+#ifdef _OPENMP
+    p.nthreads = o.num_threads > 0 ? o.num_threads : omp_get_max_threads();
+#else
+    p.nthreads = 1;
+#endif
+    return QISING_OK;
+}
+
+// Auto beta ladder: 64 random states, nonzero |dE| of single flips;
+// beta_min = ln 2 / q95 (hot: big moves accepted half the time),
+// beta_max = ln 100 / q05 (cold: small uphill moves accepted 1%).
+template <class Model>
+void calibrate(const Model &m, uint64_t seed, double &bmin, double &bmax) {
+    const int32_t n = m.n();
+    std::vector<double> d;
+    const double floor_ = 1e-12 * m.scale();
+    if (n > 0) {
+        std::vector<int8_t> s((size_t)n);
+        std::vector<double> F((size_t)n);
+        const int32_t K = std::min<int32_t>(n, 1024);
+        for (int st = 0; st < 64; ++st) {
+            Rng rng(seed, (uint64_t)st, TAG_CAL);
+            for (int32_t i = 0; i < n; ++i) s[(size_t)i] = rng.spin();
+            m.init(s.data(), F.data());
+            for (int32_t q = 0; q < K; ++q) {
+                int32_t i = (K == n) ? q : (int32_t)rng.below((uint64_t)n);
+                double a = std::fabs(m.delta(s.data(), F.data(), i));
+                if (a > floor_) d.push_back(a);
+            }
+        }
+    }
+    double lo = 1.0, hi = 1.0;
+    if (!d.empty()) {
+        std::sort(d.begin(), d.end());
+        double q05 = d[(size_t)(0.05 * (double)(d.size() - 1))];
+        double q95 = d[(size_t)(0.95 * (double)(d.size() - 1))];
+        lo = std::log(2.0) / q95;
+        hi = std::log(100.0) / q05;
+    }
+    if (!(bmin > 0.0)) bmin = lo;
+    if (!(bmax > 0.0)) bmax = hi;
+    if (bmin > bmax) std::swap(bmin, bmax);
+}
+
+template <class Model>
+inline bool metropolis(const Model &m, int8_t *s, double *F, int32_t i, double beta, Rng &rng) {
+    double d = m.delta(s, F, i);
+    if (d <= 0.0 || rng.uniform() < std::exp(-beta * d)) {
+        m.flip(s, F, i);
+        return true;
+    }
+    return false;
+}
+
+template <class Model>
+void greedy_polish(const Model &m, int8_t *s, double *F) {
+    const int32_t n = m.n();
+    m.init(s, F);
+    for (int pass = 0; pass < 1000; ++pass) {
+        bool improved = false;
+        for (int32_t i = 0; i < n; ++i)
+            if (m.delta(s, F, i) < 0.0) {
+                m.flip(s, F, i);
+                improved = true;
+            }
+        if (!improved) break;
+    }
+}
+
+struct Acc {
+    uint64_t acc = 0, att = 0;
+};
+
+// ---- CPU_SA -----------------------------------------------------------------------------
+template <class Model>
+void sa_read(const Model &m, const Plan &p, double bmin, double bmax, uint64_t r, int8_t *out, Acc &a) {
+    const int32_t n = m.n();
+    std::vector<int8_t> s((size_t)n);
+    std::vector<double> F((size_t)n);
+    Rng rng(p.o.seed, r, TAG_SA);
+    for (int32_t i = 0; i < n; ++i) s[(size_t)i] = rng.spin();
+    m.init(s.data(), F.data());
+    const int32_t K = p.o.num_sweeps;
+    const double ratio = bmax / bmin;
+    for (int32_t k = 0; k < K; ++k) {
+        double beta = K == 1 ? bmax : bmin * std::pow(ratio, (double)k / (double)(K - 1));
+        for (int32_t i = 0; i < n; ++i) a.acc += metropolis(m, s.data(), F.data(), i, beta, rng);
+        a.att += (uint64_t)n;
+    }
+    if (p.o.greedy_polish) greedy_polish(m, s.data(), F.data());  // OPTIMIZE only (caller)
+    std::copy(s.begin(), s.end(), out);
+}
+
+template <class Model>
+void sa_chain(const Model &m, const Plan &p, uint64_t r0, uint64_t r1, int8_t *out, Acc &a) {
+    const int32_t n = m.n();
+    std::vector<int8_t> s((size_t)n);
+    std::vector<double> F((size_t)n);
+    Rng rng(p.o.seed, r0, TAG_SA_DIST);
+    for (int32_t i = 0; i < n; ++i) s[(size_t)i] = rng.spin();
+    m.init(s.data(), F.data());
+    const double beta = p.o.beta;
+    auto sweep = [&]() {
+        for (int32_t i = 0; i < n; ++i) a.acc += metropolis(m, s.data(), F.data(), i, beta, rng);
+        a.att += (uint64_t)n;
+    };
+    for (int32_t k = 0; k < p.o.burn_in_sweeps; ++k) sweep();
+    for (uint64_t r = r0; r < r1; ++r) {
+        for (int32_t k = 0; k < p.o.thin_sweeps; ++k) sweep();
+        std::copy(s.begin(), s.end(), out + (size_t)(r - r0) * (size_t)n);
+    }
+}
+
+// ---- CPU_TABU (MST2-style multistart tabu, OPTIMIZE only) -------------------------------
+void tabu_read(const BqmModel &m, const Plan &p, uint64_t r, int8_t *out, Acc &a) {
+    const int32_t n = m.n();
+    std::vector<int8_t> s((size_t)n), best((size_t)n);
+    std::vector<double> F((size_t)n);
+    std::vector<int64_t> until((size_t)n);
+    Rng rng(p.o.seed, r, TAG_TABU);
+    const int32_t tenure = p.o.tabu_tenure > 0 ? p.o.tabu_tenure : std::max(1, std::min(20, n / 4));
+    const double tol = 1e-13 * m.scale();
+    double Ebest = INFINITY;
+    for (int32_t rs = 0; rs < p.o.tabu_restarts; ++rs) {
+        if (rs == 0) {
+            for (int32_t i = 0; i < n; ++i) s[(size_t)i] = rng.spin();
+        } else {  // restart from the elite solution with a random kick
+            s = best;
+            int32_t kick = std::max(1, n / 10);
+            for (int32_t q = 0; q < kick; ++q) {
+                int32_t i = (int32_t)rng.below((uint64_t)n);
+                s[(size_t)i] = (int8_t)-s[(size_t)i];
+            }
+        }
+        m.init(s.data(), F.data());
+        double E = m.energy(s.data());
+        if (E < Ebest) {
+            Ebest = E;
+            best = s;
+        }
+        std::fill(until.begin(), until.end(), 0);
+        for (int64_t it = 1; it <= p.o.num_sweeps; ++it) {
+            const int32_t off = (int32_t)rng.below((uint64_t)n);
+            int32_t bi = -1;
+            double bd = INFINITY;
+            for (int32_t q = 0; q < n; ++q) {
+                int32_t i = off + q;
+                if (i >= n) i -= n;
+                double d = m.delta(s.data(), F.data(), i);
+                bool allowed = until[(size_t)i] <= it || E + d < Ebest - tol;  // aspiration
+                if (allowed && d < bd) {
+                    bd = d;
+                    bi = i;
+                }
+            }
+            ++a.att;
+            if (bi < 0) break;
+            m.flip(s.data(), F.data(), bi);
+            ++a.acc;
+            E += bd;
+            until[(size_t)bi] = it + tenure;
+            if (E < Ebest - tol) {
+                Ebest = E;
+                best = s;
+            }
+        }
+    }
+    s = best;
+    if (p.o.greedy_polish) greedy_polish(m, s.data(), F.data());
+    std::copy(s.begin(), s.end(), out);
+}
+
+// ---- CPU_SQA_PIMC --------------------------------------------------------------------------
+// P Trotter slices with periodic imaginary-time coupling K = -ln tanh(beta G / P) / 2.
+// Per spin, bonds between aligned neighbouring slices are placed with
+// p_bond = 1 - tanh(x) = 2 / (exp(2x) + 1), x = beta G / P (exactly 1 at G = 0,
+// no ln tanh singularity); each resulting worldline segment is flipped with the
+// Metropolis probability of its classical energy change at beta / P.
+template <class Model>
+struct Pimc {
+    const Model &m;
+    int32_t n, P;
+    std::vector<int8_t> s;   // P * n
+    std::vector<double> F;   // P * n
+    std::vector<uint8_t> bond;
+    Pimc(const Model &mm, int32_t PP) : m(mm), n(mm.n()), P(PP), s((size_t)PP * (size_t)mm.n()), F((size_t)PP * (size_t)mm.n()), bond((size_t)PP) {}
+    int8_t *sl(int32_t t) { return s.data() + (size_t)t * (size_t)n; }
+    double *fl(int32_t t) { return F.data() + (size_t)t * (size_t)n; }
+    void init_random(Rng &rng) {
+        for (int32_t t = 0; t < P; ++t) {
+            for (int32_t i = 0; i < n; ++i) sl(t)[i] = rng.spin();
+            m.init(sl(t), fl(t));
+        }
+    }
+    void sweep(double beta, double gamma, Rng &rng, Acc &a) {
+        if (P == 1) {  // K_perp = 0: plain classical Metropolis at beta
+            for (int32_t i = 0; i < n; ++i) a.acc += metropolis(m, sl(0), fl(0), i, beta, rng);
+            a.att += (uint64_t)n;
+            return;
+        }
+        const double bp = beta / (double)P;
+        const double x = beta * gamma / (double)P;
+        const double pb = 2.0 / (std::exp(2.0 * x) + 1.0);  // exp overflow -> 0
+        for (int32_t i = 0; i < n; ++i) {
+            int32_t t0 = -1;
+            for (int32_t t = 0; t < P; ++t) {
+                int32_t u = t + 1 == P ? 0 : t + 1;
+                bool b = sl(t)[i] == sl(u)[i] && rng.uniform() < pb;
+                bond[(size_t)t] = b;
+                if (!b && t0 < 0) t0 = t;
+            }
+            auto flip_seg = [&](int32_t start, int32_t len) {
+                double d = 0.0;
+                for (int32_t q = 0, t = start; q < len; ++q, t = (t + 1 == P ? 0 : t + 1)) d += m.delta(sl(t), fl(t), i);
+                ++a.att;
+                if (d <= 0.0 || rng.uniform() < std::exp(-bp * d)) {
+                    for (int32_t q = 0, t = start; q < len; ++q, t = (t + 1 == P ? 0 : t + 1)) m.flip(sl(t), fl(t), i);
+                    ++a.acc;
+                }
+            };
+            if (t0 < 0) {  // closed worldline: one cluster
+                flip_seg(0, P);
+                continue;
+            }
+            int32_t t = t0 + 1 == P ? 0 : t0 + 1, covered = 0;
+            while (covered < P) {
+                int32_t start = t, len = 1;
+                while (bond[(size_t)t]) {
+                    t = t + 1 == P ? 0 : t + 1;
+                    ++len;
+                }
+                flip_seg(start, len);
+                covered += len;
+                t = t + 1 == P ? 0 : t + 1;
+            }
+        }
+    }
+};
+
+template <class Model>
+void sqa_read(const Model &m, const Plan &p, double beta, double g0, double g1, uint64_t r, int8_t *out, Acc &a) {
+    const int32_t n = m.n(), P = p.o.trotter_slices;
+    Pimc<Model> w(m, P);
+    Rng rng(p.o.seed, r, TAG_SQA);
+    w.init_random(rng);
+    const int32_t K = p.o.num_sweeps;
+    for (int32_t k = 0; k < K; ++k) {
+        double f = K == 1 ? 1.0 : (double)k / (double)(K - 1);
+        w.sweep(beta, g0 + (g1 - g0) * f, rng, a);
+    }
+    // OPTIMIZE read-out: the lowest classical energy over slices
+    int32_t bt = 0;
+    double be = INFINITY;
+    for (int32_t t = 0; t < P; ++t) {
+        double e = m.energy(w.sl(t));
+        if (e < be) {
+            be = e;
+            bt = t;
+        }
+    }
+    std::vector<int8_t> s(w.sl(bt), w.sl(bt) + n);
+    std::vector<double> F((size_t)n);
+    if (p.o.greedy_polish) greedy_polish(m, s.data(), F.data());
+    std::copy(s.begin(), s.end(), out);
+}
+
+template <class Model>
+void sqa_chain(const Model &m, const Plan &p, uint64_t r0, uint64_t r1, int8_t *out, Acc &a) {
+    const int32_t n = m.n();
+    Pimc<Model> w(m, p.o.trotter_slices);
+    Rng rng(p.o.seed, r0, TAG_SQA_DIST);
+    w.init_random(rng);
+    const double beta = p.o.beta, gamma = p.o.gamma;  // held constant
+    for (int32_t k = 0; k < p.o.burn_in_sweeps; ++k) w.sweep(beta, gamma, rng, a);
+    for (uint64_t r = r0; r < r1; ++r) {
+        for (int32_t k = 0; k < p.o.thin_sweeps; ++k) w.sweep(beta, gamma, rng, a);
+        std::copy(w.sl(0), w.sl(0) + n, out + (size_t)(r - r0) * (size_t)n);  // fixed slice tau = 0
+    }
+}
+
+// ---- driver ----------------------------------------------------------------------------------
+// Runs the selected CPU backend on `m` and writes num_reads * n spins.
+template <class Model>
+int32_t run_cpu(qising_context_t *ctx, const Model &m, const Plan &p, int8_t *spins, double *accept_rate) {
+    const int32_t n = m.n();
+    const qising_sample_options_t &o = p.o;
+    const uint64_t R = (uint64_t)o.num_reads;
+    *accept_rate = 0.0;
+    if (n == 0) return QISING_OK;  // nothing to sample (e.g. everything presolved)
+    const bool dist = o.mode == QISING_MODE_SAMPLE_DIST;
+    if (dist && o.backend == QISING_BACKEND_CPU_TABU)
+        return fail(ctx, QISING_E_UNSUPPORTED, "qising: CPU_TABU is an optimizer; SAMPLE_DIST needs CPU_SA or CPU_SQA_PIMC");
+    Plan q = p;
+    if (dist) q.o.greedy_polish = 0;  // mode-gated: never polish distribution samples
+    double bmin = o.beta_min, bmax = o.beta_max;
+    if (!dist && (o.backend == QISING_BACKEND_CPU_SA || o.backend == QISING_BACKEND_CPU_SQA_PIMC) &&
+        (!(bmin > 0.0) || !(bmax > 0.0)))
+        calibrate(m, o.seed, bmin, bmax);
+    double g0 = o.gamma_start > 0.0 ? o.gamma_start : 2.0 * m.scale();
+    if (!(g0 > 0.0)) g0 = 1.0;
+    const double g1 = o.gamma_end;
+    // work units: reads (OPTIMIZE) or chains (SAMPLE_DIST)
+    uint64_t units = R;
+    if (dist) {
+        uint64_t c = o.num_chains > 0 ? (uint64_t)o.num_chains : std::min<uint64_t>(R, 64);
+        units = std::min(c, R);
+    }
+    std::vector<Acc> acc((size_t)units);
+    int failed = 0;
+    const int64_t U = (int64_t)units;
+    const int nth = p.nthreads;
+    (void)nth;
+    QISING_PRAGMA(omp parallel for schedule(static) num_threads(nth))
+    for (int64_t u = 0; u < U; ++u) {
+        try {
+            const uint64_t r0 = dist ? (uint64_t)u * R / units : (uint64_t)u;
+            const uint64_t r1 = dist ? (uint64_t)(u + 1) * R / units : (uint64_t)u + 1;
+            int8_t *out = spins + (size_t)r0 * (size_t)n;
+            Acc &a = acc[(size_t)u];
+            switch (o.backend) {
+            case QISING_BACKEND_CPU_SA:
+                if (dist) sa_chain(m, q, r0, r1, out, a);
+                else sa_read(m, q, bmin, bmax, r0, out, a);
+                break;
+            case QISING_BACKEND_CPU_SQA_PIMC:
+                if (dist) sqa_chain(m, q, r0, r1, out, a);
+                else sqa_read(m, q, bmax, g0, g1, r0, out, a);
+                break;
+            default:
+                break;  // CPU_TABU handled by run_tabu
+            }
+        } catch (...) {
+            QISING_PRAGMA(omp atomic write)
+            failed = 1;
+        }
+    }
+    if (failed) return fail(ctx, QISING_E_MEMORY, "qising: allocation failed inside a sampler");
+    uint64_t A = 0, T = 0;
+    for (const Acc &a : acc) {
+        A += a.acc;
+        T += a.att;
+    }
+    *accept_rate = T ? (double)A / (double)T : 0.0;
+    return QISING_OK;
+}
+
+int32_t run_tabu(qising_context_t *ctx, const BqmModel &m, const Plan &p, int8_t *spins, double *accept_rate) {
+    const int32_t n = m.n();
+    *accept_rate = 0.0;
+    if (n == 0) return QISING_OK;
+    const int64_t R = p.o.num_reads;
+    std::vector<Acc> acc((size_t)R);
+    int failed = 0;
+    const int nth = p.nthreads;
+    (void)nth;
+    QISING_PRAGMA(omp parallel for schedule(static) num_threads(nth))
+    for (int64_t r = 0; r < R; ++r) {
+        try {
+            tabu_read(m, p, (uint64_t)r, spins + (size_t)r * (size_t)n, acc[(size_t)r]);
+        } catch (...) {
+            QISING_PRAGMA(omp atomic write)
+            failed = 1;
+        }
+    }
+    if (failed) return fail(ctx, QISING_E_MEMORY, "qising: allocation failed inside tabu search");
+    uint64_t A = 0, T = 0;
+    for (const Acc &a : acc) {
+        A += a.acc;
+        T += a.att;
+    }
+    *accept_rate = T ? (double)A / (double)T : 0.0;
+    return QISING_OK;
+}
+
+int32_t run_bqm_cpu(qising_context_t *ctx, const qising_bqm_t *b, const Plan &p, int8_t *spins, double *rate) {
+    BqmModel m{b};
+    if (p.o.backend == QISING_BACKEND_CPU_TABU) {
+        if (p.o.mode == QISING_MODE_SAMPLE_DIST)
+            return fail(ctx, QISING_E_UNSUPPORTED, "qising: CPU_TABU is an optimizer; SAMPLE_DIST needs CPU_SA or CPU_SQA_PIMC");
+        return run_tabu(ctx, m, p, spins, rate);
+    }
+    return run_cpu(ctx, m, p, spins, rate);
+}
+
+struct SetGuard {
+    qising_sampleset_t *s = nullptr;
+    ~SetGuard() { qising_sampleset_free(s); }
+};
+
+int32_t alloc_set(qising_context_t *ctx, int32_t reads, int32_t n, SetGuard &g) {
+    size_t cells = 0;
+    if (!mul_ok((size_t)reads, (size_t)n, &cells)) return fail(ctx, QISING_E_MEMORY, "qising: num_reads * n_vars overflows");
+    qising_sampleset_t *s = (qising_sampleset_t *)std::calloc(1, sizeof *s);
+    if (!s) return fail(ctx, QISING_E_MEMORY, "qising: out of memory");
+    g.s = s;
+    s->num_reads = reads;
+    s->num_vars = n;
+    s->samples = cells ? (int8_t *)std::malloc(cells) : nullptr;
+    s->energies = (double *)std::calloc((size_t)reads, sizeof(double));
+    if ((cells && !s->samples) || !s->energies) return fail(ctx, QISING_E_MEMORY, "qising: out of memory");
+    return QISING_OK;
+}
+
+void finish_set(qising_sampleset_t *s, int32_t vartype, const qising_sample_options_t &o,
+                std::chrono::steady_clock::time_point t0) {
+    s->vartype = vartype;
+    s->backend = o.backend;
+    s->mode = o.mode;
+    const size_t n = (size_t)s->num_vars;
+    if (vartype == QISING_VARTYPE_BINARY)
+        for (size_t k = 0; k < (size_t)s->num_reads * n; ++k) s->samples[k] = (int8_t)((s->samples[k] + 1) / 2);
+    double mn = INFINITY;
+    for (int32_t r = 0; r < s->num_reads; ++r) mn = std::min(mn, s->energies[r]);
+    s->min_energy = mn;
+    s->chain_break_fraction = 0.0;
+    s->wall_time_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+int32_t backend_gate(qising_context_t *ctx, int32_t backend) {
+    switch (backend) {
+    case QISING_BACKEND_CPU_SA:
+    case QISING_BACKEND_CPU_TABU:
+    case QISING_BACKEND_CPU_SQA_PIMC:
+        return QISING_OK;
+    case QISING_BACKEND_EXT_PHYSICAL_QPU:
+        return fail(ctx, QISING_E_UNSUPPORTED, "qising: EXT_PHYSICAL_QPU needs minor-embedding (not available in this build)");
+    case QISING_BACKEND_REF_KRYLOV_FP64:
+        return fail(ctx, QISING_E_UNSUPPORTED, "qising: REF_KRYLOV_FP64 is a linear-solver backend, not a sampler");
+    default:
+        return 1;  // CUDA backends: dispatched by the caller
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+QISING_EXPORT void qising_sampleset_free(qising_sampleset_t *set) {
+    if (!set) return;
+    std::free(set->samples);
+    std::free(set->energies);
+    std::free(set);
+}
+
+QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_t *bqm,
+                                        const qising_sample_options_t *opts, qising_sampleset_t **out) {
+    if (!ctx) return QISING_E_ARG;
+    if (!out) return fail(ctx, QISING_E_ARG, "qising: out is NULL");
+    *out = nullptr;
+    if (!bqm) return fail(ctx, QISING_E_ARG, "qising: bqm is NULL");
+    QISING_TRY
+    const auto t0 = std::chrono::steady_clock::now();
+    Plan p;
+    int32_t st = validate(ctx, opts, p);
+    if (st != QISING_OK) return st;
+    const qising_sample_options_t &o = p.o;
+    SetGuard g;
+    st = alloc_set(ctx, o.num_reads, bqm->n, g);
+    if (st != QISING_OK) return st;
+    qising_sampleset_t *S = g.s;
+    const int32_t n = bqm->n;
+    const size_t R = (size_t)o.num_reads;
+    int32_t gate = backend_gate(ctx, o.backend);
+    if (gate < 0) return gate;
+    if (gate == 1) {  // CUDA backends
+        qisingi_model_view v{n, 0, bqm->rp.data(), bqm->ci.data(), bqm->cv.data(), bqm->h.data(), bqm->offset};
+        uint32_t fl = 0;
+        double rate = 0.0;
+        st = qisingi_gpu_sample(&v, &o, ctx->vram_limit, S->samples, &fl, &rate, ctx->err, sizeof ctx->err);
+        if (st != QISING_OK) return st;
+        S->flags |= fl;
+        S->mean_accept_rate = rate;
+    } else if (o.mode == QISING_MODE_OPTIMIZE && o.use_presolve) {
+        std::vector<int8_t> fx((size_t)n);
+        std::vector<int32_t> fi((size_t)n);
+        int32_t nf = 0;
+        st = qpbo_fix(ctx, bqm, fx.data(), &nf);
+        if (st != QISING_OK) return st;
+        qising_bqm_t *red_raw = nullptr;
+        st = qpbo_reduce(ctx, bqm, fx.data(), &red_raw, fi.data());
+        if (st != QISING_OK) return st;
+        std::unique_ptr<qising_bqm, void (*)(qising_bqm_t *)> red(red_raw, qising_bqm_destroy);
+        const int32_t nr = red->n;
+        std::vector<int8_t> sub;
+        size_t cells = 0;
+        if (!mul_ok(R, (size_t)nr, &cells)) return fail(ctx, QISING_E_MEMORY, "qising: size overflow");
+        sub.resize(cells);
+        double rate = 0.0;
+        st = run_bqm_cpu(ctx, red.get(), p, sub.data(), &rate);  // nr == 0: no sweeps
+        if (st != QISING_OK) return st;
+        for (size_t r = 0; r < R; ++r)
+            for (int32_t i = 0; i < n; ++i)
+                S->samples[r * (size_t)n + (size_t)i] =
+                    fx[(size_t)i] ? fx[(size_t)i] : sub[r * (size_t)nr + (size_t)fi[(size_t)i]];
+        S->flags |= QISING_FLAG_PRESOLVED;
+        S->vars_fixed_presolve = nf;
+        S->mean_accept_rate = rate;
+    } else {  // SAMPLE_DIST always bypasses presolve
+        double rate = 0.0;
+        st = run_bqm_cpu(ctx, bqm, p, S->samples, &rate);
+        if (st != QISING_OK) return st;
+        S->vars_fixed_presolve = 0;
+        S->mean_accept_rate = rate;
+    }
+    for (size_t r = 0; r < R; ++r) S->energies[r] = bqm_energy_spins(bqm, S->samples + r * (size_t)n);
+    finish_set(S, bqm->vartype, o, t0);
+    *out = S;
+    g.s = nullptr;
+    return QISING_OK;
+    QISING_CATCH(ctx)
+}
+
+QISING_EXPORT int32_t qising_sample_hubo(qising_context_t *ctx, const qising_hubo_t *hubo,
+                                         const qising_sample_options_t *opts, qising_sampleset_t **out) {
+    if (!ctx) return QISING_E_ARG;
+    if (!out) return fail(ctx, QISING_E_ARG, "qising: out is NULL");
+    *out = nullptr;
+    if (!hubo) return fail(ctx, QISING_E_ARG, "qising: hubo is NULL");
+    QISING_TRY
+    const auto t0 = std::chrono::steady_clock::now();
+    Plan p;
+    int32_t st = validate(ctx, opts, p);
+    if (st != QISING_OK) return st;
+    const qising_sample_options_t &o = p.o;
+    int32_t gate = backend_gate(ctx, o.backend);
+    if (gate < 0) return gate;
+    if (gate == 1) return fail(ctx, QISING_E_UNSUPPORTED, "qising: CUDA backends take quadratic models only");
+    SetGuard g;
+    st = alloc_set(ctx, o.num_reads, hubo->n, g);
+    if (st != QISING_OK) return st;
+    qising_sampleset_t *S = g.s;
+    const int32_t n = hubo->n;
+    const size_t R = (size_t)o.num_reads;
+    HuboModel hm{hubo};
+    if (o.mode == QISING_MODE_SAMPLE_DIST) {
+        // native k-local energy, no quadratization, no presolve, no polish
+        double rate = 0.0;
+        if (o.backend == QISING_BACKEND_CPU_TABU)
+            return fail(ctx, QISING_E_UNSUPPORTED, "qising: CPU_TABU is an optimizer; SAMPLE_DIST needs CPU_SA or CPU_SQA_PIMC");
+        st = run_cpu(ctx, hm, p, S->samples, &rate);
+        if (st != QISING_OK) return st;
+        S->mean_accept_rate = rate;
+    } else {
+        qising_bqm_t *qb_raw = nullptr;
+        int32_t n_aux = 0;
+        st = hubo_rosenberg(ctx, hubo, o.penalty_safety, &qb_raw, &n_aux);
+        if (st != QISING_OK) return st;
+        std::unique_ptr<qising_bqm, void (*)(qising_bqm_t *)> qb(qb_raw, qising_bqm_destroy);
+        qising_sampleset_t *inner = nullptr;
+        Plan pi = p;
+        pi.o.greedy_polish = 0;  // polish natively on the HUBO below
+        st = qising_sample_bqm(ctx, qb.get(), &pi.o, &inner);
+        if (st != QISING_OK) return st;
+        std::unique_ptr<qising_sampleset_t, void (*)(qising_sampleset_t *)> ig(inner, qising_sampleset_free);
+        const size_t nq = (size_t)qb->n;
+        std::vector<double> F((size_t)n);
+        for (size_t r = 0; r < R; ++r) {
+            int8_t *dst = S->samples + r * (size_t)n;
+            for (int32_t i = 0; i < n; ++i) dst[i] = (int8_t)(2 * inner->samples[r * nq + (size_t)i] - 1);  // binary -> spin
+            if (o.greedy_polish) greedy_polish(hm, dst, F.data());
+        }
+        S->flags = inner->flags | (n_aux > 0 ? QISING_FLAG_QUADRATIZED : 0u);
+        if (inner->flags & QISING_FLAG_PRESOLVED) {
+            // report presolve fixings among the original variables only
+            std::vector<int8_t> fx(nq);
+            int32_t nf = 0, cnt = 0;
+            st = qpbo_fix(ctx, qb.get(), fx.data(), &nf);
+            if (st != QISING_OK) return st;
+            for (int32_t i = 0; i < n; ++i) cnt += fx[(size_t)i] != 0;
+            S->vars_fixed_presolve = cnt;
+        }
+        S->mean_accept_rate = inner->mean_accept_rate;
+    }
+    for (size_t r = 0; r < R; ++r) S->energies[r] = hubo_energy_spins(hubo, S->samples + r * (size_t)n);
+    finish_set(S, hubo->vartype, o, t0);
+    *out = S;
+    g.s = nullptr;
+    return QISING_OK;
+    QISING_CATCH(ctx)
+}
+
+}  // extern "C"

@@ -209,3 +209,17 @@ check-icm:
 
 clean:
 	rm -rf build
+
+# ---- sibling qising library (r024a; QISING_ABI = 1, independent of libhyq) ----
+.PHONY: qising test-qising test-qising-ubsan test-qising-asan qising-header-check
+qising:
+	$(MAKE) -C ising all
+test-qising:
+	$(MAKE) -C ising test
+test-qising-ubsan:
+	$(MAKE) -C ising test-ubsan
+test-qising-asan:
+	$(MAKE) -C ising test-asan
+# strict C99 + C++17 syntax check of include/qising/*.h
+qising-header-check:
+	$(MAKE) -C ising header-check

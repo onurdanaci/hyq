@@ -93,3 +93,8 @@ if(Python3_Interpreter_FOUND)
         )
     endif()
 endif()
+
+# Sibling qising library (r024a, QISING_ABI = 1): no link to any hyq target.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ising/CMakeLists.txt")
+    add_subdirectory(ising)
+endif()
