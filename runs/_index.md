@@ -353,3 +353,6 @@
 - [20261227T190500Z-laptop-01-opt-ext-laptop01](20261227T190500Z-laptop-01-opt-ext-laptop01/CONTEXT.md) - laptop-01 (r025a-opt-grad-dfree): opt-ext-laptop01 [198.65s] (pass)
 - [20261227T190502Z-laptop-02-opt-ext-laptop02](20261227T190502Z-laptop-02-opt-ext-laptop02/CONTEXT.md) - laptop-02 (r025a-opt-grad-dfree): opt-ext-laptop02 [106.524s] (pass)
 - [20261227T190504Z-local-opt-ext-air](20261227T190504Z-local-opt-ext-air/CONTEXT.md) - local (r025a-opt-grad-dfree): opt-ext-air [112.761s] (pass)
+- [20261227T200836Z-laptop-01-grad-laptop01](20261227T200836Z-laptop-01-grad-laptop01/CONTEXT.md) - laptop-01 (r025b-alg-psr-qnspsa-rotosolve): grad-laptop01 [347.925s] (fail)
+- [20261227T200838Z-laptop-02-grad-laptop02](20261227T200838Z-laptop-02-grad-laptop02/CONTEXT.md) - laptop-02 (r025b-alg-psr-qnspsa-rotosolve): grad-laptop02 [534.576s] (fail)
+- [20261227T200840Z-local-grad-air](20261227T200840Z-local-grad-air/CONTEXT.md) - local (r025b-alg-psr-qnspsa-rotosolve): grad-air [514.778s] (pass)

@@ -147,6 +147,16 @@ static double run_alg_E(hyq_alg *a, hyq_backend *B, double *theta_out, size_t P)
     }
 }
 
+/* hyq_vqe borrows its optimizer: run, then destroy the optimizer (LSan) */
+static double run_vqe_E(const hyq_circuit *c, const hyq_observable *H, hyq_opt *o, const hyq_vqe_options *vo,
+                        hyq_backend *B, double *theta_out, size_t P) {
+    double E;
+    if (!o) return NAN;
+    E = run_alg_E(hyq_vqe_new(c, H, o, vo), B, theta_out, P);
+    o->destroy(o->self);
+    return E;
+}
+
 /* Ridders-extrapolated central difference of E along theta_p (Numerical Recipes dfridr: h0, con 1.4, 10 tableau rows) */
 static double ridders(hyq_backend *B, const hyq_circuit *c, const double *th, const hyq_observable *H, size_t p, double h0, double *err_out) {
     double a[10][10], tp[64], hh = h0, err = 1e300, ans = NAN;
@@ -459,21 +469,21 @@ static void gate2(void) {
         P = (size_t)hyq_owned_circuit_get(c1)->nparams;
         for (p = 0; p < P; ++p) x0[p] = 0.5 * runif();
         exact_eigs(&H1, 3, -1, w); Eg = w[0];
-        E = run_alg_E(hyq_vqe_new(hyq_owned_circuit_get(c1), &H1, hyq_rotosolve_opt_new(hyq_owned_circuit_get(c1), x0, &ro), &vo), B, th, P);
+        E = run_vqe_E(hyq_owned_circuit_get(c1), &H1, hyq_rotosolve_opt_new(hyq_owned_circuit_get(c1), x0, &ro), &vo, B, th, P);
         printf("  gate2 Rotosolve RY-CZ (R=1) TFIM-3: E - E0 = %.2e\n", E - Eg);
         CHECK(fabs(E - Eg) < 1e-8, "Rotosolve RY-CZ %.3e", E - Eg);
         P = (size_t)hyq_owned_circuit_get(c2)->nparams;
         for (p = 0; p < P; ++p) x0[p] = 0.5 * runif();
         exact_eigs(&H2, 4, 2, w); Eg = w[0];
-        E = run_alg_E(hyq_vqe_new(hyq_owned_circuit_get(c2), &H2, hyq_rotosolve_opt_new(hyq_owned_circuit_get(c2), x0, &ro), &vo), B, th, P);
+        E = run_vqe_E(hyq_owned_circuit_get(c2), &H2, hyq_rotosolve_opt_new(hyq_owned_circuit_get(c2), x0, &ro), &vo, B, th, P);
         printf("  gate2 Rotosolve Givens (R=2) N=2 sector: E - E0 = %.2e\n", E - Eg);
         CHECK(fabs(E - Eg) < 1e-8, "Rotosolve Givens %.3e", E - Eg);
         {
             hyq_lbfgs_options lo; hyq_psr_opt_options pp;
             hyq_lbfgs_options_init(&lo); lo.max_iters = 500;
             hyq_psr_opt_options_init(&pp); pp.owns_inner = 1;
-            E = run_alg_E(hyq_vqe_new(hyq_owned_circuit_get(c2), &H2,
-                                      hyq_psr_opt_new(hyq_owned_circuit_get(c2), hyq_lbfgs_new(P, x0, &lo), &pp), &vo), B, th, P);
+            E = run_vqe_E(hyq_owned_circuit_get(c2), &H2,
+                          hyq_psr_opt_new(hyq_owned_circuit_get(c2), hyq_lbfgs_new(P, x0, &lo), &pp), &vo, B, th, P);
             printf("  gate2 PSR(Wierichs R=2)+L-BFGS Givens: E - E0 = %.2e\n", E - Eg);
             CHECK(fabs(E - Eg) < 1e-8, "PSR L-BFGS Givens %.3e", E - Eg);
         }
@@ -564,13 +574,15 @@ static void gate3(void) {
         spy_t spy; hyq_vqe_options vo; hyq_pauli t2[32]; hyq_observable H2;
         hyq_backend *B = hyq_ref_statevector_new(77);
         hyq_alg *a;
+        hyq_opt *bo;
         hyq_ansatz_np_fabric_new(4, HYQ_NP_QUBIT_GIVENS, 1, 0x5, &c2);
         H2.nterms = np_ham(4, t2); H2.terms = t2;
         P = (size_t)hyq_owned_circuit_get(c2)->nparams;
         for (p = 0; p < P; ++p) th[p] = 2.0 * runif() - 1.0;
         spy_init(&spy, P, th, 1, 1, (size_t)S);
         hyq_vqe_options_init(&vo); vo.shots_per_group = 4096; vo.seed = 5;
-        a = hyq_vqe_new(hyq_owned_circuit_get(c2), &H2, hyq_psr_opt_new(hyq_owned_circuit_get(c2), &spy.base, NULL), &vo);
+        bo = hyq_psr_opt_new(hyq_owned_circuit_get(c2), &spy.base, NULL);
+        a = bo ? hyq_vqe_new(hyq_owned_circuit_get(c2), &H2, bo, &vo) : NULL;
         lo = 1e9; hi = 0.0;
         if (a) {
             hyq_opt *op = NULL;
@@ -586,6 +598,7 @@ static void gate3(void) {
             a->destroy(a->self);
             (void)op;
         } else CHECK(0, "sampled VQE construction");
+        if (bo) bo->destroy(bo->self);
         B->destroy(B->self);
     }
     hyq_owned_circuit_destroy(c1); hyq_owned_circuit_destroy(c2);
@@ -621,9 +634,9 @@ static void gate4_case(const char *name, const hyq_circuit *c, const hyq_observa
         } else { eq[seed] = NAN; if (a) a->destroy(a->self); }
         hyq_vqe_options_init(&vo);
         hyq_spsa_options_init(&so); so.max_evals = 6 * steps; so.seed = 7 + (uint64_t)seed;   /* library-default gains */
-        es[seed] = run_alg_E(hyq_vqe_new(c, H, hyq_spsa_new(P, x0, &so), &vo), B, NULL, P) - E0;
+        es[seed] = run_vqe_E(c, H, hyq_spsa_new(P, x0, &so), &vo, B, NULL, P) - E0;
         hyq_spsa_options_init(&so); so.max_evals = 6 * steps; so.seed = 7 + (uint64_t)seed; so.a = spsa_tuned_a; /* grid-tuned a */
-        et[seed] = run_alg_E(hyq_vqe_new(c, H, hyq_spsa_new(P, x0, &so), &vo), B, NULL, P) - E0;
+        et[seed] = run_vqe_E(c, H, hyq_spsa_new(P, x0, &so), &vo, B, NULL, P) - E0;
         if (eq[seed] < best) best = eq[seed];
         printf("  gate4 %-12s seed %d: untrained %.3e  QN-SPSA %.3e  1-SPSA default a %.3e  1-SPSA tuned a=%.1f %.3e\n", name, seed,
                er[seed], eq[seed], es[seed], spsa_tuned_a, et[seed]);
