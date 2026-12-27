@@ -316,3 +316,6 @@
 - [20261227T132326Z-laptop-01-qising-solvers-reaudit1-laptop01](20261227T132326Z-laptop-01-qising-solvers-reaudit1-laptop01/CONTEXT.md) - laptop-01 (r024b-ising-linear-lns): qising-solvers-reaudit1-laptop01 [153.748s] (pass)
 - [20261227T132326Z-laptop-02-qising-solvers-reaudit1-laptop02](20261227T132326Z-laptop-02-qising-solvers-reaudit1-laptop02/CONTEXT.md) - laptop-02 (r024b-ising-linear-lns): qising-solvers-reaudit1-laptop02 [66.835s] (pass)
 - [20261227T132326Z-local-qising-solvers-reaudit1-air](20261227T132326Z-local-qising-solvers-reaudit1-air/CONTEXT.md) - local (r024b-ising-linear-lns): qising-solvers-reaudit1-air [71.451s] (pass)
+- [20261227T132743Z-laptop-01-qising-cuda-laptop01](20261227T132743Z-laptop-01-qising-cuda-laptop01/CONTEXT.md) - laptop-01 (r024c-ising-cuda-kernels): qising-cuda-laptop01 [533.828s] (pass)
+- [20261227T132745Z-laptop-02-qising-cuda-stub-laptop02](20261227T132745Z-laptop-02-qising-cuda-stub-laptop02/CONTEXT.md) - laptop-02 (r024c-ising-cuda-kernels): qising-cuda-stub-laptop02 [61.912s] (pass)
+- [20261227T132747Z-local-qising-cuda-stub-air](20261227T132747Z-local-qising-cuda-stub-air/CONTEXT.md) - local (r024c-ising-cuda-kernels): qising-cuda-stub-air [71.027s] (pass)

@@ -1,0 +1,10 @@
+{
+  "run_id": "20261227T132743Z-laptop-01-qising-cuda-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r024c-ising-cuda-kernels",
+  "commit": "d017324",
+  "exit_code": 0,
+  "elapsed_seconds": 533.828,
+  "command": "export PATH=/usr/local/cuda/bin:$PATH; step(){ n=$1; shift; \"$@\" > /tmp/q024c_$n.log 2>&1; rc=$?; grep -aE \"passed|DIGEST|exports-check|header-check|extra-symbols|^pass|SUMMARY|LEAK|linsolve|Max-Cut|maxcut|TVD|parity|VRAM|coexist\" /tmp/q024c_$n.log | sed \"s/^/[$n] /\"; [ $rc -eq 0 ] || { echo \"[$n] FAILED rc=$rc\"; tail -25 /tmp/q024c_$n.log; exit $rc; }; }; step clean make -s -C ising clean; step cuda make -C ising test USE_CUDA=1; step memcheck make -C ising test-cuda-memcheck USE_CUDA=1; step racecheck sh -c \"QISING_CUDA_QUICK=1 compute-sanitizer --tool racecheck --error-exitcode 9 build/test_ising_cuda\"; step libhyq make HYQ_CUDA=1 build/libhyq.so; step coexist make test-qising-coexist HYQ_CUDA=1; step stub sh -c \"make -s -C ising clean && make -C ising test && make -C ising test-ubsan && make -C ising test-asan\"; step bounds python3 _tools/check_boundaries.py"
+}
