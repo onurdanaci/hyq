@@ -58,6 +58,10 @@ struct qising_context {
     qising_hardware_graph_t graph{};
     std::vector<int32_t> graph_edges;
     std::vector<uint8_t> graph_active;
+    // registered graph, indexed once at registration (Carbon r024d RA-6): sorted
+    // deduplicated active edges and the hardware hash of the embedding cache key
+    std::vector<std::pair<int32_t, int32_t>> graph_aedges;
+    uint64_t graph_hw = 0;
     qising_hw_schedule_t sched{};
     std::vector<double> sched_t, sched_s;
     qising_context() { err[0] = '\0'; }
@@ -179,6 +183,7 @@ int32_t bqm_from_canonical(qising_context_t *ctx, int32_t n, int32_t vartype,
 
 // r024d: cached embedding for (bqm topology, graph or the registered graph)
 int32_t check_hardware_graph(qising_context_t *ctx, const qising_hardware_graph_t *graph);
+void graph_index(const qising_hardware_graph_t *g, std::vector<std::pair<int32_t, int32_t>> &edges, uint64_t &hw);
 int32_t check_sample_options(qising_context_t *ctx, const qising_sample_options_t *opts);
 int32_t embedding_lookup(qising_context_t *ctx, const qising_bqm_t *bqm, const qising_hardware_graph_t *graph,
                          const qising_embedding **out);

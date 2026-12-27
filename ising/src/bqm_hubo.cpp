@@ -358,6 +358,8 @@ QISING_EXPORT int32_t qising_context_set_physical_qpu_callback(qising_context_t 
         ctx->has_graph = 0;
         ctx->graph_edges.clear();
         ctx->graph_active.clear();
+        ctx->graph_aedges.clear();
+        ctx->graph_hw = 0;
         ctx->sched_t.clear();
         ctx->sched_s.clear();
         return QISING_OK;
@@ -396,6 +398,7 @@ QISING_EXPORT int32_t qising_context_set_physical_qpu_callback(qising_context_t 
     ctx->graph.struct_size = sizeof ctx->graph;
     ctx->graph.edges = ctx->graph_edges.empty() ? nullptr : ctx->graph_edges.data();
     ctx->graph.qubit_active = ctx->graph_active.empty() ? nullptr : ctx->graph_active.data();
+    qisingi::graph_index(&ctx->graph, ctx->graph_aedges, ctx->graph_hw);
     ctx->sched_t = std::move(st);
     ctx->sched_s = std::move(ss);
     ctx->sched = sc;

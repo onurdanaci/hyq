@@ -298,6 +298,11 @@ bool valid_embedding(const qising_bqm_t *b, const std::vector<std::vector<int32_
 
 namespace qisingi {
 
+void graph_index(const qising_hardware_graph_t *g, std::vector<std::pair<int32_t, int32_t>> &edges, uint64_t &hw) {
+    edges = active_edges(g);
+    hw = hw_hash_of(g, edges);
+}
+
 int32_t embedding_lookup(qising_context_t *ctx, const qising_bqm_t *b, const qising_hardware_graph_t *graph,
                          const qising_embedding **out) {
     *out = nullptr;
@@ -309,8 +314,10 @@ int32_t embedding_lookup(qising_context_t *ctx, const qising_bqm_t *b, const qis
         const int32_t st = qisingi::check_hardware_graph(ctx, graph);
         if (st != QISING_OK) return st;
     }
-    const auto edges = active_edges(graph);
-    const uint64_t hw = hw_hash_of(graph, edges);
+    std::vector<std::pair<int32_t, int32_t>> own_edges;
+    uint64_t hw = ctx->graph_hw;
+    if (graph != &ctx->graph) qisingi::graph_index(graph, own_edges, hw);  // caller graph: indexed per call
+    const auto &edges = graph == &ctx->graph ? ctx->graph_aedges : own_edges;
     const auto key = std::make_pair(b->topo_hash, hw);
     const auto it = ctx->emb_index.find(key);
     if (it != ctx->emb_index.end()) {
@@ -384,7 +391,7 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
     for (int32_t i = 0; i < n; ++i)
         for (int64_t k = emb->cptr[(size_t)i]; k < emb->cptr[(size_t)i + 1]; ++k) owner[(size_t)emb->cq[(size_t)k]] = i;
     // physical couplers: intra-chain and inter-chain hardware edges
-    const auto edges = active_edges(&g);
+    const auto &edges = ctx->graph_aedges;  // indexed at registration
     std::map<std::pair<int32_t, int32_t>, int32_t> npair;  // logical (i < j) -> # physical couplers
     for (const auto &p : edges) {
         int32_t i = owner[(size_t)p.first], j = owner[(size_t)p.second];
