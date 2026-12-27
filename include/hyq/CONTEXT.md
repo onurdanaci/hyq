@@ -9,9 +9,11 @@ One job: hold the minimal C99 headers shared across linkable libraries. **FROZEN
 | `core.h` | Every library (`core`, `compile`, `sim`, `opt`, `alg`, `py`) |
 | `device.h` | `compile`, `sim`, `py` (forbidden in `core`, `opt`, `alg`) |
 | `opt.h` | `opt`, `alg`, `py` (forbidden in `core`, `compile`, `sim`) |
+| `opt_ext.h` | Additive (`r025a`): `opt`, `alg`, `py`, `acceptance`, `examples` (includes only `core.h`, `opt.h`) |
 | `compile.h` | `compile`, `py`, `acceptance`, `examples` |
 | `sim.h` | `sim`, `py`, `acceptance`, `examples` |
 | `alg.h` | `alg`, `py`, `acceptance`, `examples` |
+| `grad.h` | Additive (`r025b`): `alg`, `py`, `acceptance`, `examples` (includes only `core.h`, `opt.h`, `opt_ext.h`, `primitives.h`) |
 
 ## Check
 Run `python3 _tools/check_boundaries.py` and compile every header with `clang -std=c99 -pedantic -Wall -Wextra -Werror`.

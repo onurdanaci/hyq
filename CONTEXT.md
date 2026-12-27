@@ -12,7 +12,7 @@ The flow in one line: brief a single-library round, build or break it under sani
 | Multi-hardware runs | Record Library | [runs/CONTEXT.md](runs/CONTEXT.md) |
 | Public C99 contracts | Frozen Shelf (`HYQ_ABI = 3`) & Sibling Shelf (`QISING_ABI = 1`) | [include/hyq/CONTEXT.md](include/hyq/CONTEXT.md) · [include/qising/CONTEXT.md](include/qising/CONTEXT.md) |
 | Linkable C/C++/Python targets | Contract-scoped DAG (+ zero-coupling `qising` sibling) | [core](core/CONTEXT.md) · [compile](compile/CONTEXT.md) · [sim](sim/CONTEXT.md) · [opt](opt/CONTEXT.md) · [alg](alg/CONTEXT.md) · [cal](cal/CONTEXT.md) · [py](py/CONTEXT.md) · [ising](ising/CONTEXT.md) |
-| Undergrad docs & verified notebooks | Pedagogical Wiki & Tutorials | [wiki](wiki/CONTEXT.md) (incl. [wiki/12](wiki/12-ising-qubo-hubo-and-dwave-annealing.md) & [jupyter_tutorials](wiki/jupyter_tutorials/CONTEXT.md) `4.1`–`4.14`) |
+| Undergrad docs & verified notebooks | Pedagogical Wiki & Tutorials | [wiki](wiki/CONTEXT.md) (incl. [wiki/12](wiki/12-ising-qubo-hubo-and-dwave-annealing.md), [wiki/13](wiki/13-gradients-and-quantum-aware-optimizers.md) & [jupyter_tutorials](wiki/jupyter_tutorials/CONTEXT.md) `4.1`–`4.15`) |
 | Symbol & concept definitions | ICM Glossary | [glossary](glossary/CONTEXT.md) (incl. [glossary/ising.md](glossary/ising.md)) |
 | End-to-end & caller suites | Gated test shelves | [acceptance](acceptance/CONTEXT.md) · [examples](examples/CONTEXT.md) |
 
@@ -25,4 +25,4 @@ The flow in one line: brief a single-library round, build or break it under sani
 
 ## Intentional ICM invariant note
 
-- **Invariant #3 override on C/C++ library folders:** `core/`, `compile/`, `sim/`, `opt/`, `alg/`, `cal/`, `py/`, and sibling `ising/` (`QISING_ABI = 1`, zero `hyq` coupling; Phase 14 `r024a`–`r024d` closed, `r024e` docs/tutorials active) are a link-dependency DAG of CMake/Make targets rather than a sequential pipeline, so they keep stable library names while execution order is numbered inside `agent_notebook/rounds/rNNN-*/01_..04_`.
+- **Invariant #3 override on C/C++ library folders:** `core/`, `compile/`, `sim/`, `opt/`, `alg/`, `cal/`, `py/`, and sibling `ising/` (`QISING_ABI = 1`, zero `hyq` coupling; Phase 14 `r024a`–`r024e` closed; Phase 15 `r025a`–`r025c` closed, `r025d` docs/tutorial active) are a link-dependency DAG of CMake/Make targets rather than a sequential pipeline, so they keep stable library names while execution order is numbered inside `agent_notebook/rounds/rNNN-*/01_..04_`.

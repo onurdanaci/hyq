@@ -135,8 +135,10 @@ All seven algorithms construct a `hyq_alg` handle that talks exclusively through
 
 - **Links:** [02 — QAOA 8Q MaxCut/SAT](jupyter_tutorials/02_qaoa_8q_maxcut_sat.ipynb)
 
+> **Phase 15 update (`HYQ_ABI = 3` untouched):** Additive gradient, quasi-Newton, derivative-free, analytic coordinate-sweep, and $O(1)$-circuit natural-gradient optimizers now live in [opt_ext.h](../include/hyq/opt_ext.h) (`Adam`/`AMSGrad`/`AdamW`, `SGD`, `L-BFGS`/`L-BFGS-B`, `FDGradOpt`, `2-SPSA`, `Powell`, `Nelder-Mead`), [grad.h](../include/hyq/grad.h) (`hyq_inspect_param_spectrum`, `hyq_eval_psr_gradient`, `hyq_eval_fubini_study`, `PSROpt`, `RotosolveOpt`, `QNSPSA`, `GradVQE`), and [py/hyq/optimizers.py](../py/hyq/optimizers.py). See [13 — Gradients & Quantum-Aware Optimizers](13-gradients-and-quantum-aware-optimizers.md) and [glossary/optimizers.md](../glossary/optimizers.md).
+
 ## Further Reading
 
 - Previous: [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md)
-- Next: [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md)
-- Primary specs: [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [qaoa.h](../include/hyq/qaoa.h), [traps.md](../_shared/traps.md)
+- Next: [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) · Phase 15 optimizers: [13 — Gradients & Quantum-Aware Optimizers](13-gradients-and-quantum-aware-optimizers.md)
+- Primary specs: [opt.h](../include/hyq/opt.h), [opt_ext.h](../include/hyq/opt_ext.h), [alg.h](../include/hyq/alg.h), [grad.h](../include/hyq/grad.h), [qaoa.h](../include/hyq/qaoa.h), [traps.md](../_shared/traps.md)

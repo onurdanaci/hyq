@@ -7,6 +7,8 @@ One job: implement all seven hybrid quantum algorithm families and their equal-b
 - Reference (every run): `../include/hyq/opt.h`
 - Reference (every run): `../include/hyq/alg.h`
 - Reference (every run): `../include/hyq/qaoa.h`
+- Reference (every run): `../include/hyq/opt_ext.h`
+- Reference (every run): `../include/hyq/grad.h`
 - Reference (every run): `../_shared/abi-rules.md`
 - Reference (every run): `../_shared/honesty-rules.md`
 - Reference (every run): `../_shared/traps.md`
@@ -24,9 +26,14 @@ Do NOT load: `device.h`, `compile/`, `sim/`, `py/`, or `_shared/blueprint.md`.
    - `Quantum Kernels`: (a) `HYQ_KERNEL_FIDELITY` Gram matrix + PSD clip + C KRR/SVM, (b) `HYQ_KERNEL_PROJECTED` $O(N)$ 1-local Pauli RBF kernel, and (c) `HYQ_KERNEL_SWAP_CLASSIFIER` (**Blank et al. arXiv:1909.02611** weighted $n$-copy swap-test / Helstrom $\langle Z_{\mathrm{anc}} Z_{\mathrm{label}} \rangle$ classifier without post-selection, benchmarked against `ibmq-ourense-2019-09-29` curve $a_{\mathrm{sim}} \approx 0.8213$).
 3. **Phase 9 (`QAOA`):**
    - `QAOA` (`../include/hyq/qaoa.h`): diagonal cost-Hamiltonian ansatz with `HYQ_QAOA_MIXER_X` or Hamming-weight-preserving `HYQ_QAOA_MIXER_XY_RING`, paired with `hyq_qaoa_eval_cost` and optimizer-driven ask/feed execution.
+4. **Phase 15 (`r025b`, `grad.h`):**
+   - `src/psr_grad.c`: untied Pauli-rotation lowering, `hyq_inspect_param_spectrum`, one-request `hyq_eval_psr_gradient` & `hyq_eval_fubini_study`, Wierichs `hyq_psr_opt_new` (`HYQ_PSR_STRICT` Trap `#52` guard / `HYQ_PSR_FALLBACK_FD`), and `hyq_grad_vqe_new`.
+   - `src/qnspsa_rotosolve.c`: 3-point & generalized DFT `hyq_rotosolve_opt_new` (sticky noise & fatal-error flags) and `O(1)`-circuit `hyq_qnspsa_new`.
+   - Extends `src/vqd.c` (`default_opt_kind = 5..8`) and `src/shadow_adapt.c` (`inner_opt_kind = 5..9`) without changing struct layouts.
 
 ## Docs & Glossary
 - [Wiki 06 — Optimizers & Hybrid Algorithms](../wiki/06-optimizers-and-algorithms.md)
+- [Wiki 13 — Gradients & Quantum-Aware Optimizers](../wiki/13-gradients-and-quantum-aware-optimizers.md)
 - [Glossary — Algorithms](../glossary/algorithms.md)
 
 ## Outputs

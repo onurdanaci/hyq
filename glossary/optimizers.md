@@ -87,3 +87,32 @@ hyq_opt *hyq_cobyla_new(size_t nparams, const double *x0, const hyq_cobyla_optio
 int hyq_gauss_newton_step(size_t m, size_t n, const double *J_row_major,
                           const double *residual, double damping, double *step_out);
 ```
+
+## 4. Additive Classical & Gradient Optimizers (`opt_ext.h`, `r025a`)
+
+Source: [opt_ext.h](../include/hyq/opt_ext.h). Companion chapter: [wiki/13 — Gradients & Quantum-Aware Optimizers](../wiki/13-gradients-and-quantum-aware-optimizers.md). Includes only `core.h` and `opt.h`.
+
+### `hyq_grad_opt` Vtable (LP64: `56` bytes)
+
+```c
+typedef struct hyq_grad_opt {
+    uint32_t abi;
+    void    *self;
+    int        (*ask)(void *self, const double **x_out, int32_t *need_value_out, int32_t *need_grad_out);
+    int        (*tell)(void *self, double value, double value_var, const double *grad, const double *grad_var);
+    int        (*best)(void *self, double *x_out, double *value_out);
+    const char *(*error)(void *self);
+    void       (*destroy)(void *self);
+} hyq_grad_opt;
+```
+
+- Enums: `hyq_lr_schedule` (`HYQ_LR_CONSTANT = 0`, `HYQ_LR_COSINE = 1`, `HYQ_LR_INV_SQRT = 2`), `hyq_line_search` (`HYQ_LS_STRONG_WOLFE = 0`, `HYQ_LS_ARMIJO = 1`), `hyq_fd_mode` (`HYQ_FD_CENTRAL = 0`, `HYQ_FD_FORWARD = 1`).
+- `hyq_grad_opt` constructors (`hyq_*_options_init` pairs):
+  - `hyq_adam_new(nparams, x0, opts)` (`hyq_adam_options`: `max_iters=1000`, `lr=1e-2`, `beta1=0.9`, `beta2=0.999`, `eps=1e-8`, `amsgrad`, `weight_decay`, `max_grad_norm`, `lr_schedule`, `schedule_steps`, `lr_min`, `snr_damping`, `track_value=1`, `grad_tol`).
+  - `hyq_sgd_new(nparams, x0, opts)` (`hyq_sgd_options`: classical / `nesterov` momentum, same schedules/clipping/SNR damping).
+  - `hyq_lbfgs_new(nparams, x0, opts)` (`hyq_lbfgs_options`: `max_iters=1000`, `max_evals=100000`, `memory=10`, `grad_tol=1e-8`, `ftol=0`, `line_search=STRONG_WOLFE`, `c1=1e-4`, `c2=0.9`, `max_line_evals=30`, `curvature_eps=1e-10`, `lower`, `upper`; power-of-two internal scaling, Trap `#30`/`#48`).
+- `hyq_opt` bridge & derivative-free constructors:
+  - `hyq_fd_grad_opt_new(nparams, inner, opts)` (`hyq_fd_options`: `mode=CENTRAL`, `step=1e-6`, `relative_step=0`, `owns_inner=0`).
+  - `hyq_spsa2_new(nparams, x0, opts)` (`hyq_spsa2_options`: Spall 2000 4-point batch, Jacobi PSD floor, `max_evals=1000`, `a=0.5`, `c=0.1`, `hessian_floor=1e-2`, `seed=1`).
+  - `hyq_powell_new(nparams, x0, opts)` (`hyq_powell_options`: `max_evals=10000`, `ftol=1e-12`, `xtol=1e-12`, `line_tol=1e-8`, `initial_step=1.0`).
+  - `hyq_nelder_mead_new(nparams, x0, opts)` (`hyq_nelder_mead_options`: Gao-Han 2012, `max_evals=10000`, `ftol=1e-12`, `xtol=1e-10`, `initial_step=0`, `restarts=0`).

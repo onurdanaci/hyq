@@ -1,7 +1,7 @@
 ---
 title: "r025d: Phase 15D Optimizer Wiki, Glossary, Map & Tutorial 4.15"
 description: "Wave 1 (parallel): draft wiki/13. Wave 2 (after r025a-c): live wiki/13, wiki/06, glossary, map, CONTEXTs, and live CPU+GPU Tutorial 4.15"
-status: in-strike
+status: done
 phase: "15"
 target_dir: "wiki"
 strike_agent: "helium-writer"
@@ -17,6 +17,6 @@ Two zero-conflict waves:
 | Stage | Owner | Gate Artifact |
 |---|---|---|
 | [01_brief](01_brief/CONTEXT.md) | Orchestrator (Neon) + Carbon | [01_brief/output/check.md](01_brief/output/check.md) |
-| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | `02_strike/output/check.md` |
-| [03_polemos](03_polemos/CONTEXT.md) | `carbon` (cross-vendor!) | `03_polemos/output/check.md` |
-| [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | `04_aufhebung/output/check.md` |
+| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | [02_strike/output/check.md](02_strike/output/check.md) |
+| [03_polemos](03_polemos/CONTEXT.md) | `carbon` (cross-vendor!) | [03_polemos/output/check.md](03_polemos/output/check.md) |
+| [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | [04_aufhebung/output/check.md](04_aufhebung/output/check.md) |

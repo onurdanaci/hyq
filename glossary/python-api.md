@@ -1,7 +1,7 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [primitives.py](../py/hyq/primitives.py), [providers/__init__.py](../py/hyq/providers/__init__.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [optimizers.py](../py/hyq/optimizers.py), [primitives.py](../py/hyq/primitives.py), [providers/__init__.py](../py/hyq/providers/__init__.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
@@ -196,7 +196,7 @@ Stdlib-only wrappers re-exported from `py/hyq/__init__.py` (`excited`, `adaptive
 | `QSE` / `NOQKD` | `excited.py` | Subspace `Algorithm` subclasses (`.diagnostics() -> (kept_rank, cond_s)`). |
 | `VQD` / `SSVQE` | `excited.py` | Variational excited-state `Algorithm` subclasses (`VQD.max_overlap() -> float`). |
 | `QNG` / `VarQITE` | `adaptive.py` | Natural-gradient / McLachlan imaginary-time `Algorithm` subclasses (`metric="diag"|"block_diag"|"full"`, `.trajectory() -> list[float]`). |
-| `ShadowAdapt` | `adaptive.py` | Shadow-screened ADAPT-VQE `Algorithm` subclass (`inner="cobyla"|"spsa"|"cmaes"|"qng"`, `.history()`, `.circuit() -> OwnedCircuit`). |
+| `ShadowAdapt` | `adaptive.py` | Shadow-screened ADAPT-VQE `Algorithm` subclass (`inner="cobyla"|"spsa"|"cmaes"|"qng"|"lbfgs_psr"|"adam_psr"|"rotosolve"|"spsa2"|"qnspsa"`, `.history()`, `.circuit() -> OwnedCircuit`). |
 | `CloudQpuAdapter` | `providers/base.py` | `PythonQpuBackend` enforcing single `mitigation_owner` (`"hyq"` forces `optimization_level=0`, refuses `PROVIDER_MITIGATION_KEYS`; `"provider"` forbids `fold > 1`, folded/twirled/DD snapshots, `twirl_samples > 1`), QWC clique planning, manifest dedup, and retries. |
 | `JobManifest` | `providers/manifest.py` | Durable SQLite (`WAL`, `synchronous=FULL`) or atomic JSON job store keyed by `compute_item_fingerprint` (`options_sha256`, content bytes, `-0.0 -> +0.0`, occurrence index). |
 | `RateCard` / `CostEstimator` | `providers/base.py` | Pre-flight `CostQuote` estimator (`RateCard.preset(...)` illustrative 2025 snapshots). |
@@ -204,3 +204,20 @@ Stdlib-only wrappers re-exported from `py/hyq/__init__.py` (`excited`, `adaptive
 | `MockCloudTransport` | `providers/base.py` | Deterministic local queue emulator with `SimulatedCrash` injection, poll ticks, optional physical readout error, and fingerprint-seeded counts. |
 | `translate_item` / `emit_qasm3` | `providers/translate.py` | Exact IR lowering (`TranslatedCircuit`, `IROp`), `check_readout_layout`, `lower_native`, `lower_to_cx`, `fold_two_qubit`, OpenQASM 3 rendering. |
 | `IbmRuntimeAdapter`, `BraketAdapter`, `IonQAdapter`, `IqmAdapter` | `providers/__init__.py` | Lazy-loaded cloud adapters (`get_provider(name, **kw)` also accepts `"mock"`). |
+
+## 12. `optimizers.py` — Gradient, Derivative-Free & Circuit-Aware Optimizers (`r025a`–`r025c`)
+
+Stdlib-only wrapper around [opt_ext.h](../include/hyq/opt_ext.h) and [grad.h](../include/hyq/grad.h), re-exported from `py/hyq/__init__.py` (`hyq.optimizers`). Import-time `_layout_check()` verifies 15 structs (12 options structs via `*_options_init()` `struct_size` + `HyqGradOpt` 56 B, `HyqParamSpectrum` 32 B, `HyqGradEvalInfo` 64 B). Strict Trap `#38`/`#47` parsing locks `owns_inner`/`owns_grad_opt` in `_HIDDEN` and rejects `str`/`bytes`/`bytearray`/`memoryview` parameter vectors.
+
+| Symbol | Signature / Role |
+|---|---|
+| `HAVE_OPTIMIZER_SYMBOLS` | `bool` — `False` if the loaded `libhyq` predates `r025a`/`r025b`. |
+| `GradOpt` | `Handle` owning `hyq_grad_opt *` (`.ask() -> (rc, x, need_value, need_grad)`, `.tell(value, value_var, grad, grad_var)`, `.best()`, `.error()`). Borrowed by `FDGradOpt`, `PSROpt`, `GradVQE`. |
+| `Adam` / `AMSGrad` / `SGD` / `LBFGS` | `GradOpt` subclasses (`lr_schedule`: `"constant"|"cosine"|"inv_sqrt"`; `LBFGS` adds `lower`, `upper`, `line_search="strong_wolfe"|"armijo"`). |
+| `SPSA2` / `Powell` / `NelderMead` | `HyqOpt` subclasses wrapping `hyq_{spsa2,powell,nelder_mead}_new`. |
+| `FDGradOpt` / `PSROpt` | `HyqOpt` bridges borrowing a `GradOpt` (`mode="central"|"forward"`; `policy="strict"|"fallback_fd"`). |
+| `RotosolveOpt` | `HyqOpt` for 3-point cosine (`R = 1`) / generalized DFT (`R >= 2`) coordinate minimization (rejects incommensurate parameters, Trap `#52`). |
+| `QNSPSA` / `GradVQE` | `Algorithm` subclasses exposing `.trajectory()` (`QNSPSA` records `(E+ + E-)/2` per step; `GradVQE` records value-bearing requests). |
+| `inspect_param_spectrum` | `inspect_param_spectrum(circuit) -> list[ParamSpectrum]`. |
+| `eval_psr_gradient` | `eval_psr_gradient(ansatz, H, theta, backend, ...) -> PsrGradient` (one request, `1 + 2U` items). |
+| `eval_fubini_study` | `eval_fubini_study(ansatz, theta, backend, *, metric="block_diag", overlap="adjoint", ...) -> FubiniStudy`. |

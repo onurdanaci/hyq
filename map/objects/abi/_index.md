@@ -5,6 +5,7 @@
 - [Ansatz, Feature Maps & QKernelExt](hyq-ansatz.md) - Variational ansatz builders, feature-map expansion specs, and extended quantum kernel runner (verified)
 - [hyq_alg & hyq_backend ABI Tables](hyq-core-vtables.md) - Inversion-of-control C99 role vtables and request/reply batch structs (verified)
 - [Excited-State Algorithms & GEVP](hyq-excited.md) - Regularized Hermitian GEVP, operator QSE, multi-state NO-QKD, 3-mode VQD, and weighted SSVQE (verified)
+- [Gradient, Derivative-Free & Circuit-Aware Optimizers](hyq-optimizers-grad.md) - Layer A (opt_ext.h) hyq_grad_opt/dfree optimizers and Layer B (grad.h) PSR, Rotosolve, QN-SPSA, and GradVQE (verified)
 - [hyq_owned_circuit & Primitive Lowering](hyq-primitives.md) - Content-hashed owned circuit handle, exact controlled-gate lowering, and one-request evaluators (verified)
 - [hyq_qaoa_options & QAOA Constructor](hyq-qaoa.md) - Additive QAOA algorithm builder (X and XY-ring mixers) and diagonal cost evaluator (verified)
 - [hyq_shadow_data & hyq_shadow_estimate](hyq-shadows.md) - Local-Clifford classical shadow CSR storage, universal collector, and U-statistic estimators (verified)
