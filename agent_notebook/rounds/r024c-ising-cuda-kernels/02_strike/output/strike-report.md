@@ -111,11 +111,11 @@ Pass.
 
 | Path | BSB | DSB |
 |---|---|---|
-| explicit | 1.55e-9 in 10 steps | 4.17e-9 in 14 steps |
-| factored | 1.55e-9 in 10 steps | 4.17e-9 in 14 steps |
+| explicit | 4.44e-9 in 12 steps | 7.81e-9 in 21 steps |
+| factored | 4.44e-9 in 12 steps | 7.81e-9 in 21 steps |
 
 - Factored matches explicit exactly.
-- At `726dc60` this took 12 and 21 steps. The new r024b subspace acceleration accounts for the drop.
+- Amended at `07e6eb1`. The first version of this report quoted 1.55e-9 in 10 steps and 4.17e-9 in 14 steps. Those counts came from the r024b subspace step that Carbon rejected (RE-AUDIT #2 RA2-1); it has been removed. The table now shows pure sampled-step refinement, the same step counts as at `726dc60`. Re-verified on the fleet at `07e6eb1`: `20261227T141639Z-laptop-01-qising-cuda-laptop01` (CUDA, memcheck, racecheck, coexistence), `20261227T141641Z-laptop-02-qising-cuda-stub-laptop02` and `20261227T141643Z-local-qising-cuda-stub-air` all pass.
 - Other gates:
   - On the caller's stream, DSB gives bitwise-identical results to the own-stream run.
   - The caller's stream is left intact and idle, and the device is restored.

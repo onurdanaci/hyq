@@ -11,7 +11,7 @@ pass: r024c kill gates 1–7 met on laptop-01 (RTX 3050 Ti, sm_86) at 726dc60, r
    - compute-sanitizer memcheck: 0 errors, 0 leaks; racecheck: 0 hazards;
    - check_boundaries passes; links 0 broken.
 
-Factored CUDA linear solve matches explicit (BSB 1.55e-9 in 10 steps, DSB 4.17e-9 in 14 steps).
+Factored CUDA linear solve matches explicit (BSB 4.44e-9 in 12 steps, DSB 7.81e-9 in 21 steps; amended at 07e6eb1 after the r024b RA2-1 subspace removal, previously quoted 10/14 steps came from that removed step).
 
 Runs: 20261227T132743Z-laptop-01-qising-cuda-laptop01, 20261227T132745Z-laptop-02-qising-cuda-stub-laptop02, 20261227T132747Z-local-qising-cuda-stub-air (all pass).
 
