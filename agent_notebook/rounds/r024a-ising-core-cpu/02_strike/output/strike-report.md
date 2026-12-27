@@ -1,6 +1,6 @@
 # r024a strike report — qising core CPU (`QISING_ABI = 1`)
 
-Author: Claude Opus (Hitman). Code commits: `543c151` (original), then `5ff778e` + `2c28518` (fixes for Carbon's `FAIL` audit; see [Audit response](#audit-response-carbon-fail-at-543c151) below). Auditor: Carbon (`03_polemos`); this stage does not audit itself.
+Author: Claude Opus (Hitman). Code commits: `543c151` (original), then `5ff778e` + `2c28518` (fixes for Carbon's `FAIL` audit; see [Audit response](#audit-response-carbon-fail-at-543c151)), then `ddbb73a` (fixes for `RE-AUDIT #1`; see [Re-audit response](#re-audit-1-response-carbon-fail-at-2c28518)). Auditor: Carbon (`03_polemos`); this stage does not audit itself.
 
 ## What was delivered
 
@@ -18,7 +18,7 @@ Firewall: zero edits to `include/hyq/`, `core/`, `compile/`, `sim/`, `opt/`, `al
 
 ## Kill gates (brief §3) — measured
 
-All gates are in `ising/tests/test_ising_core.c`: **480 passed, 0 failed** at `543c151`, and **516 passed, 0 failed** at `2c28518` on every host and build.
+All gates are in `ising/tests/test_ising_core.c`: **480 passed, 0 failed** at `543c151`, **516 passed, 0 failed** at `2c28518`, and **542 passed, 0 failed** at `ddbb73a` on every host and build.
 
 | # | Gate | Brief tolerance | Measured |
 |---|---|---|---|
@@ -115,3 +115,39 @@ The original battery was re-run, with patterns updated where the code had moved:
 
 - QPBO safety on multi-scale models is shown by randomized brute force (n ≤ 11) and by the hard-coded instances, not proven. The dust threshold of 64·ε·cap is a bound per augmentation count that is assumed, not derived.
 - Exact-arithmetic max flow is not implemented. When dust leaves the residual order uncertain, the presolve gives up fixings instead.
+
+## Re-audit #1 response (Carbon `FAIL` at `2c28518`)
+
+Carbon's [re-audit](../../03_polemos/output/audit.md) reported 2 BLOCKERs. Both are right: the `5ff778e` scaling was a **global** shift keyed to the largest coefficient. That flushed small terms in unrelated components, and β·2^e was clamped to `DBL_MAX`. Both are fixed in `ddbb73a`. The new gates fail **10 checks** on the `2c28518` library.
+
+| Finding | Fix | Gate (`test_audit_r024a`) |
+|---|---|---|
+| **R1** global `ldexp(v, -ex)` flushes 1e-200 next to 1e200 (energies and QPBO) | **Energies** (`bqm_hubo.cpp`, `ESum`): nothing is shifted unless max(\|c\|, \|E₀\|) > 2^960. Even then only the terms ≥ 2^900 are summed in shifted units, and the small terms are summed unshifted. **QPBO** (`presolve_qpbo.cpp`): each connected component over nonzero couplers is scaled by its own power of two to [2^959, 2^960). A component whose own span still leaves a nonzero coefficient below 2^-1000 (span > ~1960 bits) is marked unsafe and none of its spins is fixed. The weak-stage stand-down is now per component. | Carbon's instance: E(GS) = −1e-200 and E(exc) = +1e-200 exactly, QPBO never fixes the maximiser, SA optimum −1e-200. Subnormal 3e-310 next to 1e300 is exact. 300 + 300 block-diagonal unions at 2^600 ⊕ 2^-600 and at 2^990 ⊕ 2^-1000 (1990-bit span, beyond one window): fixings identical to each component alone, 0 violations. A single component spanning ~2000 bits is left unfixed. |
+| **R2** `beta_units` `DBL_MAX` clamp (TVD 0.48); `g0 + (g1−g0)·f` = Inf − Inf | `samplers_cpu.cpp`: models shift only outside the exponent window [−960, 960]. β and Γ are `Temp` = m·2^e: β·ΔE is v·ΔE on the fast path (\|e\| < 1000, the same bits as before) and `ldexp(m·ΔE, e)` otherwise. Nothing is clamped. x = βΓ/P is formed from the factors. The auto-ladder computes ln k / q from frexp(q). The ladder runs in log2 space when an end is off the fast path. Γ(f) uses the linear form when it is finite, else the convex combination in the larger exponent. | Carbon's h₀ = 1e307, J₁₂ = −0.001, β = 2000: SA and SQA P(s₁=s₂) vs exact 0.9820 (old 0.4986 / 0.4870). β = 2e300 (2^1058 in model units, factored path), βJ = −0.5: SA and SQA vs exact 0.7311. Quantum regime on the factored path (β 2e300, Γ 2e-300, P = 32) vs exact 2-spin TFIM diag 0.5313. Ladder 1e-310 .. 0.5 over 3 sweeps: the middle sweep is hot, P(down) vs analytic 0.8161. Subnormal model with explicit Γ 1 → 0.5: exact optimum, finite reads. |
+
+Carbon's subnormal Γ = NaN finding was real in the arithmetic, but it was **benign in observable behaviour**: with pb = NaN, `u < pb` is false, so no bond is placed. That is exactly the large-x limit pb → 0, which applies for any Γ ≳ 2^-38 at β ~ 1/max. No black-box gate can tell the two apart. The new code never forms the NaN: the window keeps Γ·2^102 finite, and the convex fallback never computes Inf − Inf.
+
+**Digests are unchanged** (Macs `21208e56de9a7947`, laptop-01 `cbb42c61b8d5cefd`). All shifts are exact powers of two, and the fast path reproduces the old bits for every in-window model.
+
+### Fleet runs at `ddbb73a`
+
+| Run | Host / toolchain | Steps | Result |
+|---|---|---|---|
+| [air](../../../../../runs/20261227T111419Z-local-qising-fix3-air/CONTEXT.md) | Air, Apple clang (working tree, which includes the uncommitted r024b sources) | clean, test, test-ubsan, root `qising-header-check` | pass: core 542/0 |
+| [laptop-01](../../../../../runs/20261227T111419Z-laptop-01-qising-fix3-laptop01/CONTEXT.md) | gcc 11.4 + OpenMP | clean, test, test-ubsan, test-asan (+LSan), CMake + negated `nm -D` | pass: 542/0 in all four builds, `extra-symbols=0` |
+| [laptop-02](../../../../../runs/20261227T111419Z-laptop-02-qising-fix3-laptop02/CONTEXT.md) | Apple clang 21 | clean, test, test-asan | pass: 542/0 |
+
+QPBO multi-scale probe outside the suite: 0 violations in 360k models on Air (9 seeds) and 160k on laptop-01; stress harness 200k: 0 violations.
+
+### Mutation testing of the re-audit fixes
+
+| Result | Mutants |
+|---|---|
+| Killed | `win_off` (global e shift, as before), `temp_nofactor`, `temp_clamp` (DBL_MAX), `sqa_x_unfactored`, `temp_div_wrong`, `ladder_nolog2`, `esum_noshift`, `esum_shiftall` (shift every term), `qpbo_global_shift`, `qpbo_unsafe_off`, `qpbo_comp_skip_global`, `weak_no_rprime`. Original-battery mutants adapted to the new code: `sa_metro_2beta`, `sqa_cluster_beta`, `qpbo_strong_flip`, `qpbo_no_selfcomp`, `hash_no_ci`, `ros_penalty_zero_guard`, `spin_hubo_parity`. All other original mutants are still killed. |
+| Survived: equivalent | `win_noup` (no upward shift for subnormal models): `Temp` already absorbs a subnormal 1/q, so this is only a normal-number hygiene margin. `calib_noinv` (ln k / q without frexp): under the window, q never gets small enough to overflow in the tested models. `qpbo_no_sym` (documented earlier). |
+| Not built | `gamma_old` (linear Γ formula everywhere): the build fails because the helper becomes unused. Per the NaN analysis above it is benign anyway. |
+
+### Still NOT tested (added)
+
+- Sampler models are still shifted globally when max > 2^960, so a term below ~2^-1000·2^(e−960) in such a model is flushed in the **dynamics**. Reported energies and QPBO are per term / per component and unaffected. A per-component sampler scaling was not implemented.
+- QPBO components with a span > ~1960 bits are left unfixed (conservative): that is correct, but no fixing is attempted.
