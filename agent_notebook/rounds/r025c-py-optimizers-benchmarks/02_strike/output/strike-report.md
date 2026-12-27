@@ -160,6 +160,6 @@ The first 3-host run at `d4c2b6f` failed. Two defects in my code caused it, both
 - **Noisy columns** check only the variational bound (finite, ≥ E0), not accuracy. QAOA + Rotosolve's +2.37 under Ourense noise is the QAOA ansatz at a fixed depth under noise, not an optimizer failure.
 - **Tolerances:** QNSPSA uses 1e−3 (a stochastic first-order method run for 2000 steps); all others use 1e−6.
 - **SSVQE ansatz:** uses `ry_cz(3, 6)`, because the default 3-qubit ansatz cannot represent both target states.
-- **Library change after the fleet:** the r025a RE-STRIKE #2 (`00ddf3f`) changed L-BFGS-B's first step. After it, `test_optimizers` is 131/0 on Air and 147/0 on laptop-01. None of these Python gates uses bounds, so their numbers are unchanged.
+- **Library change after the fleet:** the r025a RE-STRIKE #2 (`00ddf3f`) changed L-BFGS-B's first step. After it, `test_optimizers` is 147/0 on laptop-01, rebuilt with `make all` at `00ddf3f`. My first Air figure here ran on a stale dylib, because `make lib` does not rebuild it. Air is 131/0 on a real rebuild at `c8c4c42`. None of these Python gates uses bounds, so their numbers are unchanged.
 - **Future change:** the r025b re-strike (Carbon AUDIT #1, pending) will change Rotosolve with R ≥ 2 and `GradVQE`. I will re-run this round's Python suites with it.
 - **Overflow guards:** the r025a M3 overflow guards are not reachable on a 64-bit `size_t`.

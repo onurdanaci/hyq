@@ -224,5 +224,5 @@
 | `20261227T210737Z-local-opt-ext2-air` | Apple clang | 68/0 plain and UBSan; root and alg tests; bounds; links. |
 
 - Each record's `[regress]` lines include the box-Rosenbrock gate (29 iterations) and the RA1 checks.
-- **Python:** `py/tests/test_optimizers.py` 131/0 on Air against `00ddf3f`.
+- **Python:** `py/tests/test_optimizers.py` 147/0 on laptop-01 (CUDA, `make all` at `00ddf3f`). Correction: the Air "131/0 at `00ddf3f`" I first wrote here was measured on a `build/libhyq.dylib` that `make lib` had not rebuilt. Air 131/0 was re-measured on a real rebuild at `c8c4c42` (r025b RE-STRIKE).
 - **Not tested:** the post-reset branch of RA1-B1 (memory dropped by a degenerate K while \|x\| > 2.8e14). It runs the same code as the cnt = 0 path, and I could not construct a reset deterministically.

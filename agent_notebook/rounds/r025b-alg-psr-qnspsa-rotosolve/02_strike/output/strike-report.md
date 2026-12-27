@@ -55,7 +55,7 @@ Each case uses a random θ and H = 8 random Paulis plus number-conserving hoppin
 
 - **Irrational QAOA spectrum:** γ is incommensurate. β is RX(2β) on 4 qubits, so base 2 and R = 4.
 - **Rejections:**
-  - `hyq_psr_opt_new(STRICT)` returns NULL. With `owns_inner = 1` it also destroys the inner optimizer.
+  - `hyq_psr_opt_new(STRICT)` returns NULL. (Superseded by M1 at `c8c4c42`: a NULL return never destroys the inner optimizer, whatever `owns_inner` says.)
   - `hyq_rotosolve_opt_new` returns NULL.
 - **FALLBACK_FD:** the batch is 1 + 4 FD + 16 shift points. β is exact (2.6e-15) and γ is FD (1.9e-9).
 - **Wierichs rule vs untied PSR:**
@@ -205,3 +205,59 @@ The run records print only the lines matching the step filter. The adaptive and 
 - **QN-SPSA ḡ averaging.** Before the first commit, the code computed ḡ_k as `(k−1)/k ḡ_{k−1} + ĝ_k / k`, which discards ḡ_0 = I. It now computes `k/(k+1) ḡ_{k−1} + ĝ_k / (k+1)` (Gacon 2021, eq. 8). The frozen-θ estimator check above passes with the corrected form.
 - **Rotosolve `best()`.** It returns the lowest *measured* point. With noiseless tells, the exact reconstructed minimum (x, E0) also counts as a candidate, which the header comment does not yet say.
 - **Default learning rate.** VQD and ADAPT kinds `ADAM_PSR` use lr = 0.05, or `inner_rhobeg` when ADAPT sets it.
+
+# RE-STRIKE for Carbon AUDIT #1 (`48f7173`: FAIL 3 / 3 / 3), at `c8c4c42`
+
+| Finding | Fix | Regression (`test_grad` `regress_audit1()` / `regress_n1()`, values printed) |
+|---|---|---|
+| B1 | `hyq_grad_vqe` mirrors `hyq_vqe`'s final measurement. When the optimizer finishes it calls `best()`: an error, or non-finite θ_best, fails the run (Trap #31 / #48). If θ_best is the point measured last, its energy is reused; otherwise one final value-only request measures ⟨H⟩(θ_best), and `gr_eng_build` checks its bound angles. The report is that measurement, with error √Var (0 when exact) and converged = 1. A report before then is interim: the optimizer's best so far, with an energy and error only for a point actually measured (else NaN). | Carbon's repro (Adam `track_value = 0`): E = −0.80986222466 = cos(x_b), error 0, converged 1 (was NaN / NaN). Reuse: 1 circuit. Gradient-only: 2 shifts + 1 final = 3 circuits. `best()` < 0 → rc −1 "best failed". NaN θ_best → rc −3. |
+| B2 | The R ≥ 2 Rotosolve step finds the global minimum of the reconstructed trig polynomial. It scans the sign of f′ on 64R cells (a degree-R polynomial has at most 2R critical points). Every cell where f′ goes from − to + is polished by a safeguarded Newton / bisection on f′. An exact f′ = 0 that is not a minimum keeps bisecting instead of stopping. The lowest of all polished minima and grid points wins. | Carbon's double well, verbatim: x_b = 0.082975, f_b = −0.24840337, the global well (was −0.076697 / −0.24840178). Carbon's "~0.080084" sits on a flat bottom; this f_b is 1e−8 below Carbon's E*. |
+| B3 | Fixes in `psr_grad.c` and `qnspsa_rotosolve.c`; all are bitwise-neutral where no zero or overflow occurs: (s·v)·s, skipped when v = 0; (v·b)·b when v ≠ 0; FD `(v/2h)/2h`, and 0 when v = 0; QN-SPSA metric coefficient ((−dF/8)/ε)/ε, and 0 when dF = 0; QN-SPSA step cap in the overflow-free normalized form of r025a `clip_l2`. | Carbon's repros: scale 1e160 at shots 0 → rc 0, var 0; `metric_c` 1e−170 → rc 0. PSROpt bscale 1e160 and FD h = 1e−170 with explicit zero variances: tell 0. QN-SPSA a = 1e200 with cap 0.5: ‖Δθ‖ = 1.118 ≤ 1.5 (was "non-finite step"). |
+| M1 | `abi == HYQ_ABI` checks on `grad_opt`, `inner` and the eval functions' `backend` (Trap #22). Eval replies need finite `cost.seconds` ≥ 0 (`HYQ_E_BACKEND`, as `hyq_run`). A NULL return from `hyq_psr_opt_new` or `hyq_grad_vqe_new` never destroys the caller's optimizer, whatever `owns_*` says. That matches `opt_ext.h` and reverses this round's earlier documented rule. | Bad abi → NULL with `destroyed == 0` (owns = 1); invalid options with owns = 1 → the optimizer survives; backend abi → −1; NaN seconds → −4. |
+| M2 | Rotosolve: the noise flag is sticky (once any tell carries a positive variance, E0 is never reused again). The new iterate is validated before it is stored, so x − (−Inf) no longer leaves NaN. A fatal `HYQ_E_NUMERIC` is sticky: later asks return it, never `HYQ_DONE`. | A noisy batch, then a zero-variance batch: the next batch still has 3 points. Base scale 1e−310: ask −3, then −3 again (was −3, then 0). |
+| M3 | `grad_internal.h` gains saturating `hyq__gr_mul` / `hyq__gr_add` and checked `hyq__gr_calloc2` / `malloc2`. They now guard every product-sized buffer and request count: P·P, U·U, maxpts·P, maxN·P, U + 2U(U−1), and the 2U·ne / 2U² / 2U·mi item and angle counts. `hyq_grad_vqe` allocates the P×P metric buffers only when `metric_kind != NONE`. | Static only: unreachable with a 64-bit `size_t`. |
+| N1 | New tests. | DESTRUCTIVE_SWAP and SWAP_TEST `eval_fubini_study` DIAG / FULL vs ADJOINT ≤ 1.7e−16. QN-SPSA over 40 steps agrees across the three overlap modes to ≤ 4e−8; the tolerance is 1e−6 because overlap rounding is amplified by 1/(8ε²) = 1250 per step. Sampled BLOCK_DIAG (20000 shots × 8 seeds) vs exact: worst 2.47 standard errors. |
+| N2 | `inspect_param_spectrum(nparams = 0, out = NULL)` → OK. ADJOINT COUNTS variance uses /(tot − 1). `po_tell` reports its own rejection reason and passes `grad_var` only when variances were told. Removed the unused `qs_t::ghat`. Added `self` NULL guards to every PSROpt / Rotosolve / QN-SPSA / GradVQE vtable entry. | (covered by the gates) |
+| N3 | `grad.h` now documents: the NULL returns (no used parameter, bad abi, invalid options; a NULL return never destroys the optimizer); the new R ≥ 2 search; sticky noise and errors; `best()` = lowest energy seen (measured, or, while exact, the reconstructed minimum moved to); the GradVQE report semantics. `alg/Makefile` `clean:` removes `test_grad{,_asan,_ubsan}`. | n/a |
+
+- **`test_grad`: 280/0.** That is the 257 original checks plus 23 new.
+- **On the HEAD library (`48f7173`):** 16 of the 17 `regress_audit1` checks fail. The one that passes is the B1 reuse case, already correct there.
+- **Original gate numbers vs HEAD:** identical except Rotosolve Givens (R = 2) E − E0, which improved from 1.37e−12 to 6.42e−13 with the new search.
+- **One original check changed meaning:** gate 2's `owns_inner` assertion used to require that a rejected bridge destroys `inner`. It now requires that it does not (M1).
+- **Other alg suites:** `test_adaptive` 264/0 and `test_excited` 144/0, plain and sanitized, on all 3 hosts.
+- **Python:** all 13 suites pass on the new library on all 3 hosts. `test_optimizers` is 147/0 on laptop-01 (CUDA build, GPU matrix) and 131/0 on Air and laptop-02. So the r025c bindings hold on this code.
+
+| Run (at `c8c4c42`) | Host and toolchain | Results |
+|---|---|---|
+| `20261227T222035Z-laptop-01-grad2-laptop01` | gcc 11.4 | `test_grad` 280/0 plain and ASan+UBSan+LSan; adaptive and excited plain and ASan; root `make test`; `make -C alg test`; ctest 3/3; bounds; Python 13 suites (CUDA). |
+| `20261227T222037Z-laptop-02-grad2-laptop02` | Apple clang | 280/0 plain and ASan+UBSan; adaptive / excited; root; alg; ctest 3/3; bounds; Python 13 suites. |
+| `20261227T222039Z-local-grad2-air` | Apple clang | 280/0 plain and UBSan; adaptive / excited; root; alg; bounds; links; Python 13 suites. |
+
+- **Record contents:** each record's `[regress]` lines list the 23 regression results with values. `step-logs.md` in each record holds the adaptive / excited / Python step output, which the shared `step()` helper's filter hides.
+- **Not tested:**
+  - M3 on a 32-bit `size_t`.
+  - B2 is a grid method, not a proof: two minima inside one cell of width 2π/(64R) could still hide one. Exact root isolation (the companion matrix of f′) was not implemented.
+  - The B1 interim-report path is exercised only through the existing trajectory tests.
+- **Process note:** Carbon's B2 reproducer passed `NULL` options to `hyq_vqe_new`, which returns NULL. My regression passes initialized options and reproduces Carbon's printed trap exactly on the HEAD library.
+
+
+## RE-STRIKE #2 for Carbon RE-AUDIT #1 (FAIL 1 / 0 / 2 on `c8c4c42`), at `274e4fb`
+
+| Finding | Fix |
+|---|---|
+| RA1-B1 | My M1 rule (a NULL return from `hyq_psr_opt_new` / `hyq_grad_vqe_new` never destroys the caller's optimizer) left two callers leaking. `vqd.c` now destroys its inner gradient optimizer when `hyq_psr_opt_new` returns NULL, and `shadow_adapt.c` does the same before `sa_fail(...)` when `hyq_grad_vqe_new` returns NULL. |
+| RA1-N1 | Rotosolve brackets: a cell end where f′ is exactly 0 now counts as a − → + bracket on either side (`RS_BRACKET` tie rule), and a cell where f″ changes sign is split at the f″ root first, so a double well inside one cell is polished in both halves. |
+| RA1-N2 | `grad.h` and this report now state the caller-destroys rule for both NULL returns. |
+
+- **Regression:** `regress_audit1()` gains the RA1-B1 case: VQD with `default_opt_kind = lbfgs_psr` on an incommensurate ansatz returns NULL for 2 / 2 state optimizers. `test_grad` is 281/0.
+- **Leak proof (laptop-01, gcc LSan):** with the `c8c4c42` `vqd.c`, the RA1-B1 case leaks 2 direct allocations (12848 bytes). With the fix, 0 leaks and 281/0.
+- **ShadowAdapt path:** fixed in code only. No test I could build reaches a NULL return from `hyq_grad_vqe_new` inside ShadowAdapt, so this leak path has no regression.
+- **Other suites, unchanged:** `test_adaptive` 264/0, `test_excited` 144/0, ctest 3/3, all 13 Python suites (r025c `test_optimizers` 147/0 on the laptop-01 CUDA build, 131/0 elsewhere).
+
+| Run (at `274e4fb`) | Host and toolchain | Results |
+|---|---|---|
+| `20261227T225603Z-laptop-01-grad3-laptop01` | gcc 11.4 | `test_grad` 281/0 plain and ASan+UBSan+LSan; adaptive and excited plain and ASan; root `make test`; `make -C alg test`; ctest 3/3; bounds; Python 13 suites (CUDA). |
+| `20261227T225605Z-laptop-02-grad3-laptop02` | Apple clang | 281/0 plain and ASan+UBSan; adaptive / excited; root; alg; ctest 3/3; bounds; Python 13 suites. |
+| `20261227T225607Z-local-grad3-air` | Apple clang | 281/0 plain and UBSan; adaptive / excited; root; alg; bounds; Python 13 suites. |
+
+Each record's `step-logs.md` holds the adaptive / excited / Python step output that the shared `step()` filter hides.
