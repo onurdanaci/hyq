@@ -15,6 +15,11 @@ and diagonalized by a cyclic Jacobi sweep written here.
     RefStatevector / NoiselessSim (== exact eigenvalues) and NoisySim (Ourense, exact density matrix: energies are
     >= E_0 and finite); with a CUDA build, GpuNoiselessSim / GpuNoisySim reports == the CPU simulators'.
   * gate_enums: adaptive / excited inner-optimizer constants 5..9 / 5..8 and their names.
+  * gate_positive (Carbon r025c M2): eval_psr_gradient == central FD (exact) and within 6 sigma (4096 shots);
+    eval_fubini_study diag / block_diag / full x adjoint / destructive_swap / swap_test agree with FULL, symmetric,
+    PSD, g_00 = 1/4; AMSGrad, SGD momentum / Nesterov converge; L-BFGS-B asks only box-feasible points; failed
+    PSROpt / GradVQE constructors leave _borrowers == 0. r025b coupling: GradVQE(Adam(track_value=False)) reports
+    E = <H>(best) with error 0 (B1); RotosolveOpt on np_fabric givens is coordinate-wise global (B2).
 """
 from __future__ import annotations
 
@@ -409,10 +414,125 @@ def gate_enums() -> None:
     print("  gate_enums: ADAPT inner 5..9 worst |E - E0| %.2e" % worst)
 
 
+# ================================================================== positive coverage (Carbon r025c M2) + r025b coupling
+def drive(opt, fg, cap: int = 20000, feasible=None):
+    """Run a GradOpt by hand on fg(x) -> (f, grad); returns (asks, every asked point feasible)."""
+    n, ok = 0, True
+    while n < cap:
+        rc, x, nv, ng = opt.ask()
+        if rc == _abi.HYQ_DONE:
+            break
+        if feasible is not None and not feasible(x):
+            ok = False
+        f, g = fg(x)
+        opt.tell(f if nv else None, 0.0, g if ng else None)
+        n += 1
+    return n, ok
+
+
+def gate_positive() -> None:
+    A = hyq.ry_cz(3)
+    H = tfim3()
+    P = A.nparams
+    th = x0_for(P, 7)
+    # eval_psr_gradient: exact gradient == central finite difference of E; sampled within 6 sigma, variances > 0
+    g = ho.eval_psr_gradient(A, H, th, RefStatevector(1))
+    h, worst = 1e-5, 0.0
+    for i in range(P):
+        tp, tm = list(th), list(th)
+        tp[i] += h; tm[i] -= h
+        fd = (ho.eval_psr_gradient(A, H, tp, RefStatevector(1)).value - ho.eval_psr_gradient(A, H, tm, RefStatevector(1)).value) / (2 * h)
+        worst = max(worst, abs(fd - g.grad[i]))
+    check(worst < 1e-8 and g.value_var == 0.0 and all(v == 0.0 for v in g.grad_var) and g.nitems == 1 + 2 * P,
+          "eval_psr_gradient exact: max|grad - FD| = %.1e, %d items = 1 + 2P, zero variances" % (worst, g.nitems))
+    gs = ho.eval_psr_gradient(A, H, th, RefStatevector(17), shots_per_group=4096)
+    z = max(abs(a - b) / math.sqrt(v) for a, b, v in zip(gs.grad, g.grad, gs.grad_var) if v > 0)
+    check(gs.value_var > 0 and all(v > 0 for v in gs.grad_var) and z < 6.0 and abs(gs.value - g.value) < 6 * math.sqrt(gs.value_var),
+          "eval_psr_gradient 4096 shots: variances > 0, worst |grad - exact| = %.2f sigma, |E - exact| = %.2f sigma"
+          % (z, abs(gs.value - g.value) / math.sqrt(gs.value_var)))
+    # eval_fubini_study: 3 metrics x 3 overlap circuits; DIAG = diag(FULL), BLOCK_DIAG within-layer = FULL, symmetric PSD,
+    # first RY on |0>: g_00 = Var(Y / 2) = 1/4 exactly
+    full = ho.eval_fubini_study(A, th, RefStatevector(1), metric="full").metric
+    for metric in ("diag", "block_diag", "full"):
+        for ov in ("adjoint", "destructive_swap", "swap_test"):
+            m = ho.eval_fubini_study(A, th, RefStatevector(1), metric=metric, overlap=ov).metric
+            if metric == "full":
+                d = max(abs(m[i][j] - full[i][j]) for i in range(P) for j in range(P))
+            elif metric == "diag":
+                d = max(max(abs(m[i][i] - full[i][i]) for i in range(P)), max(abs(m[i][j]) for i in range(P) for j in range(P) if i != j))
+            else:
+                d = max(abs(m[i][j] - full[i][j]) for i in range(P) for j in range(P) if m[i][j] != 0.0 or i == j)
+            sym = max(abs(m[i][j] - m[j][i]) for i in range(P) for j in range(P))
+            check(d < 1e-12 and sym < 1e-14 and abs(m[0][0] - 0.25) < 1e-14 and min(m[i][i] for i in range(P)) >= -1e-15,
+                  "eval_fubini_study %-10s overlap %-16s: vs FULL %.1e, asym %.1e, g_00 = %.15f" % (metric, ov, d, sym, m[0][0]))
+    ev = eigvals(full)
+    check(ev[0] > -1e-12, "FULL metric is PSD (min eigenvalue %.2e)" % ev[0])
+    # AMSGrad / SGD (momentum, Nesterov) / bounded LBFGS on a separable quadratic f = sum (x - c)^2
+    c = [0.7, -1.4, 2.5]
+
+    def fq(x):
+        return sum((a - b) ** 2 for a, b in zip(x, c)), [2 * (a - b) for a, b in zip(x, c)]
+    check(raises(TypeError, ho.AMSGrad, [0.0] * 3, amsgrad=0), "AMSGrad(amsgrad=...) -> TypeError (fixed to 1)")
+    for name, mk in (("AMSGrad", lambda: ho.AMSGrad([0.0] * 3, lr=0.05, max_iters=4000)),
+                     ("SGD momentum 0.9", lambda: ho.SGD([0.0] * 3, lr=0.02, momentum=0.9, max_iters=4000)),
+                     ("SGD Nesterov 0.9", lambda: ho.SGD([0.0] * 3, lr=0.02, momentum=0.9, nesterov=True, max_iters=4000))):
+        with mk() as o:
+            n, _ = drive(o, fq)
+            xb, fb = o.best()
+            err = max(abs(a - b) for a, b in zip(xb, c))
+            check(err < 1e-3 and fb < 1e-5, "%s converges on sum (x - c)^2: max|x - c| = %.1e, f = %.1e after %d asks" % (name, err, fb, n))
+    lo, hi = [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]
+    xs = [min(max(v, -1.0), 1.0) for v in c]
+    with ho.LBFGS([0.0, 0.5, -0.5], lower=lo, upper=hi) as o:
+        n, feas = drive(o, fq, feasible=lambda x: all(-1.0 <= v <= 1.0 for v in x))
+        xb, fb = o.best()
+        err = max(abs(a - b) for a, b in zip(xb, xs))
+        check(feas and err < 1e-10, "L-BFGS-B on [-1, 1]^3 (c outside the box): every asked point feasible, max|x - clip(c)| = %.1e (%d asks)"
+              % (err, n))
+    # failed constructors leave no borrow behind (NULL-return unwind)
+    Ai = hyq.Circuit(1, 1)
+    Ai.ry(0, param(0, 1.0)); Ai.ry(0, param(0, math.sqrt(2.0)))
+    inner = ho.LBFGS([0.1])
+    check(raises((ValueError, HyqError), ho.PSROpt, Ai, inner) and inner._borrowers == 0, "PSROpt STRICT rejection: inner._borrowers == 0 after unwind")
+    check(raises((ValueError, TypeError), ho.GradVQE, A, H, ho.Adam(th), metric="bogus"), "GradVQE bad metric refused")
+    ga = ho.Adam(th)
+    check(raises((ValueError, TypeError, HyqError), ho.GradVQE, A, H, ga, fold=2) and ga._borrowers == 0, "GradVQE rejection (fold 2): grad_opt._borrowers == 0")
+    inner.close(); ga.close()
+    # r025b B1 through Python: GradVQE on Adam(track_value=False) reports a finite measured E with error 0
+    with RefStatevector(3) as be:
+        gv = ho.GradVQE(A, H, ho.Adam(th, track_value=False, max_iters=60, lr=0.1))
+        r = hyq.run(gv, be)
+        E = r.values[0]
+        Eb = ho.eval_psr_gradient(A, H, r.values[1:], be).value
+        check(math.isfinite(E) and r.error == 0.0 and r.converged and abs(E - Eb) < 1e-12 and gv.trajectory() == [],
+              "GradVQE Adam(track_value=False): E = %.12f = <H>(best), error 0, empty value trajectory (r025b B1)" % E)
+        gv.close()
+    # r025b B2 through Python: Rotosolve on a Givens fabric (R_p = 2) ends coordinate-wise globally optimal
+    Ag = hyq.np_fabric(4, "givens", 1, init_bitstring=0b0011)
+    Hg = Observable([(0, 0b0011, 0.6), (0, 0b0110, -0.4), (0, 0b1100, 0.5), (0, 0b1001, 0.3), (0, 0b0001, -0.7)])
+    Pg = Ag.nparams
+    spec = ho.inspect_param_spectrum(Ag)
+    xg = x0_for(Pg, 5, 1.0)
+    with RefStatevector(4) as be:
+        ro = ho.RotosolveOpt(Ag, xg, max_evals=4000)
+        vq = hyq.VQE(Ag, Hg, ro)
+        rep = hyq.run(vq, be)
+        xb = list(rep.values[1:])
+        Eb = rep.values[0]
+        dip = 0.0
+        for p in range(Pg):
+            for k in range(64):
+                t = list(xb); t[p] += 2 * math.pi * k / 64.0 / spec[p].base_scale
+                dip = max(dip, Eb - ho.eval_psr_gradient(Ag, Hg, t, be).value)
+        check(all(sp.fourier_degree == 2 for sp in spec) and dip < 1e-9,
+              "RotosolveOpt on np_fabric givens (R_p = 2, P = %d): no 64-point coordinate scan beats the result (max dip %.1e) (r025b B2)" % (Pg, dip))
+        vq.close(); ro.close()
+
+
 def main() -> int:
     t0 = time.perf_counter()
     print("hyq optimizers (r025c) — lib %s" % _abi.lib._name)
-    for g in (gate_abi, gate_loops, gate_matrix, gate_enums):
+    for g in (gate_abi, gate_loops, gate_matrix, gate_enums, gate_positive):
         t = time.perf_counter()
         g()
         print("  [%s %.1f s]" % (g.__name__, time.perf_counter() - t))

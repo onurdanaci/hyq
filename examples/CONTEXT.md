@@ -12,6 +12,7 @@ One job: hold thin example callers demonstrating molecules, hydraulic/engineerin
 ## Outputs
 - [Examples Guide](README.md) — catalog mapping each example to run commands, wiki chapters, and tutorials `4.1`–`4.8`
 - [py_quickstart.py](py_quickstart.py) — minimal 2-qubit VQE starter on `NoiselessSim` and `NoisySim`
+- [vqa_optimizer_shootout.py](vqa_optimizer_shootout.py) — r025 optimizer shootout at an equal circuit budget, with an untrained random control (CPU vs GPU)
 - [c_gpu_bench.c](c_gpu_bench.c), [py_gpu_quickstart.py](py_gpu_quickstart.py), [py_gpu_all_algorithms.py](py_gpu_all_algorithms.py) — CUDA GPU examples (graceful exit `0` skip on CPU-only builds; live on CUDA e.g. `laptop-01` RTX 3050 Ti)
 - Runnable C and Python example programs inside `examples/`
 

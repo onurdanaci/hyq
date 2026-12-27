@@ -261,10 +261,15 @@ def _enum(name: str, v, table: dict) -> int:
     return _abi.check_int(name, v, -2 ** 31, 2 ** 31 - 1)
 
 
+def _seq(name: str, vals):
+    """N2: text and byte strings iterate as characters / small ints, never as a parameter vector."""
+    if isinstance(vals, (str, bytes, bytearray, memoryview)):
+        raise TypeError("%s must be a sequence of numbers, not %s" % (name, type(vals).__name__))
+    return vals
+
+
 def _finite(name: str, vals, n: Optional[int] = None) -> List[float]:
-    if isinstance(vals, (str, bytes)):
-        raise TypeError("%s must be a sequence of numbers" % name)
-    out = [_abi.check_float(name, v) for v in vals]
+    out = [_abi.check_float(name, v) for v in _seq(name, vals)]
     if n is not None and len(out) != n:
         raise ValueError("%s needs exactly %d values, got %d" % (name, n, len(out)))
     if not all(math.isfinite(v) for v in out):
@@ -273,7 +278,7 @@ def _finite(name: str, vals, n: Optional[int] = None) -> List[float]:
 
 
 def _bounds(name: str, vals, n: int) -> List[float]:
-    out = [_abi.check_float(name, v) for v in vals]
+    out = [_abi.check_float(name, v) for v in _seq(name, vals)]
     if len(out) != n:
         raise ValueError("%s needs exactly nparams = %d values, got %d" % (name, n, len(out)))
     if any(math.isnan(v) for v in out):
@@ -358,13 +363,13 @@ class GradOpt(Handle):
         vv = _abi.check_float("value_var", value_var)
         g = None
         if grad is not None:
-            gl = [_abi.check_float("grad", x) for x in grad]
+            gl = [_abi.check_float("grad", x) for x in _seq("grad", grad)]
             if len(gl) != self.n:
                 raise ValueError("grad needs exactly nparams = %d values" % self.n)
             g = _abi.doubles(gl)
         gv = None
         if grad_var is not None:
-            gl = [_abi.check_float("grad_var", x) for x in grad_var]
+            gl = [_abi.check_float("grad_var", x) for x in _seq("grad_var", grad_var)]
             if len(gl) != self.n:
                 raise ValueError("grad_var needs exactly nparams = %d values" % self.n)
             gv = _abi.doubles(gl)
@@ -555,7 +560,8 @@ class QNSPSA(Algorithm):
         self.nparams = npar
 
     def trajectory(self) -> List[float]:
-        """Energy E(theta_k) measured at every accepted step so far."""
+        """(E(theta_k + c_k Delta) + E(theta_k - c_k Delta)) / 2 at EVERY step so far, blocked steps included (with
+        blocking, a rejected step still records its gradient-pair mean; the final <H>(theta) is in the report)."""
         return _traj(lib.hyq_qnspsa_trajectory, self)
 
 
@@ -583,7 +589,8 @@ class GradVQE(Algorithm):
         self.grad_opt, self.nparams = grad_opt, npar
 
     def trajectory(self) -> List[float]:
-        """Energy at every gradient step so far."""
+        """<H>(x) of every request that carried a value (need_value), in order. Empty when the GradOpt asks for no
+        values (e.g. Adam(track_value=False)); the final <H>(best) measurement is in the report, not here."""
         return _traj(lib.hyq_grad_vqe_trajectory, self)
 
 

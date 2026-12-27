@@ -264,8 +264,8 @@ class NOQKD(_Subspace):
 # ================================================================== VQD / SSVQE
 class VQD(Algorithm):
     """Variational quantum deflation. optimizers: None (internal default_opt_kind = "cobyla" | "spsa" | "cmaes" |
-    "lbfgs_psr" | "adam_psr" | "rotosolve" | "spsa2" (the last four need grad.h, r025b; lbfgs_psr / adam_psr reject an
-    incommensurate ansatz, Trap #52),
+    "lbfgs_psr" | "adam_psr" | "rotosolve" | "spsa2" (the last four need grad.h, r025b; lbfgs_psr / adam_psr /
+    rotosolve reject an incommensurate ansatz, Trap #52),
     max_evals_per_state, x0 = init_thetas rows or seeded U[-1, 1]) or n_states borrowed HyqOpt objects. overlap:
     "adjoint" | "destructive_swap" | "swap_test". betas: n_states - 1 penalties > 0 (default 2.5 ||H||_1 + 1)."""
 
