@@ -655,12 +655,10 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
         for (int32_t p = 0; p < P.nc; ++p)
             for (int64_t k = P.mrp[(size_t)p]; k < P.mrp[(size_t)p + 1]; ++k) {
                 const int32_t q = P.mci[(size_t)k];
-                int64_t kk = -1;
-                for (int64_t t2 = P.mrp[(size_t)q]; t2 < P.mrp[(size_t)q + 1]; ++t2)
-                    if (P.mci[(size_t)t2] == p) {
-                        kk = t2;
-                        break;
-                    }
+                // rows of P.mci are sorted: binary search for the transpose entry (q, p)
+                const int64_t lo = P.mrp[(size_t)q], hi = P.mrp[(size_t)q + 1];
+                const int64_t at = std::lower_bound(P.mci.begin() + lo, P.mci.begin() + hi, p) - P.mci.begin();
+                const int64_t kk = at < hi && P.mci[(size_t)at] == p ? at : -1;
                 if (kk < 0) return finish(fail(ctx, QISING_E_BACKEND, "qising: factored M pattern is not symmetric"));
                 fsym[(size_t)k] = 0.5 * mq[(size_t)k] + 0.5 * mq[(size_t)kk];
             }

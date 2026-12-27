@@ -747,9 +747,13 @@ QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_
         if (!mul_ok(R, (size_t)nr, &cells)) return fail(ctx, QISING_E_MEMORY, "qising: size overflow");
         sub.resize(cells);
         double rate = 0.0;
-        st = nr == 0 ? QISING_OK
-             : gate >= 1 ? run_dev(red.get(), sub.data(), &rate)
-                         : run_bqm_cpu(ctx, red.get(), p, sub.data(), &rate);  // nr == 0: no sweeps
+        // nr == 0: no sweeps, except that a CUDA backend still checks the device,
+        // its options and the VRAM budget (Carbon r024c RA-C3: never report a
+        // CUDA backend that did not run its checks)
+        st = gate == 1 ? run_dev(red.get(), sub.data(), &rate)
+             : nr == 0 ? QISING_OK
+             : gate == 2 ? run_dev(red.get(), sub.data(), &rate)
+                         : run_bqm_cpu(ctx, red.get(), p, sub.data(), &rate);
         if (st != QISING_OK) return st;
         for (size_t r = 0; r < R; ++r)
             for (int32_t i = 0; i < n; ++i)
@@ -791,7 +795,10 @@ QISING_EXPORT int32_t qising_sample_hubo(qising_context_t *ctx, const qising_hub
     const qising_sample_options_t &o = p.o;
     int32_t gate = backend_gate(ctx, o.backend);
     if (gate < 0) return gate;
-    if (gate == 1) return fail(ctx, QISING_E_UNSUPPORTED, "qising: CUDA backends take quadratic models only");
+    // CUDA and EXT run the quadratized model, so OPTIMIZE only (Carbon r024c RA-C9);
+    // SAMPLE_DIST needs the native k-local energy of a CPU sampler
+    if (gate == 1 && o.mode == QISING_MODE_SAMPLE_DIST)
+        return fail(ctx, QISING_E_UNSUPPORTED, "qising: CUDA backends sample HUBOs in OPTIMIZE (quadratized) only");
     if (gate == 2 && o.mode == QISING_MODE_SAMPLE_DIST)
         return fail(ctx, QISING_E_UNSUPPORTED, "qising: EXT_PHYSICAL_QPU samples HUBOs in OPTIMIZE (quadratized) only");
     double inner_cbf = 0.0;

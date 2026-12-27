@@ -96,8 +96,8 @@ static qising_bqm_t *make_bqm(qising_context_t *ctx, const Model *M) {
     return b;
 }
 
-static int run_sampler(qising_context_t *ctx, const qising_bqm_t *b, int backend, int mode, int reads, int sweeps, uint64_t seed,
-                       qising_sampleset_t **out) {
+static int run_sampler_p(qising_context_t *ctx, const qising_bqm_t *b, int backend, int mode, int reads, int sweeps, uint64_t seed,
+                         int polish, qising_sampleset_t **out) {
     qising_sample_options_t o;
     qising_sample_options_init(&o);
     o.backend = backend;
@@ -105,7 +105,13 @@ static int run_sampler(qising_context_t *ctx, const qising_bqm_t *b, int backend
     o.num_reads = reads;
     o.num_sweeps = sweeps;
     o.seed = seed;
+    if (polish >= 0) o.greedy_polish = polish;
     return qising_sample_bqm(ctx, b, &o, out);
+}
+
+static int run_sampler(qising_context_t *ctx, const qising_bqm_t *b, int backend, int mode, int reads, int sweeps, uint64_t seed,
+                       qising_sampleset_t **out) {
+    return run_sampler_p(ctx, b, backend, mode, reads, sweeps, seed, -1, out);
 }
 
 /* ---- 7. stub ----------------------------------------------------------------------------- */
@@ -331,11 +337,29 @@ static void test_gauge(qising_context_t *ctx) {
         for (k = 0; k < M.m; ++k)
             if ((((gauge >> M.r[k]) ^ (gauge >> M.c[k])) & 1u) != 0) G.j[k] = -M.j[k];
         e_exact = brute_ground(&M);
+        {   /* Carbon r024c RA-C7: equal-read infinite-temperature control misses the ground state */
+            qising_bqm_t *b0 = make_bqm(ctx, &M);
+            qising_sampleset_t *s0 = NULL;
+            qising_sample_options_t o;
+            qising_sample_options_init(&o);
+            o.backend = QISING_BACKEND_CPU_SA;
+            o.num_reads = 64;
+            o.num_sweeps = 1;
+            o.beta_min = o.beta_max = 1e-300;
+            o.greedy_polish = 0;
+            o.seed = 5 + trial;
+            CHECK(qising_sample_bqm(ctx, b0, &o, &s0) == QISING_OK && s0 && s0->min_energy > e_exact + 1e-6,
+                  "gauge trial %d: 64 random spin reads stay above the ground state (%.6f > %.6f)", trial,
+                  s0 ? s0->min_energy : NAN, e_exact);
+            qising_sampleset_free(s0);
+            qising_bqm_destroy(b0);
+        }
         for (be = QISING_BACKEND_CUDA_BSB; be <= QISING_BACKEND_CUDA_DSB; ++be) {
             qising_bqm_t *b1 = make_bqm(ctx, &M), *b2 = make_bqm(ctx, &G);
             qising_sampleset_t *s1 = NULL, *s2 = NULL;
-            int rc1 = run_sampler(ctx, b1, be, QISING_MODE_OPTIMIZE, 64, 1000, 5 + trial, &s1);
-            int rc2 = run_sampler(ctx, b2, be, QISING_MODE_OPTIMIZE, 64, 1000, 5 + trial, &s2);
+            /* pure GPU dynamics: no host greedy polish (Carbon r024c RA-C7) */
+            int rc1 = run_sampler_p(ctx, b1, be, QISING_MODE_OPTIMIZE, 64, 1000, 5 + trial, 0, &s1);
+            int rc2 = run_sampler_p(ctx, b2, be, QISING_MODE_OPTIMIZE, 64, 1000, 5 + trial, 0, &s2);
             CHECK(rc1 == QISING_OK && rc2 == QISING_OK && s1 && s2 && fabs(s1->min_energy - s2->min_energy) <= 1e-9 &&
                       fabs(s1->min_energy - e_exact) <= 1e-9 && (s1->flags & QISING_FLAG_FP32_DYNAMICS),
                   "gauge trial %d %s: |h|_inf / |J|_2 = %.1f, E = %.6f vs gauge %.6f vs exact %.6f", trial,
@@ -636,6 +660,193 @@ static void test_maxcut(qising_context_t *ctx) {
 }
 #endif
 
+/* ---- Carbon r024c AUDIT #1 regressions (RA-C1..C5, RA-C9) ------------------------------ */
+static double tvd_uniform3(const qising_sampleset_t *ss, int reads) {
+    int cnt[8] = {0}, k;
+    double t = 0.0;
+    for (k = 0; k < reads; ++k)
+        ++cnt[(ss->samples[k * 3] > 0) | ((ss->samples[k * 3 + 1] > 0) << 1) | ((ss->samples[k * 3 + 2] > 0) << 2)];
+    for (k = 0; k < 8; ++k) t += 0.5 * fabs((double)cnt[k] / (double)reads - 0.125);
+    return t;
+}
+
+static void test_audit1(qising_context_t *ctx, int gpu) {
+    int32_t r[3] = {0, 1, 2}, c[3] = {1, 2, 3};
+    double j[3] = {-1.0, -1.0, -1.0}, h[4] = {-0.5, 0.0, 0.0, 0.0};
+    qising_bqm_t *b = NULL;
+    qising_sample_options_t o;
+    qising_sampleset_t *ss = NULL;
+    int32_t rc;
+    /* RA-C3: presolve fixes every variable; the CUDA backend still runs its checks */
+    qising_bqm_create_ising_coo(ctx, 4, h, 3, r, c, j, 0.0, &b);
+    qising_sample_options_init(&o);
+    o.backend = QISING_BACKEND_CUDA_DSB;
+    o.use_presolve = 1;
+    o.num_reads = 4;
+    o.num_sweeps = 50;
+    if (!gpu) {
+        int64_t rp[4] = {0, 1, 2, 3};
+        int32_t ci[3] = {0, 1, 2};
+        double v[3] = {1.0, 1.0, 1.0}, rhs[3] = {1.0, 0.0, 1.0};
+        int8_t xb[3] = {0, 0, 0};
+        rc = qising_sample_bqm(ctx, b, &o, &ss);
+        CHECK(rc == QISING_E_UNSUPPORTED && ss == NULL, "RA-C3 stub: presolve-emptied CUDA_DSB -> E_UNSUPPORTED (rc %d)", rc);
+        qising_sampleset_free(ss);
+        ss = NULL;
+        rc = qising_solve_binary_least_squares_csr(ctx, 3, 3, rp, ci, v, rhs, 0.0, &o, xb, NULL, &ss);
+        CHECK(rc == QISING_E_UNSUPPORTED && ss == NULL, "RA-C3 stub: binary LS on CUDA_DSB -> E_UNSUPPORTED (rc %d)", rc);
+        qising_sampleset_free(ss);
+        ss = NULL;
+    } else {
+        qising_context_set_vram_limit(ctx, 64);
+        rc = qising_sample_bqm(ctx, b, &o, &ss);
+        qising_context_set_vram_limit(ctx, 0);
+        CHECK(rc == QISING_E_MEMORY && ss == NULL, "RA-C3: presolve-emptied CUDA_DSB honours a 64-byte VRAM limit (rc %d)", rc);
+        qising_sampleset_free(ss);
+        ss = NULL;
+        rc = qising_sample_bqm(ctx, b, &o, &ss);
+        CHECK(rc == QISING_OK && ss && ss->backend == QISING_BACKEND_CUDA_DSB && (ss->flags & QISING_FLAG_PRESOLVED) &&
+                  fabs(ss->min_energy + 3.5) <= 1e-12,
+              "RA-C3: presolve-emptied CUDA_DSB solves exactly (rc %d, E %.3f)", rc, ss ? ss->min_energy : NAN);
+        qising_sampleset_free(ss);
+        ss = NULL;
+    }
+    qising_bqm_destroy(b);
+    b = NULL;
+    {   /* RA-C9: HUBO on CUDA in OPTIMIZE (quadratized); SAMPLE_DIST stays CPU-only */
+        int64_t tp[4] = {0, 3, 5, 6};
+        int32_t tv[6] = {0, 1, 2, 0, 3, 3};
+        double cf[3] = {-1.0, 0.5, 0.25};
+        qising_hubo_t *hb = NULL;
+        qising_hubo_create(ctx, 4, QISING_VARTYPE_SPIN, 3, tp, tv, cf, 0.0, &hb);
+        qising_sample_options_init(&o);
+        o.backend = QISING_BACKEND_CUDA_DSB;
+        o.num_reads = 8;
+        o.num_sweeps = 200;
+        rc = qising_sample_hubo(ctx, hb, &o, &ss);
+        if (gpu)
+            CHECK(rc == QISING_OK && ss && (ss->flags & QISING_FLAG_QUADRATIZED) && fabs(ss->min_energy + 1.75) <= 1e-12,
+                  "RA-C9: cubic HUBO on CUDA_DSB (OPTIMIZE, quadratized) reaches the ground -1.75 (rc %d, E %.3f)", rc,
+                  ss ? ss->min_energy : NAN);
+        else
+            CHECK(rc == QISING_E_UNSUPPORTED && ss == NULL, "RA-C9 stub: HUBO on CUDA_DSB -> E_UNSUPPORTED (rc %d)", rc);
+        qising_sampleset_free(ss);
+        ss = NULL;
+        o.backend = QISING_BACKEND_CUDA_PT;
+        o.mode = QISING_MODE_SAMPLE_DIST;
+        rc = qising_sample_hubo(ctx, hb, &o, &ss);
+        CHECK(rc == QISING_E_UNSUPPORTED && ss == NULL, "RA-C9: HUBO SAMPLE_DIST on CUDA_PT -> E_UNSUPPORTED (rc %d)", rc);
+        qising_sampleset_free(ss);
+        ss = NULL;
+        qising_hubo_destroy(hb);
+    }
+    if (!gpu) return;
+    {   /* RA-C1: beta dE underflows (uniform) and overflows (cold doublet), never E_NUMERIC */
+        int32_t r2[2] = {0, 1}, c2[2] = {1, 2};
+        double jw[2] = {1e-320, -1e-320}, js[2] = {-1e307, -1e307};
+        int k, aligned = 0;
+        qising_bqm_create_ising_coo(ctx, 3, NULL, 2, r2, c2, jw, 0.0, &b);
+        qising_sample_options_init(&o);
+        o.backend = QISING_BACKEND_CUDA_PT;
+        o.mode = QISING_MODE_SAMPLE_DIST;
+        o.beta = 1e-10;
+        o.num_reads = 16000;
+        o.seed = 7;
+        rc = qising_sample_bqm(ctx, b, &o, &ss);
+        CHECK(rc == QISING_OK && ss && tvd_uniform3(ss, 16000) < 0.03,
+              "RA-C1: CUDA_PT J = 1e-320, beta = 1e-10 samples the uniform limit (rc %d, TVD %.4f)", rc,
+              ss ? tvd_uniform3(ss, 16000) : 1.0);
+        qising_sampleset_free(ss);
+        ss = NULL;
+        qising_bqm_destroy(b);
+        qising_bqm_create_ising_coo(ctx, 3, NULL, 2, r2, c2, js, 0.0, &b);
+        o.beta = 100.0;
+        o.num_reads = 1000;
+        rc = qising_sample_bqm(ctx, b, &o, &ss);
+        for (k = 0; rc == QISING_OK && ss && k < 1000; ++k)
+            aligned += ss->samples[k * 3] == ss->samples[k * 3 + 1] && ss->samples[k * 3 + 1] == ss->samples[k * 3 + 2];
+        CHECK(rc == QISING_OK && aligned == 1000, "RA-C1: CUDA_PT J = -1e307, beta = 100 stays in the ground doublet (rc %d, %d/1000)",
+              rc, aligned);
+        qising_sampleset_free(ss);
+        ss = NULL;
+        qising_bqm_destroy(b);
+        b = NULL;
+    }
+    {   /* RA-C2: n C Rt = 2^64 must not wrap past the 2^31 guard */
+        static double hz[16384];
+        qising_bqm_create_ising_coo(ctx, 16384, hz, 0, NULL, NULL, NULL, 0.0, &b);
+        qising_sample_options_init(&o);
+        o.backend = QISING_BACKEND_CUDA_PT;
+        o.mode = QISING_MODE_SAMPLE_DIST;
+        o.num_reads = 1;
+        o.num_chains = 1 << 30;
+        o.pt_num_replicas = 1 << 20;
+        rc = qising_sample_bqm(ctx, b, &o, &ss);
+        CHECK(rc == QISING_E_UNSUPPORTED && ss == NULL, "RA-C2: CUDA_PT n = 2^14, chains = 2^30, Rt = 2^20 -> E_UNSUPPORTED (rc %d)",
+              rc);
+        qising_sampleset_free(ss);
+        ss = NULL;
+        qising_bqm_destroy(b);
+        b = NULL;
+    }
+    {   /* RA-C4: factored B = 1 identity: hollow J = 0, the 1e-48 field survives FP32 */
+        int64_t rp[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+        int32_t ci[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+        double val[8] = {1, 1, 1, 1, 1, 1, 1, 1}, rhs[8] = {1e-48, -1e-48, 1e-48, -1e-48, 1e-48, -1e-48, 1e-48, -1e-48}, x[8];
+        int fact, i;
+        for (fact = 0; fact <= 1; ++fact) {
+            qising_linsolve_options_t lo;
+            qising_linsolver_t *slv = NULL;
+            qising_linsolve_stats_t st;
+            for (i = 0; i < 8; ++i) x[i] = -1.0;
+            qising_linsolve_options_init(&lo);
+            lo.matrix_type = QISING_MATRIX_SPD;
+            lo.precond = QISING_PRECOND_NONE;
+            lo.encoding = QISING_ENC_EQUAL_WEIGHT;
+            lo.bits_per_var = 1;
+            lo.use_line_search = 1;
+            lo.max_outer_iters = 4;
+            lo.rel_tol = 1e-12;
+            lo.factored_cuda_sb = fact;
+            lo.inner_sample_opts.backend = QISING_BACKEND_CUDA_DSB;
+            lo.inner_sample_opts.greedy_polish = 0;
+            lo.inner_sample_opts.num_reads = 4;
+            lo.inner_sample_opts.num_sweeps = 200;
+            lo.inner_sample_opts.seed = 17;
+            qising_linsolve_stats_init(&st);
+            qising_linsolver_create(ctx, &lo, &slv);
+            qising_linsolver_analyze_csr(slv, 8, 8, rp, ci);
+            rc = qising_linsolver_solve_csr(slv, val, rhs, x, 1, &st);
+            qising_linsolver_destroy(slv);
+            CHECK(rc == QISING_OK && st.status == 0 && st.rel_residual <= 1e-12,
+                  "RA-C4: %s B = 1 identity with a 1e-48 field converges (rc %d, status %d, %d steps, rel %.2e)",
+                  fact ? "factored" : "explicit", rc, st.status, st.outer_iters, st.rel_residual);
+        }
+    }
+    {   /* RA-C5: offset 1e200, J = -1e200, h = 1e-130: FP64 PT and the host polish keep the small field */
+        int32_t r1[1] = {0}, c1[1] = {1};
+        double j1[1] = {-1e200}, h3[3] = {0.0, 0.0, 1e-130};
+        int be;
+        qising_bqm_create_ising_coo(ctx, 3, h3, 1, r1, c1, j1, 1e200, &b);
+        for (be = 0; be < 2; ++be) {
+            int k, hits = 0;
+            qising_sample_options_init(&o);
+            o.backend = be ? QISING_BACKEND_CUDA_DSB : QISING_BACKEND_CUDA_PT;
+            o.num_reads = 16;
+            o.num_sweeps = 200;
+            o.greedy_polish = 1;  /* the auto ladder resolves the 1e200 scale; the FP64 polish must keep 1e-130 */
+            o.seed = 3;
+            rc = qising_sample_bqm(ctx, b, &o, &ss);
+            for (k = 0; rc == QISING_OK && ss && k < 16; ++k) hits += ss->energies[k] == -1e-130;
+            CHECK(rc == QISING_OK && hits == 16, "RA-C5: %s multi-scale 1e200 / 1e-130: %d/16 reads at the ground -1e-130 (rc %d)",
+                  be ? "CUDA_DSB + polish" : "CUDA_PT + polish", hits, rc);
+            qising_sampleset_free(ss);
+            ss = NULL;
+        }
+        qising_bqm_destroy(b);
+    }
+}
+
 int main(void) {
     qising_context_t *ctx = NULL;
     qising_gpu_info_t gi;
@@ -652,11 +863,13 @@ int main(void) {
     test_vram(ctx);
     test_linsolve(ctx);
     test_stream(ctx);
+    test_audit1(ctx, 1);
     if (!getenv("QISING_CUDA_QUICK")) test_maxcut(ctx); /* benchmark: skipped under compute-sanitizer */
     (void)test_stub; /* stub-build gates */
 #else
     CHECK(gi.available == 0 && gi.device_count == 0, "stub probe: no device");
     test_stub(ctx);
+    test_audit1(ctx, 0);
     (void)t_unif; /* CUDA-only helpers */
     (void)now_wall;
     (void)brute_ground;

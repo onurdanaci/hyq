@@ -211,7 +211,10 @@ clean:
 	rm -rf build
 
 # ---- sibling qising library (r024a; QISING_ABI = 1, independent of libhyq) ----
-# r024c: HYQ_CUDA=1 (or auto with nvcc) also builds libqising with its CUDA backends.
+# `make qising` builds libqising (it is not part of `all`, which stays libhyq
+# only); HYQ_CUDA=1, or nvcc auto-detection, selects its CUDA backends, and
+# test-qising forwards the same USE_CUDA (Carbon r024c RA-C8). The sanitizer
+# variants (test-qising-ubsan / -asan) always link the CPU stub.
 .PHONY: qising test-qising test-qising-ubsan test-qising-asan qising-header-check test-qising-cuda test-qising-coexist test-qising-py
 qising:
 	$(MAKE) -C ising all USE_CUDA=$(USE_CUDA)
@@ -221,7 +224,7 @@ test-qising-cuda:
 test-qising-coexist: build/libhyq.$(SHLIB_EXT)
 	$(MAKE) -C ising test-coexist USE_CUDA=$(USE_CUDA) HYQ_LIB=$(abspath build/libhyq.$(SHLIB_EXT))
 test-qising:
-	$(MAKE) -C ising test
+	$(MAKE) -C ising test USE_CUDA=$(USE_CUDA)
 test-qising-ubsan:
 	$(MAKE) -C ising test-ubsan
 test-qising-asan:

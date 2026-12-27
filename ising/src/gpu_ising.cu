@@ -224,7 +224,19 @@ int exp2_of(double m) {
     return e;
 }
 
-int32_t load_model(Err &er, const qisingi_model_view *m, HostModel &H) {
+// Exponent window of the CPU samplers (samplers_cpu.cpp scale_exp): shift
+// only when max |coef| = f 2^e leaves e in [-960, 960], so FP64 dynamics keep
+// every coefficient of a multi-scale model (Carbon r024c RA-C5).
+int window_exp(double m) {
+    int e = 0;
+    if (m > 0.0 && std::isfinite(m)) (void)std::frexp(m, &e);
+    return e > 960 ? e - 960 : (e < -960 ? e + 960 : 0);
+}
+
+// window = false: normalize max |coef| into [0.5, 1) (FP32 SB dynamics).
+// window = true: the FP64 window above (CUDA_PT, host polish). *shift = the
+// power of two removed (model = 2^shift * H).
+int32_t load_model(Err &er, const qisingi_model_view *m, HostModel &H, bool window = false, int *shift = nullptr) {
     if (!m || m->n < 0) return er.set(QISING_E_ARG, "qising: bad model view");
     const int64_t nnz = m->n ? m->row_ptr[m->n] : 0;
     if (nnz > INT32_MAX) return er.set(QISING_E_UNSUPPORTED, "qising: CUDA backends need < 2^31 couplers");
@@ -237,7 +249,8 @@ int32_t load_model(Err &er, const qisingi_model_view *m, HostModel &H) {
     double mx = 0.0;
     for (double x : H.v) mx = std::max(mx, std::fabs(x));
     for (double x : H.h) mx = std::max(mx, std::fabs(x));
-    const int e = exp2_of(mx);
+    const int e = window ? window_exp(mx) : exp2_of(mx);
+    if (shift) *shift = e;
     for (double &x : H.v) x = std::ldexp(x, -e);
     for (double &x : H.h) x = std::ldexp(x, -e);
     return QISING_OK;
@@ -261,13 +274,31 @@ int32_t load_factored(Err &er, const qisingi_factored_view *f, HostFactored &H) 
     for (int32_t p = 0; p < f->n; ++p)
         for (int32_t k = H.rp[(size_t)p]; k < H.rp[(size_t)p + 1]; ++k)
             if (H.ci[(size_t)k] == p) H.diag[(size_t)p] += H.v[(size_t)k];
-    // one power of two for M (couplers scale as M w w) and the field h
-    double mw = 0.0, mm = 0.0, mh = 0.0;
-    for (double x : H.w) mw = std::max(mw, std::fabs(x));
-    for (double x : H.v) mm = std::max(mm, std::fabs(x));
+    // One power of two for M (couplers scale as M w w) and the field h, taken
+    // from the HOLLOW couplers exactly as load_model sees the explicit J
+    // (Carbon r024c RA-C4): off-diagonal M_pq w_a w_b, and M_pp w_a w_b with
+    // a != b. The self-terms M_pp w_a^2 are cancelled by Diag in the kernel;
+    // when no hollow coupler exists they are dropped (J = 0 exactly), and
+    // otherwise they are kept within 2^100 of the scale so FP32 never
+    // overflows while cancelling them.
+    double w1 = 0.0, w2 = 0.0, mo = 0.0, md = 0.0, mh = 0.0;  // two largest |w|
+    for (double x : H.w) {
+        const double a = std::fabs(x);
+        if (a > w1) w2 = w1, w1 = a;
+        else if (a > w2) w2 = a;
+    }
+    for (int32_t p = 0; p < H.n; ++p)
+        for (int32_t k = H.rp[(size_t)p]; k < H.rp[(size_t)p + 1]; ++k)
+            if (H.ci[(size_t)k] != p) mo = std::max(mo, std::fabs(H.v[(size_t)k]));
+    for (double x : H.diag) md = std::max(md, std::fabs(x));
     for (double x : H.h) mh = std::max(mh, std::fabs(x));
-    const double mj = mm * mw * mw;
-    const int e = exp2_of(std::max(mj, mh));
+    const double mj = std::max(mo * w1 * w1, md * w1 * w2);  // hollow max |J|
+    if (mj == 0.0) {
+        std::fill(H.v.begin(), H.v.end(), 0.0);
+        std::fill(H.diag.begin(), H.diag.end(), 0.0);
+    }
+    const double mself = mj == 0.0 ? 0.0 : md * w1 * w1;
+    const int e = exp2_of(std::max(std::max(mj, mh), std::ldexp(mself, -100)));
     for (double &x : H.v) x = std::ldexp(x, -e);
     for (double &x : H.diag) x = std::ldexp(x, -e);
     for (double &x : H.h) x = std::ldexp(x, -e);
@@ -491,6 +522,14 @@ int32_t run_sb(Err &er, const HostModel *E, const HostFactored *F, const SBRun &
     if (N < 1 || R < 1) return er.set(QISING_E_ARG, "qising: empty SB problem");
     if ((N + 1) * R > (int64_t)INT32_MAX) return er.set(QISING_E_UNSUPPORTED, "qising: SB state exceeds 2^31 entries");
     const double c0d = fact ? c0_factored(*F, cfg.seed) : c0_explicit(*E, cfg.seed);
+    // Host staging buffers of async copies outlive the Session, whose
+    // destructor synchronizes the stream (Carbon r024c RA-C6): declared first.
+    const std::vector<double> &vv0 = fact ? F->v : E->v, &hh0 = fact ? F->h : E->h;
+    std::vector<T> tv(vv0.begin(), vv0.end()), th(hh0.begin(), hh0.end()), tw, td, hx;
+    if (fact) {
+        tw.assign(F->w.begin(), F->w.end());
+        td.assign(F->diag.begin(), F->diag.end());
+    }
     Session S;
     QG_TRY(S.open(er, cfg.stream, true));
     // ---- pre-flight budget (before any allocation)
@@ -523,8 +562,6 @@ int32_t run_sb(Err &er, const HostModel *E, const HostFactored *F, const SBRun &
     QG_TRY(vram_check(er, bud, cfg.vram_limit));
     // ---- upload (operator values cast to T after the exact power-of-two normalization)
     const std::vector<int32_t> &rp = fact ? F->rp : E->rp, &ci = fact ? F->ci : E->ci;
-    const std::vector<double> &vv = fact ? F->v : E->v, &hh = fact ? F->h : E->h;
-    std::vector<T> tv(vv.begin(), vv.end()), th(hh.begin(), hh.end());
     int32_t *drp = nullptr, *dci = nullptr;
     T *dv = nullptr, *dh = nullptr, *dX = nullptr, *dY = nullptr, *dP = nullptr, *dOut = nullptr, *dG = nullptr, *dPa2 = nullptr;
     T *dU = nullptr, *dW = nullptr, *dD = nullptr;
@@ -539,11 +576,9 @@ int32_t run_sb(Err &er, const HostModel *E, const HostFactored *F, const SBRun &
     QG_TRY(S.alloc(er, &dG, (uint64_t)R));
     QG_TRY(S.alloc(er, &dPa2, (uint64_t)R));
     if (fact) {
-        std::vector<T> tw(F->w.begin(), F->w.end()), td(F->diag.begin(), F->diag.end());
         QG_TRY(S.alloc(er, &dU, (uint64_t)n * R));
         QG_TRY(S.upload(er, &dW, tw.data(), (uint64_t)B));
         QG_TRY(S.upload(er, &dD, td.data(), (uint64_t)n));
-        QG_CUDA(cudaStreamSynchronize(S.stream));  // host staging vectors die at scope end
     }
     void *dbuf = nullptr;
     if (spbuf) {
@@ -577,7 +612,7 @@ int32_t run_sb(Err &er, const HostModel *E, const HostFactored *F, const SBRun &
         QG_CUDA(cudaGetLastError());
         std::swap(pa_old, pa_new);
     }
-    std::vector<T> hx((size_t)((N + 1) * R));
+    hx.resize((size_t)((N + 1) * R));
     QG_CUDA(cudaMemcpyAsync(hx.data(), dX, hx.size() * sizeof(T), cudaMemcpyDeviceToHost, S.stream));
     QG_CUDA(cudaStreamSynchronize(S.stream));
     if (x_out)
@@ -681,17 +716,21 @@ __global__ void pt_fields(const int8_t *s, double *F, const int32_t *rp, const i
     F[t] = f;
 }
 
-// Metropolis on one color class: dE = -2 s_i F_i
+// Heat-bath (Glauber) on one color class: dE = -2 s_i F_i, flip with
+// probability 1 / (1 + exp(beta dE)). A color class is an independent set,
+// so this is an exact Gibbs update. Unlike Metropolis it stays aperiodic when
+// beta dE underflows to 0 (flip probability 1/2: the uniform limit, Carbon
+// r024c RA-C1) and gives 0 when beta dE = +Inf; never NaN.
 __global__ void pt_sweep_color(int8_t *s, const double *F, uint8_t *flag, const int32_t *verts, int64_t nv, int64_t n,
-                               int64_t M, const int32_t *tinv, const double *betas, uint64_t seed, uint32_t sweep,
-                               unsigned long long *acc) {
+                               int64_t M, const int32_t *tinv, const double *bm, const int32_t *be, uint64_t seed,
+                               uint32_t sweep, unsigned long long *acc) {
     const int64_t t = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= nv * M) return;
     const int64_t m = t / nv, i = verts[t % nv], j = m * n + i;
     const double dE = -2.0 * s[j] * F[j];
-    const double beta = betas[tinv[m]];
-    bool ok = dE <= 0.0;
-    if (!ok) ok = philox_u01(seed, sweep, (uint32_t)m, (uint32_t)i, TAG_PT_FLIP) < exp(-beta * dE);
+    const int32_t r = tinv[m];
+    const double x = ldexp(bm[r] * dE, be[r]);  // beta dE in [-Inf, +Inf], exact pair product
+    const bool ok = philox_u01(seed, sweep, (uint32_t)m, (uint32_t)i, TAG_PT_FLIP) < 1.0 / (1.0 + exp(x));
     flag[j] = ok ? 1 : 0;
     if (ok) {
         s[j] = (int8_t)-s[j];
@@ -731,13 +770,13 @@ __global__ void pt_energy(const int8_t *s, const double *F, const double *h, dou
 }
 
 // one thread per chain: even/odd neighbour swaps of beta indices (spins never move)
-__global__ void pt_swap(int32_t *tmap, int32_t *tinv, const double *E, const double *betas, int64_t C, int64_t Rt, uint64_t seed,
-                        uint32_t round, unsigned long long *acc) {
+__global__ void pt_swap(int32_t *tmap, int32_t *tinv, const double *E, const double *dm, const int32_t *de, int64_t C, int64_t Rt,
+                        uint64_t seed, uint32_t round, unsigned long long *acc) {
     const int64_t c = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= C) return;
     for (int64_t k = round & 1; k + 1 < Rt; k += 2) {
         const int32_t a = tmap[c * Rt + k], b = tmap[c * Rt + k + 1];
-        const double x = (betas[k] - betas[k + 1]) * (E[a] - E[b]);
+        const double x = ldexp(dm[k] * (E[a] - E[b]), de[k]);  // (beta_k - beta_{k+1}) (E_a - E_b)
         if (x >= 0.0 || philox_u01(seed, round, (uint32_t)c, (uint32_t)k, TAG_PT_SWAP) < exp(x)) {
             tmap[c * Rt + k] = b;
             tmap[c * Rt + k + 1] = a;
@@ -804,7 +843,35 @@ void welsh_powell(const HostModel &H, std::vector<int32_t> &color, int32_t &ncol
 }
 
 // host |dE| calibration (64 random states), as the CPU samplers
-void pt_calibrate(const HostModel &H, uint64_t seed, double &hot, double &cold) {
+// A non-negative inverse temperature m 2^e (m in [0.5, 1), or m = 0) that is
+// never clamped to the double range (Carbon r024c RA-C1): the kernels form
+// beta dE as ldexp(m dE, e), which is 0 (uniform), finite, or +Inf (uphill
+// rejected) but never NaN. Mirrors Temp in samplers_cpu.cpp.
+struct PB {
+    double m = 0.0;
+    int e = 0;
+    static PB of(double x, int sh) {  // x 2^sh, x >= 0 finite
+        PB t;
+        if (!(x > 0.0) || !std::isfinite(x)) return t;
+        int ex = 0;
+        t.m = std::frexp(x, &ex);
+        t.e = ex + sh;
+        return t;
+    }
+    bool zero() const { return m == 0.0; }
+    double log2v() const { return std::log2(m) + (double)e; }
+    bool less(const PB &o) const {
+        if (zero() || o.zero()) return zero() && !o.zero();
+        return e != o.e ? e < o.e : m < o.m;
+    }
+};
+inline PB pb_inv(double num, double q) {  // num / q without overflow, q > 0 finite
+    int eq = 0;
+    const double mq = std::frexp(q, &eq);
+    return PB::of(num / mq, -eq);
+}
+
+void pt_calibrate(const HostModel &H, uint64_t seed, PB &hot, PB &cold) {
     const int32_t n = H.n;
     std::vector<double> d;
     std::vector<int8_t> s((size_t)n);
@@ -821,42 +888,64 @@ void pt_calibrate(const HostModel &H, uint64_t seed, double &hot, double &cold) 
         }
     }
     if (d.empty()) {
-        hot = cold = scale > 0.0 ? 1.0 / (2.0 * scale) : 1.0;
+        hot = cold = scale > 0.0 ? pb_inv(1.0, 2.0 * scale) : PB::of(1.0, 0);
         return;
     }
     std::sort(d.begin(), d.end());
-    hot = std::log(2.0) / d[(size_t)(0.95 * (double)(d.size() - 1))];
-    cold = std::log(100.0) / d[(size_t)(0.05 * (double)(d.size() - 1))];
+    hot = pb_inv(std::log(2.0), d[(size_t)(0.95 * (double)(d.size() - 1))]);
+    cold = pb_inv(std::log(100.0), d[(size_t)(0.05 * (double)(d.size() - 1))]);
 }
 
-int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_options_t &o, uint64_t vram_limit,
+int32_t run_pt(Err &er, const HostModel &H, int escale, const qising_sample_options_t &o, uint64_t vram_limit,
                int8_t *spins_out, double *rate_out) {
     const bool dist = o.mode == QISING_MODE_SAMPLE_DIST;
     const int64_t n = H.n, reads = o.num_reads;
     const int64_t Rt = o.pt_num_replicas > 0 ? o.pt_num_replicas : (n <= 64 ? 8 : (n <= 1024 ? 16 : 24));
-    const int64_t C = dist ? (o.num_chains > 0 ? o.num_chains : std::min<int64_t>(reads, 64)) : reads;
+    // SAMPLE_DIST: never more chains than reads (as the CPU PT); OPTIMIZE: one chain per read
+    const int64_t C = dist ? std::min<int64_t>(o.num_chains > 0 ? o.num_chains : 64, std::max<int64_t>(reads, 1)) : reads;
+    // n * C * Rt <= INT32_MAX, checked by division before any product (Carbon r024c RA-C2)
+    if (C < 1 || Rt < 1 || Rt > (int64_t)INT32_MAX / C || n > (int64_t)INT32_MAX / (C * Rt))
+        return er.set(QISING_E_UNSUPPORTED, "qising: CUDA_PT state exceeds 2^31 spins");
     const int64_t M = C * Rt;
-    if (n * M > (int64_t)INT32_MAX) return er.set(QISING_E_UNSUPPORTED, "qising: CUDA_PT state exceeds 2^31 spins");
-    // ---- beta ladder in the normalized units (model scaled by 2^-e, beta by 2^e)
-    double hot = 0.0, cold = 0.0;
+    // ---- beta ladder in the model units (model = 2^escale H, so beta_H = beta 2^escale),
+    // geometric in log2 space, as (mantissa, exponent) pairs: finite and monotonic for any scale
+    PB hot, cold;
     const uint64_t seed = o.seed;
     pt_calibrate(H, seed, hot, cold);
-    double blo, bhi;
+    PB blo, bhi;
     if (dist) {
-        bhi = std::ldexp(o.beta, escale);
-        blo = o.beta_min > 0.0 ? std::ldexp(o.beta_min, escale) : hot;
-        blo = std::min(blo, bhi);
+        bhi = PB::of(o.beta, escale);
+        blo = o.beta_min > 0.0 ? PB::of(o.beta_min, escale) : hot;
+        if (bhi.less(blo)) blo = bhi;
     } else {
-        blo = o.beta_min > 0.0 ? std::ldexp(o.beta_min, escale) : hot;
-        bhi = o.beta_max > 0.0 ? std::ldexp(o.beta_max, escale) : cold;
-        if (bhi < blo) std::swap(blo, bhi);
+        blo = o.beta_min > 0.0 ? PB::of(o.beta_min, escale) : hot;
+        bhi = o.beta_max > 0.0 ? PB::of(o.beta_max, escale) : cold;
+        if (bhi.less(blo)) std::swap(blo, bhi);
     }
-    if (!std::isfinite(blo) || !std::isfinite(bhi) || !(bhi > 0.0))
-        return er.set(QISING_E_NUMERIC, "qising: CUDA_PT beta ladder is not finite in FP64 at this coefficient scale");
-    std::vector<double> betas((size_t)Rt);
-    for (int64_t k = 0; k < Rt; ++k)
-        betas[(size_t)k] = Rt == 1 ? bhi : blo * std::pow(bhi / blo, (double)k / (double)(Rt - 1));
-    betas[(size_t)Rt - 1] = bhi;  // the sampled temperature is exact
+    std::vector<PB> lad((size_t)Rt);
+    for (int64_t k = 0; k < Rt; ++k) {
+        if (k == Rt - 1) {
+            lad[(size_t)k] = bhi;  // the sampled temperature is exact
+        } else if (k == 0) {
+            lad[(size_t)k] = blo;
+        } else if (blo.zero() || bhi.zero()) {
+            lad[(size_t)k] = blo;
+        } else {
+            const double a = blo.log2v(), b = bhi.log2v(), L = a + (double)k / (double)(Rt - 1) * (b - a);
+            const double fl = std::floor(L);
+            lad[(size_t)k] = PB::of(std::exp2(L - fl), (int)fl);
+        }
+    }
+    // per replica: beta_k = bm 2^be; per neighbour pair: beta_k - beta_{k+1} = dm 2^de (dm <= 0)
+    std::vector<double> bm((size_t)Rt), dm((size_t)std::max<int64_t>(Rt - 1, 1), 0.0);
+    std::vector<int32_t> be((size_t)Rt), de(dm.size(), 0);
+    for (int64_t k = 0; k < Rt; ++k) bm[(size_t)k] = lad[(size_t)k].m, be[(size_t)k] = lad[(size_t)k].e;
+    for (int64_t k = 0; k + 1 < Rt; ++k) {
+        const PB &x = lad[(size_t)k], &y = lad[(size_t)k + 1];
+        if (y.zero()) continue;  // both zero: no difference
+        dm[(size_t)k] = (x.zero() ? 0.0 : std::ldexp(x.m, x.e - y.e)) - y.m;
+        de[(size_t)k] = y.e;
+    }
     // ---- coloring and per-color pull CSRs
     std::vector<int32_t> color;
     int32_t ncol = 0;
@@ -887,6 +976,12 @@ int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_o
             if (H.ci[(size_t)k] == i && H.v[(size_t)k] != 0.0)
                 return er.set(QISING_E_ARG, "qising: spin model has a diagonal coupler");
     const int64_t nnz = (int64_t)H.ci.size();
+    // Host staging buffers of async copies outlive the Session, whose
+    // destructor synchronizes the stream (Carbon r024c RA-C6): declared first.
+    std::vector<int32_t> tinv((size_t)M), tmap((size_t)M);
+    for (int64_t m = 0; m < M; ++m) tinv[(size_t)m] = (int32_t)(m % Rt), tmap[(size_t)m] = (int32_t)m;
+    std::vector<double> inf((size_t)C, HUGE_VAL);
+    unsigned long long acc[2] = {0, 0};
     Session S;
     QG_TRY(S.open(er, o.cuda_stream, false));
     Budget bud;
@@ -898,13 +993,14 @@ int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_o
     bud.add((uint64_t)verts.size(), 4);
     bud.add((uint64_t)n * (uint64_t)M, 1 + 8 + 1);  // spins, fields, flags
     bud.add((uint64_t)M, 8 + 4 + 4);                 // energies, tinv, tmap
-    bud.add((uint64_t)Rt, 8);
+    bud.add((uint64_t)Rt, 8 + 4);                   // beta pairs
+    bud.add((uint64_t)dm.size(), 8 + 4);            // swap-difference pairs
     bud.add((uint64_t)reads * (uint64_t)n, 1);      // output / best states
     bud.add((uint64_t)C, 8);
     bud.add(2, 8);
     QG_TRY(vram_check(er, bud, vram_limit));
-    int32_t *drp, *dci, *dprp, *dpci, *dverts, *dtinv, *dtmap;
-    double *dv, *dh, *dpv, *dF, *dE, *dbeta, *dbestE;
+    int32_t *drp, *dci, *dprp, *dpci, *dverts, *dtinv, *dtmap, *dbe, *dde;
+    double *dv, *dh, *dpv, *dF, *dE, *dbm, *ddm, *dbestE;
     int8_t *ds, *dout;
     uint8_t *dflag;
     unsigned long long *dacc;
@@ -916,9 +1012,10 @@ int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_o
     QG_TRY(S.upload(er, &dpci, pci.data(), (uint64_t)pci.size()));
     QG_TRY(S.upload(er, &dpv, pv.data(), (uint64_t)pv.size()));
     QG_TRY(S.upload(er, &dverts, verts.data(), (uint64_t)verts.size()));
-    QG_TRY(S.upload(er, &dbeta, betas.data(), (uint64_t)Rt));
-    std::vector<int32_t> tinv((size_t)M), tmap((size_t)M);
-    for (int64_t m = 0; m < M; ++m) tinv[(size_t)m] = (int32_t)(m % Rt), tmap[(size_t)m] = (int32_t)m;
+    QG_TRY(S.upload(er, &dbm, bm.data(), (uint64_t)Rt));
+    QG_TRY(S.upload(er, &dbe, be.data(), (uint64_t)Rt));
+    QG_TRY(S.upload(er, &ddm, dm.data(), (uint64_t)dm.size()));
+    QG_TRY(S.upload(er, &dde, de.data(), (uint64_t)de.size()));
     QG_TRY(S.upload(er, &dtinv, tinv.data(), (uint64_t)M));
     QG_TRY(S.upload(er, &dtmap, tmap.data(), (uint64_t)M));
     QG_TRY(S.alloc(er, &ds, (uint64_t)n * M));
@@ -930,11 +1027,7 @@ int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_o
     QG_TRY(S.alloc(er, &dacc, 2));
     QG_CUDA(cudaMemsetAsync(dacc, 0, 2 * sizeof(unsigned long long), S.stream));
     QG_CUDA(cudaMemsetAsync(dflag, 0, (size_t)(n * M), S.stream));
-    {
-        std::vector<double> inf((size_t)C, HUGE_VAL);
-        QG_CUDA(cudaMemcpyAsync(dbestE, inf.data(), (size_t)C * 8, cudaMemcpyHostToDevice, S.stream));
-        QG_CUDA(cudaStreamSynchronize(S.stream));
-    }
+    QG_CUDA(cudaMemcpyAsync(dbestE, inf.data(), (size_t)C * 8, cudaMemcpyHostToDevice, S.stream));
     pt_init<<<grid_of(n * M), 256, 0, S.stream>>>(ds, n, M, seed);
     pt_fields<<<grid_of(n * M), 256, 0, S.stream>>>(ds, dF, drp, dci, dv, dh, n, M);
     QG_CUDA(cudaGetLastError());
@@ -953,7 +1046,7 @@ int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_o
         for (int32_t c = 0; c < ncol; ++c) {
             const int64_t nv = voff[(size_t)c + 1] - voff[(size_t)c];
             if (nv == 0) continue;
-            pt_sweep_color<<<grid_of(nv * M), 256, 0, S.stream>>>(ds, dF, dflag, dverts + voff[(size_t)c], nv, n, M, dtinv, dbeta,
+            pt_sweep_color<<<grid_of(nv * M), 256, 0, S.stream>>>(ds, dF, dflag, dverts + voff[(size_t)c], nv, n, M, dtinv, dbm, dbe,
                                                                   seed, (uint32_t)sw, dacc);
             pt_pull<<<grid_of(n * M), 256, 0, S.stream>>>(dF, ds, dflag, dprp + (size_t)c * ((size_t)n + 1), dpci, dpv, n, M);
         }
@@ -961,7 +1054,7 @@ int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_o
         if ((sw + 1) % 10 == 0 || sw + 1 == total) {
             QG_TRY(energy_round());
             if (!dist) pt_best<<<(unsigned)C, 128, 0, S.stream>>>(dout, dbestE, ds, dE, n, Rt);
-            if (Rt > 1) pt_swap<<<grid_of(C), 256, 0, S.stream>>>(dtmap, dtinv, dE, dbeta, C, Rt, seed, round++, dacc + 1);
+            if (Rt > 1) pt_swap<<<grid_of(C), 256, 0, S.stream>>>(dtmap, dtinv, dE, ddm, dde, C, Rt, seed, round++, dacc + 1);
             QG_CUDA(cudaGetLastError());
         }
         if (dist && sw + 1 > o.burn_in_sweeps && (sw + 1 - o.burn_in_sweeps) % o.thin_sweeps == 0 && collected < per_chain) {
@@ -970,7 +1063,6 @@ int32_t run_pt(Err &er, const HostModel &H, double escale, const qising_sample_o
             ++collected;
         }
     }
-    unsigned long long acc[2] = {0, 0};
     QG_CUDA(cudaMemcpyAsync(spins_out, dout, (size_t)(reads * n), cudaMemcpyDeviceToHost, S.stream));
     QG_CUDA(cudaMemcpyAsync(acc, dacc, sizeof acc, cudaMemcpyDeviceToHost, S.stream));
     QG_CUDA(cudaStreamSynchronize(S.stream));
@@ -988,27 +1080,43 @@ int32_t qisingi_gpu_sample(const qisingi_model_view *model, const qising_sample_
     Err er{err, errlen};
     if (flags_out) *flags_out = 0u;
     if (accept_rate_out) *accept_rate_out = 0.0;
-    if (!model || !opts || !spins_out) return er.set(QISING_E_ARG, "qising: NULL argument");
+    if (!model || !opts || (!spins_out && model->n > 0 && opts->num_reads > 0))
+        return er.set(QISING_E_ARG, "qising: NULL argument");
     try {
         const qising_sample_options_t &o = *opts;
-        if (model->n == 0 || o.num_reads == 0) return QISING_OK;
-        HostModel H;
-        QG_TRY(load_model(er, model, H));
-        double mx = 0.0;
-        for (int64_t k = 0; k < (model->n ? model->row_ptr[model->n] : 0); ++k) mx = std::max(mx, std::fabs(model->values[k]));
-        for (int32_t i = 0; i < model->n; ++i) mx = std::max(mx, std::fabs(model->h[i]));
-        const int escale = exp2_of(mx);
-        if (o.backend == QISING_BACKEND_CUDA_PT) {
-            QG_TRY(run_pt(er, H, escale, o, vram_limit_bytes, spins_out, accept_rate_out));
-            if (o.mode == QISING_MODE_OPTIMIZE && o.greedy_polish)
-                for (int32_t r = 0; r < o.num_reads; ++r) polish(H, spins_out + (size_t)r * (size_t)H.n);
-            return QISING_OK;
-        }
-        if (o.backend != QISING_BACKEND_CUDA_BSB && o.backend != QISING_BACKEND_CUDA_DSB)
+        const bool pt = o.backend == QISING_BACKEND_CUDA_PT;
+        if (!pt && o.backend != QISING_BACKEND_CUDA_BSB && o.backend != QISING_BACKEND_CUDA_DSB)
             return er.set(QISING_E_UNSUPPORTED, "qising: backend %d is not a CUDA sampler", (int)o.backend);
-        if (o.mode != QISING_MODE_OPTIMIZE)
+        if (!pt && o.mode != QISING_MODE_OPTIMIZE)
             return er.set(QISING_E_UNSUPPORTED,
                           "qising: CUDA_BSB / CUDA_DSB are optimizers; use CUDA_PT or a CPU backend for SAMPLE_DIST");
+        // An empty model (e.g. fully fixed by presolve) still needs the device and
+        // the VRAM budget of the job's per-read state (Carbon r024c RA-C3).
+        if (model->n == 0 || o.num_reads == 0) {
+            int cnt = 0;
+            if (cudaGetDeviceCount(&cnt) != cudaSuccess || cnt < 1)
+                return er.set(QISING_E_UNSUPPORTED, "qising: no CUDA device available");
+            Budget bud;
+            bud.add(1, 4);  // row pointer
+            if (pt) {
+                const int64_t Rt = o.pt_num_replicas > 0 ? o.pt_num_replicas : 8;
+                bud.add((uint64_t)Rt, 8 + 4 + 8 + 4 + 8 + 4 + 4);  // pairs, energies, tinv, tmap
+                bud.add(2, 8);
+            } else {
+                bud.add((uint64_t)o.num_reads, 6 * sizeof(float));  // aux X, Y, Phi; G, Phi_aux
+            }
+            return vram_check(er, bud, vram_limit_bytes);
+        }
+        HostModel H, Hw;  // H: [0.5, 1) normalized (FP32 SB); Hw: FP64 window (PT, polish)
+        int shift = 0;
+        QG_TRY(load_model(er, model, Hw, true, &shift));
+        if (pt) {
+            QG_TRY(run_pt(er, Hw, shift, o, vram_limit_bytes, spins_out, accept_rate_out));
+            if (o.mode == QISING_MODE_OPTIMIZE && o.greedy_polish)
+                for (int32_t r = 0; r < o.num_reads; ++r) polish(Hw, spins_out + (size_t)r * (size_t)Hw.n);
+            return QISING_OK;
+        }
+        QG_TRY(load_model(er, model, H));
         SBRun cfg;
         cfg.dsb = o.backend == QISING_BACKEND_CUDA_DSB;
         cfg.R = o.num_reads;
@@ -1017,8 +1125,8 @@ int32_t qisingi_gpu_sample(const qisingi_model_view *model, const qising_sample_
         cfg.stream = o.cuda_stream;
         cfg.vram_limit = vram_limit_bytes;
         QG_TRY(run_sb<float>(er, &H, nullptr, cfg, nullptr, spins_out));
-        if (o.greedy_polish)
-            for (int32_t r = 0; r < o.num_reads; ++r) polish(H, spins_out + (size_t)r * (size_t)H.n);
+        if (o.greedy_polish)  // FP64 polish on the window copy: no multi-scale flush (RA-C5)
+            for (int32_t r = 0; r < o.num_reads; ++r) polish(Hw, spins_out + (size_t)r * (size_t)Hw.n);
         if (flags_out) *flags_out = QISING_FLAG_FP32_DYNAMICS;
         return QISING_OK;
     } catch (const std::bad_alloc &) {
