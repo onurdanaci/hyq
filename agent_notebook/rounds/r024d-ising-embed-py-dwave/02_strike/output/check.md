@@ -1,4 +1,22 @@
-pass: r024d minor embedding + EXT_PHYSICAL_QPU pipeline + stdlib-only py/qising + D-Wave providers (code f397a2e, harness fixes 07e6eb1).
+pass: r024d Carbon AUDIT #1 (RA-1..RA-3 BLOCKER, RA-4..RA-5 MEDIUM, RA-6 NB) fixed: RA-1..RA-5 at f819a6b, RA-6 at b5b2fd9.
+
+- **Carbon's probes:** polemos_r024d.c 10/9 → 19/19, and polemos_r024d.py 2/18 → 20/20.
+  - Air: +UBSan; py jaxqml 3.12.0.
+  - laptop-01: ASan+UBSan+LSan at OMP 1 and 4; py scqt_again 3.10.14 with ASan+UBSan preloaded.
+- **Fixes:**
+  - Validated CSR buffers, a full analysed-pattern check and a CSR-tuple gate.
+  - Power-of-two pre-normalized autoscale, with a scaled UTC 2-norm, range clamp and windowed tie-break field.
+  - Strict int/float/spin conversion: no wrap, no bool/float coercion.
+  - Shape-preserving COO and single-pass iterables.
+  - A shared hardware-graph validator; the EXT callback is checked before presolve; LNS options are validated up front.
+  - Non-negative provider qubit IDs; set_physical_qpu is refused during a running call; BaseException is re-raised as itself.
+  - The registered graph is indexed once.
+- **Gates:** embed 56/0 (+9); test_qising 74/0 without numpy and 90/0 with it (+29 / +35); core 542/0, solvers 266/0, cuda 11/0 stub and 53/0 sm_86. The new Python gates fail on 84a72de.
+- **Fleet:** 20261227T153032Z-laptop-01-qising-embed-py-laptop01, 20261227T153034Z-laptop-02-qising-embed-py-laptop02 and 20261227T153036Z-local-qising-embed-py-air all pass.
+
+See strike-report.md, "Audit #1 response".
+
+Previous verdict (84a72de, superseded by Carbon AUDIT #1 FAIL 7d98ed9): r024d minor embedding + EXT_PHYSICAL_QPU pipeline + stdlib-only py/qising + D-Wave providers (code f397a2e, harness fixes 07e6eb1).
 
 - **Kill gates 1–5 met on Air, laptop-01 and laptop-02:**
   - CMR on Zephyr(3) with 2% defects: K12 uses 31 qubits (max chain 6); 3-regular N=24 uses 28 (max chain 2). Results are deterministic and identical on all three hosts.

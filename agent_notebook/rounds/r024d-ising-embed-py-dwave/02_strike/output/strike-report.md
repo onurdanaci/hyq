@@ -86,3 +86,47 @@ Earlier failed records are kept as an honest history. None was a library defect:
 - **Cache keys:** `hardware_id_hash` collisions between different caller-supplied graphs are the caller's responsibility, as documented in `core.h`.
 - **Embedding quality:** compared with nothing (no minorminer was available). The only quality evidence is chain lengths on K12 and 3-regular N=24.
 - **Without numpy/scipy:** the zero-copy path is skipped on py3.9/3.12/3.13 and on laptop-02. It runs on Air's numpy venv and on laptop-01.
+
+## Audit #1 response (Carbon `7d98ed9`: RA-1–RA-3 BLOCKER, RA-4–RA-5 MEDIUM, RA-6 NB)
+
+RA-1 to RA-5 are fixed at `f819a6b`. RA-6 is fixed at `b5b2fd9`: the `f819a6b` commit message lists RA-6, but that commit does not contain it.
+
+Carbon's probes were run unmodified:
+
+| Probe | Air (+UBSan, py `jaxqml` 3.12.0) | laptop-01 (ASan+UBSan+LSan, OMP 1 and 4; py `scqt_again` 3.10.14, ASan+UBSan preloaded) |
+|---|---|---|
+| `polemos_r024d.c` | **19/19** (was 10/9) | **19/19** (was 10/9) |
+| `polemos_r024d.py` | **20/20** (was 2/18) | **20/20** (was 2/18) |
+
+| ID | Fix |
+|---|---|
+| RA-1 | Every CSR reaches C through one validator (`_csr_ptrs`), run after strict conversion: `len(indptr) == n_rows + 1`, `indptr[0] == 0`, non-decreasing `indptr`, `indptr[n_rows] == len(indices) == len(data)`, `0 ≤ indices < n_cols`. `LinearSolver.analyze` stores the converted `(n_rows, n_cols, indptr bytes, indices bytes)`, and `solve` requires an identical pattern, not just equal `(m, n, nnz)`. The CSR 5-tuple form applies only when `A[0]` is a non-bool integer, so a 5×5 tuple of tuples is dense. Dense entries are type-checked before the zero test. |
+| RA-2 | With `auto_scale = 1`, the logical (h, J) are pre-normalized by an exact power of two (max \|coef\| in [0.5, 1)). The chain-strength norm, its floor and the autoscale factor therefore stay in O(1) units. The UTC norm is the scaled 2-norm `vmax·√Σ(v/vmax)²`, which neither overflows (1e200) nor underflows (1e-200). The floor is 1 in normalized units, or `min(1, −j_range[0])` with `auto_scale = 0`, never an out-of-scale 1.0. Scaled nonzero entries are clamped into the ranges, fixing the 1-ULP overshoot (`49·(0.9/49)`). The tie-break local field is summed in the samplers' exponent window, so 1e308 terms cancel instead of overflowing. |
+| RA-3 | `check_int` and `check_float` accept Python and numpy integer/real scalars, but never bool (including `numpy.bool_`), str or float-for-int. `_ptr_array` requires an integer dtype for integer buffers, with a `[lo, hi]` bound check before the cast, and rejects bool, complex and object for FP64 buffers. `BQM.energy` and `HUBO.energy` take samples through `_spins`: values in {−1, 0, 1} and no `c_int8` wrap; the C side checks the vartype domain. `PhysicalQpuAdapter` validates edges and callback spins strictly, with no `int(...)` pre-coercion. |
+| RA-4 | `_coo_of` returns the matrix order of dense and sparse inputs, so zero rows and columns keep their variables. Non-square inputs are rejected. A dense matrix must be a `list` of rows, while a 3-tuple is always COO. Single-pass iterables for h and the COO triple are materialized once. |
+| RA-5 | One shared hardware-graph validator, `qisingi::check_hardware_graph`, serves registration and `find_or_cache` (reserved and range rules). `backend_gate` returns `E_UNSUPPORTED` for EXT_PHYSICAL_QPU without a registered callback before any presolve short-circuit. LNS validates its options up front (`qisingi::check_sample_options`), including for `max_lns_iters = 0`. `DWavePhysicalProvider` rejects negative or non-integer qubit IDs and passes spins on unconverted. `Context.set_physical_qpu` is refused while a C call borrows the context; a new `_active` counter, separate from dependents' retain count, prevents C from reading a graph freed mid-callback. Non-`Exception` `BaseException`s (KeyboardInterrupt, SystemExit) are re-raised as themselves. |
+| RA-6 | The registered graph's sorted, deduplicated active edges and its hardware hash are computed once at registration (`qisingi::graph_index`), so `embedding_lookup` and `ext_sample` no longer re-sort per call. A caller-supplied graph in `find_or_cache` is still indexed per call. |
+
+**New regression gates:**
+- `test_ising_embed.c` `test_audit1_embed`, 47 → 56 gates:
+  - RA-5a reserved and j_range.
+  - RA-2a at 1e200 (exact ground state) and at 1e-200 with auto_scale = 0.
+  - RA-2b at 1e-308, reaching a range edge.
+  - RA-2c with J = 49 into [−1.8, 0.9].
+  - RA-2a/d with a 1e308 tie on K3/C4.
+  - RA-5b and RA-5c.
+  - The K3 tie field cannot overflow in summation order, since h is added first and there are only two neighbours. Carbon's C4 star probe remains the direct test of the summation overflow.
+- `test_qising.py` `test_audit1_r024d`, 45/55 → 74/90 gates (without/with numpy): RA-1a (6 malformed CSRs × 2 entry points), RA-1b, RA-1c, RA-3a/b/c, RA-4a/c, RA-5d and RA-5e (unregister inside the callback; KeyboardInterrupt).
+- Run against the `84a72de` Python package, the new Python gates report 13 failures and then crash at RA-1c.
+
+**Behaviour changes callers can see:**
+- EXT with `auto_scale = 1` now always sets `QISING_FLAG_AUTOSCALED` when any coefficient is nonzero; before, it was skipped when s happened to be exactly 1.
+- A dense coupler or matrix passed as a tuple of rows is no longer accepted by `BQM`, which needs a `list` (a tuple is COO). `as_csr` still accepts it.
+- Integer inputs must be integers: `1.0` for an index or spin now raises `TypeError`.
+
+**Fleet:**
+- At `f819a6b`: `20261227T151903Z-laptop-01-…`, `20261227T151905Z-laptop-02-…` and `20261227T151907Z-local-…` all pass.
+- At `b5b2fd9` (final): `20261227T153032Z-laptop-01-qising-embed-py-laptop01`, `20261227T153034Z-laptop-02-qising-embed-py-laptop02` and `20261227T153036Z-local-qising-embed-py-air` all pass. The laptop-01 run covers CUDA sm_86, memcheck, stub, UBSan, ASan+LSan, py 3.10 and py-ASan 90/0, CMake and boundaries.
+- Suites: core 542/0, solvers 266/0, embed 56/0, cuda 11/0 (stub) and 53/0 (sm_86).
+- Python: 3.9 74/0; 3.12, 3.13 and laptop-01 3.10 90/0.
+- Static checks: 43 exports, all `qising_*`; header-check clean; check_boundaries passes; links 0 broken.
