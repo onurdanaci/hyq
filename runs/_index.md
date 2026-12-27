@@ -295,3 +295,6 @@
 - [20261226T132510Z-local-providers-rs2-air](20261226T132510Z-local-providers-rs2-air/CONTEXT.md) - local (r023a-cloud-qpu-providers): providers-rs2-air [44.369s] (pass)
 - [20261226T133915Z-laptop-02-providers-rs2-laptop02](20261226T133915Z-laptop-02-providers-rs2-laptop02/CONTEXT.md) - laptop-02 (r023a-cloud-qpu-providers): providers-rs2-laptop02 [59.816s] (pass)
 - [20261226T134016Z-laptop-02-providers-rs2-pyasan-laptop02](20261226T134016Z-laptop-02-providers-rs2-pyasan-laptop02/CONTEXT.md) - laptop-02 (r023a-cloud-qpu-providers): providers-rs2-pyasan-laptop02 [15.745s] (pass)
+- [20261227T094940Z-laptop-01-qising-core-laptop01](20261227T094940Z-laptop-01-qising-core-laptop01/CONTEXT.md) - laptop-01 (r024a-ising-core-cpu): qising-core-laptop01 [28.004s] (pass)
+- [20261227T094940Z-laptop-02-qising-core-laptop02](20261227T094940Z-laptop-02-qising-core-laptop02/CONTEXT.md) - laptop-02 (r024a-ising-core-cpu): qising-core-laptop02 [12.854s] (pass)
+- [20261227T094940Z-local-qising-core-air](20261227T094940Z-local-qising-core-air/CONTEXT.md) - local (r024a-ising-core-cpu): qising-core-air [13.018s] (pass)

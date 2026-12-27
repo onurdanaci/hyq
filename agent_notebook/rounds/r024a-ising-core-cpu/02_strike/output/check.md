@@ -1,0 +1,1 @@
+pass: r024a kill gates 1-6 met at 543c151 — test_ising_core 480/0 on Air (+UBSan), laptop-01 gcc 11.4+OpenMP (+ASan/UBSan/LSan, CMake), laptop-02 clang 21 (+ASan); SQA TFIM TVD <= 0.0083 (< 0.02), SA KL 0.0038 (< 0.02), OMP 1/4/16 bitwise digest identical per host; exports qising_* only; check_boundaries pass. See strike-report.md (incl. NOT-tested list).
