@@ -1,0 +1,1 @@
+pass: r025a closed (PASS 0/0/0) — Layer A include/hyq/opt_ext.h complete (68/0 on Air UBSan, laptop-01 ASan/UBSan/LSan, laptop-02 ASan/UBSan + ctest 3/3). Frozen HYQ_ABI=3 untouched; 36/39 rounds done.
