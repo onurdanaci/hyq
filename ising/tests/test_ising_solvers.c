@@ -1000,6 +1000,319 @@ static void test_lns(qising_context_t *ctx) {
     }
 }
 
+
+/* ---- 5. Carbon AUDIT #1 (r024b) regressions --------------------------------- */
+/* Exact 1-flip optimality for zero-field models whose J are multiples of 1/4
+ * below 2^56: local fields are summed as int64 in quarter units. */
+static int lns_one_flip_optimal(int n, const int *r, const int *c, const double *v, int m, const int8_t *s) {
+    int i, e;
+    for (i = 0; i < n; ++i) {
+        int64_t f = 0;
+        for (e = 0; e < m; ++e)
+            if (r[e] == i || c[e] == i) f += (int64_t)(v[e] * 4.0) * (int64_t)s[r[e] == i ? c[e] : r[e]];
+        if ((int64_t)s[i] * f > 0) return 0; /* dE = -2 s_i F_i < 0 */
+    }
+    return 1;
+}
+static int lns_drift_case(qising_context_t *ctx, int n, int m, const int *rc3, const double *v) {
+    int r[32], c[32], e, sd, sub, it, ok = 1;
+    int32_t r32[32], c32[32];
+    double h[16] = {0};
+    qising_bqm_t *b = NULL;
+    qising_sample_options_t so;
+    for (e = 0; e < m; ++e) {
+        r[e] = r32[e] = rc3[2 * e];
+        c[e] = c32[e] = rc3[2 * e + 1];
+    }
+    if (qising_bqm_create_ising_coo(ctx, n, h, m, r32, c32, v, 0.0, &b) != QISING_OK) return 0;
+    qising_sample_options_init(&so);
+    for (sd = 0; sd < 16; ++sd)
+        for (sub = 2; sub <= 3; ++sub)
+            for (it = 0; it <= 2; ++it) {
+                qising_sampleset_t *out = NULL;
+                so.seed = (uint64_t)(77 + sd);
+                ok = ok && qising_solve_bqm_lns(ctx, b, sub, it, &so, &out) == QISING_OK && out &&
+                     lns_one_flip_optimal(n, r, c, v, m, out->samples);
+                qising_sampleset_free(out);
+            }
+    qising_bqm_destroy(b);
+    return ok;
+}
+static void test_audit_r024b(qising_context_t *ctx) {
+    qising_linsolve_options_t o;
+    qising_linsolve_stats_t st;
+    int i, rc, arm;
+    double *dp = poisson_dense(4, 1.0, 1.0);
+    Csr P = csr_from_dense(16, 16, dp);
+    double b16[16], x16[16], z16[16];
+    for (i = 0; i < 16; ++i) {
+        b16[i] = (double)(i + 1);
+        z16[i] = 0.0;
+    }
+    /* F1: REF_KRYLOV + PRECOND_NONE (PCG and CGLS) */
+    for (arm = 0; arm < 2; ++arm) {
+        ising_opts(&o, arm ? QISING_MATRIX_GENERAL : QISING_MATRIX_SPD, 6, 200);
+        o.precond = QISING_PRECOND_NONE;
+        o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+        memset(x16, 0, sizeof x16);
+        rc = solve(ctx, &o, &P, b16, x16, 0, &st);
+        CHECK(rc == QISING_OK && st.status == 0 && rel_res(&P, x16, b16) <= 1e-8, "F1 %s + PRECOND_NONE (rc %d, rel %.2e)",
+              arm ? "CGLS" : "PCG", rc, rel_res(&P, x16, b16));
+    }
+    /* F2: b = 1e-100 with a useless warm start x0 = 4e207; SPD 3I, b = 1e-250, x0 = 1e250 */
+    {
+        double d4[16] = {3, 3, 3, -1, -1, 3, 3, 3, 3, -1, 3, 3, 3, 3, -1, 3}, b4[4], x4[4];
+        double d3[9] = {3, 0, 0, 0, 3, 0, 0, 0, 3}, b3[3] = {1e-250, 0.0, 0.0}, x3[3];
+        Csr A4 = csr_from_dense(4, 4, d4), A3 = csr_from_dense(3, 3, d3);
+        for (arm = 0; arm < 2; ++arm) {
+            ising_opts(&o, QISING_MATRIX_GENERAL, 6, 80);
+            o.rel_tol = 1e-8;
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            for (i = 0; i < 4; ++i) {
+                b4[i] = 1e-100;
+                x4[i] = 4e207;
+            }
+            rc = solve(ctx, &o, &A4, b4, x4, 1, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && rel_res(&A4, x4, b4) <= 1e-7,
+                  "F2 %s: useless warm start 4e207 vs b 1e-100 is discarded (rc %d status %d rel %.2e)", arm ? "Krylov" : "Ising",
+                  rc, st.status, rel_res(&A4, x4, b4));
+            ising_opts(&o, QISING_MATRIX_SPD, 6, 80);
+            o.rel_tol = 1e-8;
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            x3[0] = 1e250;
+            x3[1] = x3[2] = 0.0;
+            rc = solve(ctx, &o, &A3, b3, x3, 1, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && fabs(x3[0] - 1e-250 / 3.0) <= 1e-257, "F2 %s: SPD 3I b 1e-250 x0 1e250 -> %.4e",
+                  arm ? "Krylov" : "Ising", x3[0]);
+        }
+        csr_free(&A4);
+        csr_free(&A3);
+    }
+    /* F3: underdetermined 2x4 GENERAL (null-space steps have zero curvature) */
+    {
+        /* duplicated columns: every null-space step is an exact zero-curvature candidate */
+        double d24[8] = {1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0}, b2[2][2] = {{1.03, 0.0}, {0.37, -0.61}}, x4[4];
+        int bits[3] = {2, 6, 6}, cse;
+        Csr A = csr_from_dense(2, 4, d24);
+        for (cse = 0; cse < 3; ++cse) {
+            const double *bb = b2[cse == 2];
+            ising_opts(&o, QISING_MATRIX_GENERAL, bits[cse], 80);
+            o.rel_tol = 1e-8;
+            memset(x4, 0, sizeof x4);
+            rc = solve(ctx, &o, &A, bb, x4, 0, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && rel_res(&A, x4, bb) <= 1e-8, "F3 underdetermined 2x4 Ising B=%d (rc %d status %d rel %.2e)",
+                  bits[cse], rc, st.status, rel_res(&A, x4, bb));
+        }
+        csr_free(&A);
+    }
+    /* F4: b = 0 with x0 != 0; A^T b = 0 with x0 != 0; rel_tol = atol = 0 on Krylov */
+    for (arm = 0; arm < 2; ++arm) {
+        ising_opts(&o, QISING_MATRIX_SPD, 6, 60);
+        if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+        for (i = 0; i < 16; ++i) x16[i] = 1.0 + 0.1 * (double)i;
+        rc = solve(ctx, &o, &P, z16, x16, 1, &st);
+        CHECK(rc == QISING_OK && st.status == 0 && st.rel_residual == 0.0 && vnorm(x16, 16) == 0.0, "F4 %s: b = 0, x0 != 0 -> x = 0",
+              arm ? "Krylov" : "Ising");
+    }
+    {
+        double d42[8] = {1, 0, 0, 1, 1, 0, 0, 1}, bp[4] = {1, 0, -1, 0}, x2[2]; /* columns e1+e3, e2+e4; b _|_ range */
+        Csr A = csr_from_dense(4, 2, d42);
+        for (arm = 0; arm < 2; ++arm) {
+            ising_opts(&o, QISING_MATRIX_GENERAL, 6, 60);
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            x2[0] = 1.3;
+            x2[1] = -0.9;
+            rc = solve(ctx, &o, &A, bp, x2, 1, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && fabs(x2[0]) <= 1e-12 && fabs(x2[1]) <= 1e-12,
+                  "F4 %s: A^T b = 0, x0 != 0 -> LS optimum x = 0 (%.2e, %.2e)", arm ? "CGLS" : "Ising", x2[0], x2[1]);
+        }
+        csr_free(&A);
+    }
+    ising_opts(&o, QISING_MATRIX_SPD, 6, 200);
+    o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+    o.rel_tol = 0.0;
+    memset(x16, 0, sizeof x16);
+    rc = solve(ctx, &o, &P, b16, x16, 0, &st);
+    CHECK(rc == QISING_OK && rel_res(&P, x16, b16) <= 1e-14 && st.outer_iters < 100,
+          "F4 Krylov rel_tol = atol = 0: stops at FP64 accuracy (rc %d rel %.2e, %d iters)", rc, rel_res(&P, x16, b16), st.outer_iters);
+    /* F4b: inconsistent LS with b almost orthogonal to range(A) (||A^T b|| ~ 1e-12
+     * ||A|| ||b||): rel_tol ||A^T b|| is below the FP64 floor, so only the
+     * Paige-Saunders test ||A^T r|| <= rel_tol ||A||_F ||r|| can stop it.
+     * A = Q [A1; 0], b = Q [1e-12 c; d] with the exact Householder Q = I - 11^T/4. */
+    {
+        double A1[32] = {0}, b1[8] = {1e-12, -1e-12, 5e-13, 2e-12, 0.3, -0.7, 0.9, -0.2}, d84[32], b8[8], x4[4], sb = 0.0;
+        int j, k;
+        Csr A;
+        for (i = 0; i < 4; ++i)
+            for (j = 0; j < 4; ++j) A1[i * 4 + j] = i == j ? 3.0 + (double)i : 0.5;
+        for (k = 0; k < 8; ++k) sb += b1[k];
+        for (i = 0; i < 8; ++i) {
+            b8[i] = b1[i] - 0.25 * sb;
+            for (j = 0; j < 4; ++j) {
+                double sa = 0.0;
+                for (k = 0; k < 8; ++k) sa += A1[k * 4 + j];
+                d84[i * 4 + j] = A1[i * 4 + j] - 0.25 * sa;
+            }
+        }
+        A = csr_from_dense(8, 4, d84);
+        for (arm = 0; arm < 2; ++arm) {
+            ising_opts(&o, QISING_MATRIX_GENERAL, 6, 150);
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            memset(x4, 0, sizeof x4);
+            rc = solve(ctx, &o, &A, b8, x4, 0, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && st.outer_iters < 150 && vnorm(x4, 4) <= 1e-9,
+                  "F4 %s: b almost _|_ range(A) stops on ||A^T r|| <= rel_tol ||A||_F ||r|| (rc %d status %d, %d iters, |x| %.1e)",
+                  arm ? "CGLS" : "Ising", rc, st.status, st.outer_iters, vnorm(x4, 4));
+        }
+        csr_free(&A);
+    }
+    /* F5: b = 0 still validates the matrix */
+    {
+        double dn[4] = {-1, 0, 0, -1}, da[4] = {2, 1, 0, 2}, dz[4] = {1, 0, 1, 0}, z2[2] = {0, 0}, x2[2] = {0, 0};
+        Csr An = csr_from_dense(2, 2, dn), Aa = csr_from_dense(2, 2, da), Az = csr_from_dense(2, 2, dz);
+        ising_opts(&o, QISING_MATRIX_SPD, 6, 20);
+        CHECK(solve(ctx, &o, &An, z2, x2, 0, &st) == QISING_E_NUMERIC, "F5 b = 0, SPD on -I -> E_NUMERIC");
+        CHECK(solve(ctx, &o, &Aa, z2, x2, 0, &st) == QISING_E_ARG, "F5 b = 0, SPD on nonsymmetric A -> E_ARG");
+        ising_opts(&o, QISING_MATRIX_GENERAL, 6, 20);
+        CHECK(solve(ctx, &o, &Az, z2, x2, 0, &st) == QISING_E_NUMERIC, "F5 b = 0, GENERAL Jacobi on a zero column -> E_NUMERIC");
+        csr_free(&An);
+        csr_free(&Aa);
+        csr_free(&Az);
+    }
+    /* F8: wide-range columns diag(1, 1e-200), both paths */
+    {
+        double d[4] = {1.0, 0.0, 0.0, 1e-200}, bb[2] = {1e-200, 1e-200}, x2[2]; /* x = (1e-200, 1) */
+        Csr A = csr_from_dense(2, 2, d);
+        for (arm = 0; arm < 2; ++arm) {
+            ising_opts(&o, QISING_MATRIX_GENERAL, 6, 40);
+            if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
+            x2[0] = x2[1] = 0.0;
+            rc = solve(ctx, &o, &A, bb, x2, 0, &st);
+            CHECK(rc == QISING_OK && st.status == 0 && fabs(x2[0] - 1e-200) <= 1e-208 && fabs(x2[1] - 1.0) <= 1e-8,
+                  "F8 %s: column equilibration on diag(1, 1e-200) -> x = (%.6e, %.9f)", arm ? "CGLS" : "Ising", x2[0], x2[1]);
+        }
+        csr_free(&A);
+    }
+    /* F7: binary LS at scale 1e-200 */
+    {
+        const double sc = 1e-200;
+        double d[16] = {0}, bb[4] = {sc, 0.0, sc, sc}, res = -1.0;
+        int8_t xo[4] = {0, 0, 0, 0};
+        Csr A;
+        for (i = 0; i < 4; ++i) d[i * 4 + i] = sc;
+        A = csr_from_dense(4, 4, d);
+        rc = qising_solve_binary_least_squares_csr(ctx, 4, 4, A.rp, A.ci, A.v, bb, 0.0, NULL, xo, &res, NULL);
+        CHECK(rc == QISING_OK && xo[0] == 1 && xo[1] == 0 && xo[2] == 1 && xo[3] == 1 && res == 0.0,
+              "F7 binary LS at 1e-200: x = (%d,%d,%d,%d), |r| = %g", xo[0], xo[1], xo[2], xo[3], res);
+        csr_free(&A);
+    }
+    /* F7b: energies come back in caller units (dyadic, exact): A = 2^-500 I,
+     * b = 2^-500 (1, 0, 1, 1/4), lambda = 2^-1003 -> x = (1,0,1,0),
+     * |r| = 2^-502, E = |r|^2/2 + 2 lambda = 2^-1005 + 2^-1002 */
+    {
+        const double sc = ldexp(1.0, -500);
+        double d[16] = {0}, bb[4], res = -1.0, emin = NAN;
+        int8_t xo[4] = {0, 0, 0, 0};
+        qising_sampleset_t *ss = NULL;
+        Csr A;
+        bb[0] = sc;
+        bb[1] = 0.0;
+        bb[2] = sc;
+        bb[3] = 0.25 * sc;
+        for (i = 0; i < 4; ++i) d[i * 4 + i] = sc;
+        A = csr_from_dense(4, 4, d);
+        rc = qising_solve_binary_least_squares_csr(ctx, 4, 4, A.rp, A.ci, A.v, bb, ldexp(1.0, -1003), NULL, xo, &res, &ss);
+        if (ss) {
+            int j, ok = ss->num_reads > 0;
+            emin = ss->min_energy;
+            for (j = 0; j < ss->num_reads; ++j) ok = ok && ss->energies[j] >= emin && ss->energies[j] < ldexp(1.0, -990);
+            if (!ok) emin = NAN; /* per-read energies must be in the same (caller) units */
+        }
+        CHECK(rc == QISING_OK && xo[0] == 1 && xo[1] == 0 && xo[2] == 1 && xo[3] == 0 && res == ldexp(1.0, -502) &&
+                  emin == ldexp(1.0, -1005) + ldexp(1.0, -1002),
+              "F7 energies in caller units at 2^-500: x = (%d,%d,%d,%d), |r| = %a, E_min = %a", xo[0], xo[1], xo[2], xo[3], res, emin);
+        qising_sampleset_free(ss);
+        csr_free(&A);
+    }
+    /* F6a: offset 1e18 and a random sub-solver: the offset-free energy never rises */
+    {
+        enum { N = 10 };
+        int32_t r[N - 1], c[N - 1];
+        double v[N - 1], h0[N] = {0}, e0, e25;
+        qising_bqm_t *b = NULL;
+        qising_sample_options_t sw;
+        qising_sampleset_t *s0 = NULL, *s25 = NULL;
+        for (i = 0; i < N - 1; ++i) {
+            r[i] = i;
+            c[i] = i + 1;
+            v[i] = -1.0;
+        }
+        CHECK(qising_bqm_create_ising_coo(ctx, N, h0, N - 1, r, c, v, 1e18, &b) == QISING_OK, "F6 offset-1e18 chain built");
+        qising_sample_options_init(&sw);
+        sw.num_reads = 1;
+        sw.num_sweeps = 1;
+        sw.beta_min = sw.beta_max = 1e-300;
+        sw.greedy_polish = 0;
+        sw.seed = 9;
+        qising_solve_bqm_lns(ctx, b, 4, 0, &sw, &s0);
+        qising_solve_bqm_lns(ctx, b, 4, 25, &sw, &s25);
+        e0 = s0 ? raw_ising(N, h0, N - 1, (const int *)r, (const int *)c, v, s0->samples) : NAN;
+        e25 = s25 ? raw_ising(N, h0, N - 1, (const int *)r, (const int *)c, v, s25->samples) : NAN;
+        CHECK(e25 <= e0, "F6 LNS at offset 1e18: offset-free energy %.1f -> %.1f never rises", e0, e25);
+        qising_sampleset_free(s0);
+        qising_sampleset_free(s25);
+        qising_bqm_destroy(b);
+    }
+    /* F6b: multi-scale ring (3 * 2^51 vs 0.75): the final polish is a true 1-flip optimum */
+    {
+        const double M = 3.0 * ldexp(1.0, 51);
+        int r[6] = {0, 1, 2, 0, 0, 1}, c[6] = {1, 2, 3, 3, 2, 3}, sd, ok = 1;
+        int32_t r32[6], c32[6];
+        double v[6], h4[4] = {0, 0, 0, 0};
+        qising_bqm_t *b = NULL;
+        qising_sample_options_t so;
+        v[0] = v[1] = v[2] = -M;
+        v[3] = M;
+        v[4] = v[5] = 0.75;
+        for (i = 0; i < 6; ++i) {
+            r32[i] = r[i];
+            c32[i] = c[i];
+        }
+        CHECK(qising_bqm_create_ising_coo(ctx, 4, h4, 6, r32, c32, v, 0.0, &b) == QISING_OK, "F6 multi-scale ring built");
+        qising_sample_options_init(&so);
+        for (sd = 0; sd < 32; ++sd) {
+            qising_sampleset_t *out = NULL;
+            so.seed = (uint64_t)(1000 + sd);
+            qising_solve_bqm_lns(ctx, b, 2, 0, &so, &out);
+            ok = ok && out && lns_one_flip_optimal(4, r, c, v, 6, out->samples);
+            qising_sampleset_free(out);
+        }
+        CHECK(ok, "F6 multi-scale ring: LNS polish leaves exact 1-flip optima (32 seeds)");
+        qising_bqm_destroy(b);
+    }
+    /* F6c: incremental-field drift on 3*2^51 / 3*2^52 vs 1/4 couplers fakes a
+     * 1-flip optimum unless descend re-verifies on recomputed fields (found by
+     * a 20000-instance random search; both kill the no-reverify mutant). */
+    {
+        const double A = 3.0 * ldexp(1.0, 51), B2 = 3.0 * ldexp(1.0, 52);
+        const int e1[28] = {0, 1, 0, 2, 0, 3, 1, 2, 1, 3, 1, 5, 1, 6, 2, 3, 2, 6, 3, 4, 3, 5, 4, 5, 4, 7, 6, 7};
+        const double v1[14] = {-A, B2, -B2, B2, -0.75, 0.25, -A, -A, -0.25, B2, A, A, -0.5, A};
+        const int e2[36] = {0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 1, 3, 1, 5, 2, 5, 2, 6, 3, 4, 3, 5, 3, 6, 4, 5, 4, 6, 4, 7, 5, 6, 5, 7, 6, 7};
+        const double v2[18] = {-0.5, -B2, B2, A, -0.5, A, 0.5, 0.5, 0.25, -A, 0.25, -0.75, -B2, A, -0.5, 0.5, B2, A};
+        CHECK(lns_drift_case(ctx, 8, 14, e1, v1) && lns_drift_case(ctx, 8, 18, e2, v2),
+              "F6 drift instances: LNS output is an exact 1-flip optimum (2 x 16 seeds x sub {2,3} x iters {0,1,2})");
+    }
+    /* F9: decode with n = 0 is a no-op even for EQUAL_WEIGHT B = INT32_MAX */
+    {
+        double t0 = now_sec();
+        rc = qising_linsolve_decode(QISING_ENC_EQUAL_WEIGHT, 2147483647, 0, NULL, NULL);
+        CHECK(rc == QISING_OK && now_sec() - t0 < 0.25, "F9 decode n = 0 is an allocation-free no-op (rc %d, %.2f s)", rc,
+              now_sec() - t0);
+    }
+    csr_free(&P);
+    free(dp);
+}
+
 int main(void) {
     qising_context_t *ctx = NULL;
     if (qising_context_create(&ctx) != QISING_OK) return 2;
@@ -1009,6 +1322,7 @@ int main(void) {
     test_edges(ctx);
     test_binary_ls(ctx);
     test_lns(ctx);
+    test_audit_r024b(ctx);
     qising_context_destroy(ctx);
     printf("test_ising_solvers: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

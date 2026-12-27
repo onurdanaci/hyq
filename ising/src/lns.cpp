@@ -17,28 +17,47 @@ namespace {
 
 constexpr uint64_t TAG_LNS = 0x4c4e535345415243ULL;
 
+// Local fields F_i = h_i + sum_l J_il s_l, compensated (multi-scale J).
 void fields(const qising_bqm_t *b, const int8_t *s, double *F) {
     for (int32_t i = 0; i < b->n; ++i) {
-        double f = b->h[(size_t)i];
-        for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k) f += b->cv[(size_t)k] * s[b->ci[(size_t)k]];
-        F[i] = f;
+        KSum f;
+        f.add(b->h[(size_t)i]);
+        for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k) f.add(b->cv[(size_t)k] * s[b->ci[(size_t)k]]);
+        F[i] = f.value();
     }
 }
 
-// 1-flip first-improvement descent: flip any spin with s_i F_i > 0 until none is left.
+// 1-flip first-improvement descent: flip any spin with s_i F_i > 0 until none
+// is left. The incremental field updates can drift on multi-scale J, so every
+// sweep that ends without a move is re-verified on exactly recomputed fields.
 void descend(const qising_bqm_t *b, int8_t *s, double *F) {
-    bool moved = true;
-    while (moved) {
-        moved = false;
-        for (int32_t i = 0; i < b->n; ++i) {
-            if (s[i] * F[i] > 0.0) {  // dE = -2 s_i F_i < 0
-                const double ds = -2.0 * s[i];
-                s[i] = (int8_t)-s[i];
-                for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k) F[b->ci[(size_t)k]] += b->cv[(size_t)k] * ds;
-                moved = true;
+    for (int pass = 0; pass < 64; ++pass) {
+        bool moved = true;
+        while (moved) {
+            moved = false;
+            for (int32_t i = 0; i < b->n; ++i) {
+                if (s[i] * F[i] > 0.0) {  // dE = -2 s_i F_i < 0
+                    const double ds = -2.0 * s[i];
+                    s[i] = (int8_t)-s[i];
+                    for (int64_t k = b->rp[(size_t)i]; k < b->rp[(size_t)i + 1]; ++k) F[b->ci[(size_t)k]] += b->cv[(size_t)k] * ds;
+                    moved = true;
+                }
             }
         }
+        fields(b, s, F);  // exact re-verification
+        bool stable = true;
+        for (int32_t i = 0; i < b->n && stable; ++i) stable = !(s[i] * F[i] > 0.0);
+        if (stable) return;
     }
+}
+
+// Offset-free energy of a spin model (the sub-models share the folded offset,
+// so comparing these is exact where offset + E would round, e.g. at 1e18).
+double energy_free(const qising_bqm_t *b, const int8_t *s) {
+    KSum e;
+    for (int32_t i = 0; i < b->n; ++i) e.add(b->h[(size_t)i] * (double)s[i]);
+    for (size_t k = 0; k < b->uval.size(); ++k) e.add(b->uval[k] * (double)(s[b->urow[k]] * s[b->ucol[k]]));
+    return e.value();
 }
 
 struct Cand {
@@ -79,8 +98,9 @@ extern "C" QISING_EXPORT int32_t qising_solve_bqm_lns(qising_context_t *ctx, con
     for (int32_t i = 0; i < n; ++i) s[(size_t)i] = rng.spin();
     fields(bqm, s.data(), F.data());
     descend(bqm, s.data(), F.data());  // local incumbent
-    double ebest = bqm_energy_spins(bqm, s.data());
+    double ebest = 0.0;
     uint32_t flags = 0;
+    std::vector<int8_t> sub_old, sub_new;
     int32_t accepted = 0;
     std::vector<int32_t> loc((size_t)n, -1), sel, order((size_t)n);
     std::vector<uint8_t> in((size_t)n, 0);
@@ -140,23 +160,26 @@ extern "C" QISING_EXPORT int32_t qising_solve_bqm_lns(qising_context_t *ctx, con
         cand = s;
         const int8_t *ss = set->samples + (size_t)bj * (size_t)k;
         const bool bits = set->vartype == QISING_VARTYPE_BINARY;  // sub-model keeps the model's vartype
+        sub_old.assign((size_t)sub->n, 0);
+        sub_new.assign((size_t)sub->n, 0);
         for (int32_t i = 0; i < n; ++i)
             if (loc[(size_t)i] >= 0) {
                 const int8_t x = ss[loc[(size_t)i]];
                 cand[(size_t)i] = bits ? (int8_t)(2 * x - 1) : x;
+                sub_old[(size_t)loc[(size_t)i]] = s[(size_t)i];
+                sub_new[(size_t)loc[(size_t)i]] = cand[(size_t)i];
             }
-        const double ec = bqm_energy_spins(bqm, cand.data());
-        if (ec <= ebest) {  // splice: the exact full energy must not rise
+        // splice iff the full energy does not rise: with the complement fixed this
+        // is exactly the offset-free sub-model energy change
+        if (energy_free(sub.get(), sub_new.data()) <= energy_free(sub.get(), sub_old.data())) {
             s.swap(cand);
-            ebest = ec;
             ++accepted;
             fields(bqm, s.data(), F.data());
         }
     }
-    if (o.mode == QISING_MODE_OPTIMIZE && o.greedy_polish && n > 0) {
-        descend(bqm, s.data(), F.data());
-        ebest = bqm_energy_spins(bqm, s.data());
-    }
+    if (o.mode == QISING_MODE_OPTIMIZE && o.greedy_polish && n > 0) descend(bqm, s.data(), F.data());
+    ebest = n > 0 ? bqm_energy_spins(bqm, s.data()) : bqm->offset;
+    if (!is_finite(ebest)) return fail(ctx, QISING_E_NUMERIC, "qising: LNS energy overflows FP64");
     qising_sampleset_t *S = (qising_sampleset_t *)std::calloc(1, sizeof *S);
     if (!S) return fail(ctx, QISING_E_MEMORY, "qising: out of memory");
     std::unique_ptr<qising_sampleset_t, void (*)(qising_sampleset_t *)> out(S, qising_sampleset_free);
@@ -167,7 +190,6 @@ extern "C" QISING_EXPORT int32_t qising_solve_bqm_lns(qising_context_t *ctx, con
     if ((n && !S->samples) || !S->energies) return fail(ctx, QISING_E_MEMORY, "qising: out of memory");
     for (int32_t i = 0; i < n; ++i)
         S->samples[i] = bqm->vartype == QISING_VARTYPE_BINARY ? (int8_t)((s[(size_t)i] + 1) / 2) : s[(size_t)i];
-    if (n == 0) ebest = bqm->offset;
     S->vartype = bqm->vartype;
     S->backend = o.backend;
     S->mode = o.mode;

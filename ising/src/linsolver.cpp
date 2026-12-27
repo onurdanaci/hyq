@@ -182,7 +182,8 @@ int32_t reencode(qising_context_t *ctx, qising_bqm_t *bqm, int32_t n, const int6
 void decode(int32_t enc, int32_t B, int32_t n, const int8_t *s, double *u) {
     double c = 0.0;
     std::vector<double> w;
-    weights(enc, B, c, w);
+    if (n <= 0) return;
+    if (enc == QISING_ENC_BALANCED_BINARY) weights(enc, B, c, w);  // EQUAL_WEIGHT needs no table (B may be huge)
     for (int32_t p = 0; p < n; ++p) {
         const int8_t *sp = s + (size_t)p * (size_t)B;
         if (enc == QISING_ENC_BALANCED_BINARY) {
@@ -288,7 +289,8 @@ QISING_EXPORT int32_t qising_linsolve_decode(int32_t encoding, int32_t bits_per_
                                              double *u_out) {
     if (check_bits(nullptr, encoding, bits_per_var) != QISING_OK) return QISING_E_ARG;
     if (n < 0 || (int64_t)n * (int64_t)bits_per_var > (int64_t)kMaxVars) return QISING_E_ARG;
-    if (n > 0 && (!spins || !u_out)) return QISING_E_ARG;
+    if (n == 0) return QISING_OK;  // nothing to decode (no allocation)
+    if (!spins || !u_out) return QISING_E_ARG;
     for (int64_t k = 0; k < (int64_t)n * bits_per_var; ++k)
         if (spins[k] != 1 && spins[k] != -1) return QISING_E_ARG;
     QISING_TRY
@@ -407,25 +409,26 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
     st_loc.num_logical_spins = krylov ? 0 : s->nspins;
     st_loc.num_couplers = krylov ? 0 : s->ncoup;
 
-    // ---- power-of-two scaling: A / 2^ea, b / 2^eb, x * 2^(ea - eb) (exact)
+    // ---- power-of-two scaling (exact): A / 2^ea, columns / 2^cs_j (GENERAL with a
+    // preconditioner: equilibrated before A^T A is formed, Trap #26), b / 2^eb.
+    // Internal unknown y with x_j = y_j 2^(eb - ea - cs_j).
     const double amax = nnz ? nrm_inf(values, nnz) : 0.0;
     if (!(amax > 0.0)) return finish(fail(ctx, QISING_E_NUMERIC, "qising: matrix is zero"));
     const int ea = exp2_of(amax);
-    const double bmax = nrm_inf(b, nr);
-    const double x0max = use_initial_guess ? nrm_inf(x_inout, nc) : 0.0;
-    if (!(bmax > 0.0) && !(x0max > 0.0)) {  // b = 0 and x0 = 0: x = 0 exactly
-        std::fill(x_inout, x_inout + nc, 0.0);
-        st_loc.status = 0;
-        st_loc.rel_residual = 0.0;
-        if (krylov) st_loc.flags |= QISING_FLAG_EXACT_REF;
-        return finish(QISING_OK);
-    }
-    const int eb = bmax > 0.0 ? exp2_of(bmax) : ea + exp2_of(x0max);
-    std::vector<double> a(nnz), bh(nr), x(nc, 0.0);
+    std::vector<double> a(nnz);
     for (size_t k = 0; k < nnz; ++k) a[k] = std::ldexp(values[k], -ea);
-    for (size_t i = 0; i < nr; ++i) bh[i] = std::ldexp(b[i], -eb);
-    if (use_initial_guess)
-        for (size_t i = 0; i < nc; ++i) x[i] = std::ldexp(x_inout[i], ea - eb);
+    std::vector<int> cs(nc, 0);
+    if (!spd && o.precond != QISING_PRECOND_NONE) {
+        std::vector<double> cmax(nc, 0.0);
+        for (int32_t p = 0; p < P.nr; ++p)
+            for (int64_t k = P.rp[p]; k < P.rp[p + 1]; ++k)
+                cmax[(size_t)P.ci[(size_t)k]] = std::max(cmax[(size_t)P.ci[(size_t)k]], std::fabs(a[(size_t)k]));
+        for (size_t j = 0; j < nc; ++j)
+            if (cmax[j] > 0.0) cs[j] = exp2_of(cmax[j]);
+        for (int32_t p = 0; p < P.nr; ++p)
+            for (int64_t k = P.rp[p]; k < P.rp[p + 1]; ++k) a[(size_t)k] = std::ldexp(a[(size_t)k], -cs[(size_t)P.ci[(size_t)k]]);
+    }
+    // ---- matrix validation first (also for b = 0)
     std::vector<double> mv;
     int32_t rc = csr_numeric_m(ctx, o.matrix_type, P, a.data(), mv);
     if (rc != QISING_OK) return finish(rc);
@@ -444,6 +447,42 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
     const int32_t req = krylov ? o.precond : (o.precond == QISING_PRECOND_NONE ? QISING_PRECOND_NONE : QISING_PRECOND_JACOBI);
     rc = pc.build(ctx, req, P, mv);  // also rejects a non-positive diagonal with E_NUMERIC
     if (rc != QISING_OK) return finish(rc);
+    if (krylov) st_loc.flags |= QISING_FLAG_EXACT_REF | (pc.shifted ? QISING_FLAG_IC0_SHIFTED : 0u);
+
+    // ---- safeguarded warm start: x0 is used only if ||b - A x0|| < ||b||
+    // (compared in the common exponent E = max(e(b), ea + e(y0)), so nothing
+    // overflows); otherwise x = 0 is the better start (b = 0: x = 0 exactly).
+    const double bmax = nrm_inf(b, nr);
+    std::vector<double> y0(nc, 0.0);
+    bool warm = false;
+    if (use_initial_guess) {
+        for (size_t j = 0; j < nc; ++j) y0[j] = std::ldexp(x_inout[j], cs[j]);
+        const double ymax = nrm_inf(y0.data(), nc);
+        if (ymax > 0.0 && is_finite(ymax)) {
+            const int ey = exp2_of(ymax);
+            const int E = bmax > 0.0 ? std::max(exp2_of(bmax), ea + ey) : ea + ey;
+            std::vector<double> yE(nc), bE(nr), rE(nr);
+            for (size_t j = 0; j < nc; ++j) yE[j] = std::ldexp(y0[j], ea - E);
+            for (size_t i = 0; i < nr; ++i) bE[i] = std::ldexp(b[i], -E);
+            spmv(P, a.data(), yE.data(), rE.data());
+            for (size_t i = 0; i < nr; ++i) rE[i] = bE[i] - rE[i];
+            const double rn0 = nrm2(rE.data(), nr), bn0 = nrm2(bE.data(), nr);
+            warm = is_finite(rn0) && rn0 < bn0;
+        }
+    }
+    if (!(bmax > 0.0)) {  // b = 0 (any x0 is discarded above): x = 0 exactly
+        std::fill(x_inout, x_inout + nc, 0.0);
+        st_loc.status = 0;
+        st_loc.rel_residual = 0.0;
+        return finish(QISING_OK);
+    }
+    const int eb = exp2_of(bmax);
+    std::vector<double> bh(nr), x(nc, 0.0);
+    for (size_t i = 0; i < nr; ++i) bh[i] = std::ldexp(b[i], -eb);
+    if (warm) {
+        for (size_t j = 0; j < nc; ++j) x[j] = std::ldexp(y0[j], ea - eb);
+        if (!is_finite(nrm_inf(x.data(), nc))) std::fill(x.begin(), x.end(), 0.0);  // unusable at this scale
+    }
     const double bnorm = nrm2(bh.data(), nr);
     const double tol_abs = std::ldexp(o.atol, -eb) + o.rel_tol * bnorm;
     std::vector<double> r(nr), ax(nr);
@@ -453,13 +492,13 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
     };
     residual(x, r);
     const double r0norm = nrm2(r.data(), nr);
+    if (!is_finite(r0norm)) return finish(fail(ctx, QISING_E_NUMERIC, "qising: initial residual is not finite"));
     auto rel_of = [&](double rn) { return bnorm > 0.0 ? rn / bnorm : (r0norm > 0.0 ? rn / r0norm : 0.0); };
-    auto unscale = [&]() -> int32_t {
-        for (size_t i = 0; i < nc; ++i) {
-            const double v = std::ldexp(x[i], eb - ea);
-            if (!is_finite(v)) return fail(ctx, QISING_E_NUMERIC, "qising: solution overflows the caller's scale");
-            x_inout[i] = v;
-        }
+    auto unscale = [&]() -> int32_t {  // x_inout is written only if every entry is finite
+        for (size_t i = 0; i < nc; ++i)
+            if (!is_finite(std::ldexp(x[i], eb - ea - cs[i])))
+                return fail(ctx, QISING_E_NUMERIC, "qising: solution overflows the caller's scale");
+        for (size_t i = 0; i < nc; ++i) x_inout[i] = std::ldexp(x[i], eb - ea - cs[i]);
         return QISING_OK;
     };
 
@@ -467,7 +506,6 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
         KrylovResult kr;
         rc = krylov_solve(ctx, o.matrix_type, P, a.data(), pc, bh.data(), x.data(), o.max_outer_iters, tol_abs,
                           o.rel_tol, kr);
-        st_loc.flags |= QISING_FLAG_EXACT_REF | (pc.shifted ? QISING_FLAG_IC0_SHIFTED : 0u);
         st_loc.outer_iters = kr.iters;
         if (rc != QISING_OK) return finish(rc);
         st_loc.status = kr.converged ? 0 : 1;
@@ -509,7 +547,16 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
         return nrm2(sr.data(), nr);
     };
     double snorm = spd ? snorm_of(r) : 0.0;
-    auto converged = [&]() { return rnorm <= tol_abs || (!spd && nrm2(rho.data(), nc) <= ls_tol); };
+    // GENERAL also stops at the least-squares optimum: ||A^T r|| <= rel_tol
+    // max(||A^T b||, ||A||_F ||r||) (the second term is the Paige-Saunders
+    // backward-error test, which also covers A^T b = 0).
+    const double afro = nrm2(a.data(), nnz);
+    auto converged = [&]() {
+        if (rnorm <= tol_abs) return true;
+        if (spd) return false;
+        const double gn = nrm2(rho.data(), nc);
+        return gn <= ls_tol || gn <= o.rel_tol * afro * rnorm;
+    };
     make_rho(r);
     if (converged()) {  // zero RHS / exact initial guess: no division by ||r||
         st_loc.status = 0;
@@ -580,6 +627,7 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
             if (!nonzero) continue;
             spmv(P, a.data(), d.data(), ad.data());
             double curv = spd ? dot(d.data(), ad.data(), nc) : dot(ad.data(), ad.data(), nr);
+            if (!spd && curv == 0.0) continue;  // d in ker(A): no change of ||A x - b|| (m < n)
             if (!is_finite(curv) || !(curv > 0.0))
                 return finish(fail(ctx, QISING_E_NUMERIC, "qising: non-positive curvature d^T A d <= 0 (matrix is not SPD / rank deficient)"));
             if (o.use_line_search) {
@@ -614,6 +662,7 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
             x.swap(best_x);
             r.swap(best_r);
             rnorm = nrm2(r.data(), nr);
+            if (!is_finite(rnorm)) return finish(fail(ctx, QISING_E_NUMERIC, "qising: residual is not finite"));
             if (spd) snorm = snorm_of(r);
             make_rho(r);
             if (converged()) {

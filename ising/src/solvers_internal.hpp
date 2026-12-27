@@ -58,6 +58,7 @@ struct Precond {
     std::vector<int64_t> lrp;
     std::vector<int32_t> lci;
     std::vector<int64_t> ldiag;
+    size_t n = 0;                        // system size (set by build for every kind)
     // Builds the requested preconditioner; E_NUMERIC on a diagonal <= 0.
     int32_t build(qising_context_t *ctx, int32_t requested, const CsrPattern &P,
                   const std::vector<double> &mv);

@@ -140,9 +140,14 @@ void spmv_m(const CsrPattern &P, const double *mv, const double *x, double *y) {
     }
 }
 
+// NaN propagates (std::max(0, NaN) would swallow it, Trap #32).
 double nrm_inf(const double *x, size_t n) {
     double m = 0.0;
-    for (size_t i = 0; i < n; ++i) m = std::max(m, std::fabs(x[i]));
+    for (size_t i = 0; i < n; ++i) {
+        const double a = std::fabs(x[i]);
+        if (a > m || a != a) m = a;
+        if (m != m) return m;
+    }
     return m;
 }
 
@@ -212,6 +217,7 @@ bool ic0_factor(const Precond &pc, const CsrPattern &P, const std::vector<double
 
 int32_t Precond::build(qising_context_t *ctx, int32_t requested, const CsrPattern &P, const std::vector<double> &mv) {
     const int32_t n = P.nc;
+    this->n = (size_t)n;
     kind = QISING_PRECOND_NONE;
     shifted = false;
     for (int32_t p = 0; p < n; ++p) {
@@ -249,7 +255,6 @@ int32_t Precond::build(qising_context_t *ctx, int32_t requested, const CsrPatter
 }
 
 void Precond::apply(const double *r, double *z) const {
-    const size_t n = ldiag.empty() ? dinv.size() : ldiag.size();
     if (kind == QISING_PRECOND_NONE) {
         for (size_t i = 0; i < n; ++i) z[i] = r[i];
         return;
@@ -293,26 +298,47 @@ int32_t krylov_solve(qising_context_t *ctx, int32_t matrix_type, const CsrPatter
         if (spd) std::copy(r.begin(), r.end(), s.begin());
         else spmv_t(P, a, r.data(), s.data());
     };
+    // GENERAL: also the Paige-Saunders backward-error test ||A^T r|| <=
+    // rel_tol ||A||_F ||r|| (covers A^T b = 0)
+    const double afro = nrm2(a, (size_t)P.nnz());
     auto done = [&]() {
-        if (nrm2(r.data(), nr) <= tol_abs) return true;
-        return !spd && nrm2(s.data(), nc) <= ls_tol;
+        const double rn = nrm2(r.data(), nr);
+        if (rn <= tol_abs) return true;
+        if (spd) return false;
+        const double gn = nrm2(s.data(), nc);
+        return gn <= ls_tol || gn <= rel_tol * afro * rn;
     };
     grad();
-    if (done()) {
+    if (!is_finite(nrm_inf(r.data(), nr)) || !is_finite(nrm_inf(s.data(), nc)))
+        return fail(ctx, QISING_E_NUMERIC, "qising: Krylov residual is not finite");
+    if (done() || nrm_inf(s.data(), nc) == 0.0) {  // s = 0: exact (A^T r = 0 / r = 0)
         res.converged = 1;
         res.rnorm = nrm2(r.data(), nr);
         return QISING_OK;
     }
+    // rz = s^T z and the curvature are carried in units of sc^2, sc = max|s| /
+    // max|p|, so neither underflows when tolerances ask for machine precision.
+    auto sdot = [](const double *u, const double *v, size_t len, double su, double sv) {
+        double t = 0.0;
+        for (size_t i = 0; i < len; ++i) t += (u[i] / su) * (v[i] / sv);
+        return t;
+    };
     M.apply(s.data(), z.data());
     p = z;
-    double rz = dot(s.data(), z.data(), nc);
+    double sm = nrm_inf(s.data(), nc);
+    double rz = sdot(s.data(), z.data(), nc, sm, sm);  // true rz = rz * sm^2
+    double strue = sm;                                  // max|s| at the last true residual
     for (int32_t it = 1; it <= max_iters; ++it) {
         if (!is_finite(rz) || !(rz > 0.0)) return fail(ctx, QISING_E_NUMERIC, "qising: preconditioner is not positive definite");
         spmv(P, a, p.data(), q.data());
-        const double curv = spd ? dot(p.data(), q.data(), nc) : dot(q.data(), q.data(), nr);
+        const double pm = nrm_inf(p.data(), nc);
+        if (!is_finite(pm)) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov direction is not finite");
+        if (pm == 0.0) break;  // the direction vanished: nothing left to do at FP64
+        const double curv = spd ? sdot(p.data(), q.data(), nc, pm, pm) : sdot(q.data(), q.data(), nr, pm, pm);  // x pm^2
         if (!is_finite(curv) || !(curv > 0.0))
             return fail(ctx, QISING_E_NUMERIC, "qising: non-positive curvature p^T A p <= 0 (matrix is not SPD / rank deficient)");
-        const double alpha = rz / curv;
+        const double ratio = sm / pm;
+        const double alpha = rz / curv * ratio * ratio;
         for (size_t i = 0; i < nc; ++i) x[i] += alpha * p[i];
         for (size_t i = 0; i < nr; ++i) r[i] -= alpha * q[i];
         res.iters = it;
@@ -325,10 +351,28 @@ int32_t krylov_solve(qising_context_t *ctx, int32_t matrix_type, const CsrPatter
                 break;
             }
         }
+        double smn = nrm_inf(s.data(), nc);
+        if (!is_finite(smn)) return fail(ctx, QISING_E_NUMERIC, "qising: Krylov residual is not finite");
+        bool restart = false;
+        if (smn < 1e-8 * strue) {  // recursive residual far below the true one: replace it
+            true_residual();
+            grad();
+            smn = nrm_inf(s.data(), nc);
+            if (!(smn < 0.5 * strue)) break;  // stagnation at the attainable FP64 accuracy
+            strue = smn;
+            restart = true;
+        }
+        if (smn == 0.0) {  // exact solution reached
+            true_residual();
+            res.converged = 1;  // s = r (SPD) or A^T r (GENERAL) vanishes exactly
+            break;
+        }
         M.apply(s.data(), z.data());
-        const double rzn = dot(s.data(), z.data(), nc);
-        const double beta = rzn / rz;
+        const double rzn = sdot(s.data(), z.data(), nc, smn, smn);
+        const double g = smn / sm;
+        const double beta = restart ? 0.0 : rzn / rz * g * g;
         rz = rzn;
+        sm = smn;
         for (size_t i = 0; i < nc; ++i) p[i] = z[i] + beta * p[i];
     }
     for (size_t i = 0; i < nc; ++i)

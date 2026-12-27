@@ -35,19 +35,31 @@ extern "C" QISING_EXPORT int32_t qising_solve_binary_least_squares_csr(
         qising_sample_options_init(&o);
     }
     if (o.mode == QISING_MODE_OPTIMIZE) o.use_presolve = 1;
+    // Trap #30: (A, b) are equilibrated by one power of two 2^-k (exact; x is
+    // binary, so A x and b share units) and lambda by 2^-2k; the QUBO is built
+    // and sampled in these units and its energies are scaled back by 2^2k.
+    int k2 = 0;
+    {
+        const double m = std::max(nnz ? nrm_inf(values, nnz) : 0.0, nrm_inf(b, nr));
+        if (m > 0.0) (void)std::frexp(m, &k2);
+    }
+    std::vector<double> av(nnz), bv(nr);
+    for (size_t k = 0; k < nnz; ++k) av[k] = std::ldexp(values[k], -k2);
+    for (size_t i = 0; i < nr; ++i) bv[i] = std::ldexp(b[i], -k2);
+    const double lam = std::ldexp(l0_penalty, -2 * k2);
     st = csr_build_m_pattern(ctx, QISING_MATRIX_GENERAL, P);
     if (st != QISING_OK) return st;
     std::vector<double> mv;
-    st = csr_numeric_m(ctx, QISING_MATRIX_GENERAL, P, values, mv);  // A^T A, compensated
+    st = csr_numeric_m(ctx, QISING_MATRIX_GENERAL, P, av.data(), mv);  // A^T A, compensated
     if (st != QISING_OK) return st;
     std::vector<double> lin(nc);
     for (int32_t p = 0; p < n_cols; ++p) {
         KSum s;  // (A^T b)_p
-        for (int64_t k = P.trp[p]; k < P.trp[p + 1]; ++k) s.add(values[P.tmap[(size_t)k]] * b[P.tci[(size_t)k]]);
+        for (int64_t k = P.trp[p]; k < P.trp[p + 1]; ++k) s.add(av[P.tmap[(size_t)k]] * bv[P.tci[(size_t)k]]);
         KSum l;
         l.add(0.5 * mv[(size_t)P.mdiag[(size_t)p]]);
         l.add(-s.value());
-        l.add(l0_penalty);
+        l.add(lam);
         lin[(size_t)p] = l.value();
         if (!is_finite(lin[(size_t)p])) return fail(ctx, QISING_E_NUMERIC, "qising: QUBO linear term overflowed");
     }
@@ -62,7 +74,7 @@ extern "C" QISING_EXPORT int32_t qising_solve_binary_least_squares_csr(
             q.push_back(mv[(size_t)k]);  // 1/2 (M_pq + M_qp) x_p x_q with M symmetric
         }
     KSum off;
-    for (size_t i = 0; i < nr; ++i) off.add(0.5 * b[i] * b[i]);
+    for (size_t i = 0; i < nr; ++i) off.add(0.5 * bv[i] * bv[i]);
     if (!is_finite(off.value())) return fail(ctx, QISING_E_NUMERIC, "qising: 1/2 ||b||^2 overflowed");
     qising_bqm_t *raw = nullptr;
     st = qising_bqm_create_qubo_coo(ctx, n_cols, lin.data(), (int64_t)q.size(), row.data(), col.data(), q.data(),
@@ -73,6 +85,11 @@ extern "C" QISING_EXPORT int32_t qising_solve_binary_least_squares_csr(
     st = qising_sample_bqm(ctx, bqm.get(), &o, &set_raw);
     if (st != QISING_OK) return st;
     std::unique_ptr<qising_sampleset_t, void (*)(qising_sampleset_t *)> set(set_raw, qising_sampleset_free);
+    for (int32_t j = 0; j < set->num_reads; ++j) {  // energies in caller units
+        set->energies[j] = std::ldexp(set->energies[j], 2 * k2);
+        if (!is_finite(set->energies[j])) return fail(ctx, QISING_E_NUMERIC, "qising: least-squares energy overflows FP64");
+    }
+    set->min_energy = std::ldexp(set->min_energy, 2 * k2);
     int32_t best = 0;
     for (int32_t j = 1; j < set->num_reads; ++j)
         if (set->energies[j] < set->energies[best]) best = j;
