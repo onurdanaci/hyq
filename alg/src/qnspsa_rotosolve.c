@@ -85,6 +85,28 @@ static double rs_df(int32_t R, const double *ca, const double *cb, double d, dou
     return f1;
 }
 
+/* f' goes from - to + across [lo, hi] (a tie at one end counts, RA1-N1) */
+#define RS_BRACKET(gl, gh) ((gl) <= 0.0 && (gh) >= 0.0 && ((gl) < 0.0 || (gh) > 0.0))
+/* safeguarded Newton / bisection on f' in a - to + bracket [lo, hi]; keeps the lower of the result and *bestf (B2) */
+static void rs_polish(int32_t R, double c0, const double *ca, const double *cb, double lo, double hi, double *bestd, double *bestf) {
+    double d = 0.5 * (lo + hi), d2, fd;
+    int it;
+    for (it = 0; it < 200; ++it) {
+        const double g1 = rs_df(R, ca, cb, d, &d2);
+        double dn;
+        if (g1 < 0.0) lo = d;
+        else if (g1 > 0.0) hi = d;
+        else if (d2 > 0.0) break; /* exact stationary minimum */
+        else lo = d;              /* exact zero that is not a minimum: keep bisecting */
+        dn = (d2 > 0.0) ? d - g1 / d2 : 0.5 * (lo + hi);
+        if (!(dn > lo && dn < hi)) dn = 0.5 * (lo + hi);
+        if (fabs(dn - d) <= 1e-15 * (1.0 + fabs(d)) || !(hi > lo)) { d = dn; break; }
+        d = dn;
+    }
+    fd = rs_f(R, c0, ca, cb, d);
+    if (fd < *bestf) { *bestf = fd; *bestd = d; }
+}
+
 static void rs_note_best(rs_t *s, const double *x, double f) {
     if (!s->have_best || f < s->bf) { memcpy(s->bx, x, (size_t)s->P * sizeof(double)); s->bf = f; s->have_best = 1; }
 }
@@ -137,31 +159,30 @@ static int rs_tell(void *self, const double *values, const double *variances) {
                   safeguarded Newton / bisection on f', and the lowest of all polished minima and grid points wins */
             const int32_t G = 64 * R;
             const double h = 2.0 * HYQ__GR_PI / (double)G;
-            double bestd = 0.0, bestf = f0, d2, ga, gb;
-            int32_t g, it;
-            ga = rs_df(R, ca, cb, -HYQ__GR_PI, &d2);
+            double bestd = 0.0, bestf = f0, ga, gb, d2a, d2b;
+            int32_t g;
+            ga = rs_df(R, ca, cb, -HYQ__GR_PI, &d2a);
             for (g = 0; g < G; ++g) {
                 const double a = -HYQ__GR_PI + h * (double)g, b = (g + 1 == G) ? HYQ__GR_PI : a + h, fa = rs_f(R, c0, ca, cb, a);
                 if (fa < bestf) { bestf = fa; bestd = a; }
-                gb = rs_df(R, ca, cb, b, &d2);
-                if (ga < 0.0 && gb > 0.0) {
-                    double lo = a, hi = b, d = 0.5 * (a + b), fd;
-                    for (it = 0; it < 200; ++it) {
-                        const double g1 = rs_df(R, ca, cb, d, &d2);
-                        double dn;
-                        if (g1 < 0.0) lo = d;
-                        else if (g1 > 0.0) hi = d;
-                        else if (d2 > 0.0) break; /* exact stationary minimum */
-                        else lo = d;              /* exact zero that is not a minimum: keep bisecting */
-                        dn = (d2 > 0.0) ? d - g1 / d2 : 0.5 * (lo + hi);
-                        if (!(dn > lo && dn < hi)) dn = 0.5 * (lo + hi);
-                        if (fabs(dn - d) <= 1e-15 * (1.0 + fabs(d)) || !(hi > lo)) { d = dn; break; }
-                        d = dn;
+                gb = rs_df(R, ca, cb, b, &d2b);
+                if (RS_BRACKET(ga, gb)) rs_polish(R, c0, ca, cb, a, b, &bestd, &bestf);
+                else if ((d2a < 0.0 && d2b > 0.0) || (d2a > 0.0 && d2b < 0.0)) {
+                    /* RA1-N1: f' keeps its sign at both ends but has an interior extremum (f'' changes sign): split there
+                       so a double well narrower than one cell is still bracketed */
+                    double lo = a, hi = b, m = 0.5 * (a + b), gm, d2m;
+                    const int up = d2a < 0.0;
+                    int it;
+                    for (it = 0; it < 80 && hi > lo; ++it) {
+                        m = 0.5 * (lo + hi);
+                        (void)rs_df(R, ca, cb, m, &d2m);
+                        if ((d2m < 0.0) == up) lo = m; else hi = m;
                     }
-                    fd = rs_f(R, c0, ca, cb, d);
-                    if (fd < bestf) { bestf = fd; bestd = d; }
+                    gm = rs_df(R, ca, cb, m, &d2m);
+                    if (RS_BRACKET(ga, gm)) rs_polish(R, c0, ca, cb, a, m, &bestd, &bestf);
+                    if (RS_BRACKET(gm, gb)) rs_polish(R, c0, ca, cb, m, b, &bestd, &bestf);
                 }
-                ga = gb;
+                ga = gb; d2a = d2b;
             }
             if (bestf < f0) { delta = bestd; Enew = bestf; }
             else { delta = 0.0; Enew = E0; }

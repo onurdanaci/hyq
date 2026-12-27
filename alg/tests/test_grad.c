@@ -1083,6 +1083,19 @@ static void regress_audit1(void) {
         RCHECK(r1 == HYQ_E_NUMERIC && r2 == HYQ_E_NUMERIC, "M2 Rotosolve base scale 1e-310 (shift overflows): ask %d, then %d again (sticky, not HYQ_DONE)", r1, r2);
         if (o) o->destroy(o->self);
     }
+    {   /* RE-AUDIT RA1-B1: VQD lbfgs_psr / adam_psr on an incommensurate ansatz: hyq_psr_opt_new returns NULL and the
+           inner gradient optimizer VQD made must be destroyed there (LSan on laptop-01 proves no leak) */
+        hyq_op ops[2]; hyq_circuit c; hyq_vqd_options vo; int k, nulls = 0;
+        ops[0] = ry_op(0, 1.0); ops[1] = ry_op(0, sqrt(2.0));
+        c = mkc(9009, 1, 1, 2, ops);
+        for (k = HYQ_VQD_OPT_LBFGS_PSR; k <= HYQ_VQD_OPT_ADAM_PSR; ++k) {
+            hyq_alg *a;
+            hyq_vqd_options_init(&vo); vo.n_states = 2; vo.default_opt_kind = k; vo.max_evals_per_state = 50;
+            a = hyq_vqd_new(&c, &Hz, NULL, &vo);
+            if (!a) ++nulls; else a->destroy(a->self);
+        }
+        RCHECK(nulls == 2, "RA1-B1 VQD lbfgs_psr / adam_psr on an incommensurate ansatz: %d / 2 NULL (inner optimizer freed; LSan)", nulls);
+    }
     B1->destroy(B1->self); B2->destroy(B2->self);
 }
 

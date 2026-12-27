@@ -239,7 +239,10 @@ static int sa_start_inner(sa_t *s, int32_t k) {
         hyq_grad_vqe_options_init(&gv);
         gv.shots_per_group = s->o.inner_shots_per_group; gv.group_commuting = s->o.group_commuting; gv.owns_grad_opt = 1;
         s->inner = hyq_grad_vqe_new(hyq_owned_circuit_get(s->cur), &s->H, g, &gv); /* exact untied PSR (Trap #52) */
-        if (!s->inner) return sa_fail(s, HYQ_E_ARG, "inner gradient VQE rejected the ADAPT circuit");
+        if (!s->inner) { /* RA1-B1: a NULL hyq_grad_vqe_new never destroys g (grad.h) */
+            g->destroy(g->self);
+            return sa_fail(s, HYQ_E_ARG, "inner gradient VQE rejected the ADAPT circuit");
+        }
     } else if (s->o.inner_opt_kind == HYQ_ADAPT_INNER_QNSPSA) {
         hyq_qnspsa_options qo;
         hyq_qnspsa_options_init(&qo);

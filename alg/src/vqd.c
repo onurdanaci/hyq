@@ -495,6 +495,7 @@ hyq_alg *hyq_vqd_new(const hyq_circuit *ansatz, const hyq_observable *H, hyq_opt
                 g = hyq_adam_new((size_t)np, x0, &ao);
             }
             s->opts[k] = g ? hyq_psr_opt_new(A, g, &po) : NULL; /* STRICT: NULL for incommensurate ansatze (Trap #52) */
+            if (!s->opts[k] && g) g->destroy(g->self); /* RA1-B1: a NULL hyq_psr_opt_new never destroys g (grad.h) */
         } else if (o->default_opt_kind == HYQ_VQD_OPT_ROTOSOLVE) {
             hyq_rotosolve_options ro; hyq_rotosolve_options_init(&ro); ro.max_evals = o->max_evals_per_state;
             s->opts[k] = hyq_rotosolve_opt_new(A, x0, &ro);
