@@ -1,0 +1,1 @@
+pass: r025b closed (PASS 0/0/0) — Layer B include/hyq/grad.h complete (test_grad 281/0 across Air UBSan, laptop-01 ASan/UBSan/LSan, laptop-02 ASan/UBSan; 56d79b7 grad3 runs committed). Frozen HYQ_ABI=3 untouched; 37/39 rounds done.
