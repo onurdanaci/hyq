@@ -28,7 +28,11 @@ lib = _abi.lib
 
 HYQ_EXCITED_OVERLAP_ADJOINT, HYQ_EXCITED_OVERLAP_DESTRUCTIVE_SWAP, HYQ_EXCITED_OVERLAP_SWAP_TEST = 1, 2, 3
 _OVERLAP = {"adjoint": 1, "destructive_swap": 2, "swap_test": 3}
-_OPTKIND = {"cobyla": 1, "spsa": 2, "cmaes": 3}
+#: VQD internal optimizers: 1..3 opt.h; 5..8 r025b grad.h (L-BFGS / Adam through the STRICT shift-rule bridge,
+#: Rotosolve, 2-SPSA); 4 is not a VQD kind (QNG is an algorithm, not a hyq_opt)
+HYQ_VQD_OPT_COBYLA, HYQ_VQD_OPT_SPSA, HYQ_VQD_OPT_CMAES = 1, 2, 3
+HYQ_VQD_OPT_LBFGS_PSR, HYQ_VQD_OPT_ADAM_PSR, HYQ_VQD_OPT_ROTOSOLVE, HYQ_VQD_OPT_SPSA2 = 5, 6, 7, 8
+_OPTKIND = {"cobyla": 1, "spsa": 2, "cmaes": 3, "lbfgs_psr": 5, "adam_psr": 6, "rotosolve": 7, "spsa2": 8}
 
 
 class HyqQseOptions(Structure):
@@ -259,7 +263,9 @@ class NOQKD(_Subspace):
 
 # ================================================================== VQD / SSVQE
 class VQD(Algorithm):
-    """Variational quantum deflation. optimizers: None (internal default_opt_kind = "cobyla" | "spsa" | "cmaes",
+    """Variational quantum deflation. optimizers: None (internal default_opt_kind = "cobyla" | "spsa" | "cmaes" |
+    "lbfgs_psr" | "adam_psr" | "rotosolve" | "spsa2" (the last four need grad.h, r025b; lbfgs_psr / adam_psr reject an
+    incommensurate ansatz, Trap #52),
     max_evals_per_state, x0 = init_thetas rows or seeded U[-1, 1]) or n_states borrowed HyqOpt objects. overlap:
     "adjoint" | "destructive_swap" | "swap_test". betas: n_states - 1 penalties > 0 (default 2.5 ||H||_1 + 1)."""
 
@@ -356,4 +362,6 @@ class SSVQE(Algorithm):
 
 
 __all__ = ["HAVE_EXCITED_SYMBOLS", "HYQ_EXCITED_OVERLAP_ADJOINT", "HYQ_EXCITED_OVERLAP_DESTRUCTIVE_SWAP",
-           "HYQ_EXCITED_OVERLAP_SWAP_TEST", "QSE", "NOQKD", "VQD", "SSVQE", "gevp_solve", "subspace_split"]
+           "HYQ_EXCITED_OVERLAP_SWAP_TEST", "HYQ_VQD_OPT_COBYLA", "HYQ_VQD_OPT_SPSA", "HYQ_VQD_OPT_CMAES",
+           "HYQ_VQD_OPT_LBFGS_PSR", "HYQ_VQD_OPT_ADAM_PSR", "HYQ_VQD_OPT_ROTOSOLVE", "HYQ_VQD_OPT_SPSA2", "QSE", "NOQKD",
+           "VQD", "SSVQE", "gevp_solve", "subspace_split"]

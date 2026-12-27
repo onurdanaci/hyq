@@ -29,9 +29,14 @@ lib = _abi.lib
 
 HYQ_METRIC_DIAG, HYQ_METRIC_BLOCK_DIAG, HYQ_METRIC_FULL = 1, 2, 3
 HYQ_ADAPT_INNER_COBYLA, HYQ_ADAPT_INNER_SPSA, HYQ_ADAPT_INNER_CMAES, HYQ_ADAPT_INNER_QNG = 1, 2, 3, 4
+#: r025b grad.h inner optimizers (5..9): L-BFGS / Adam on exact untied PSR gradients (hyq_grad_vqe), Rotosolve and
+#: 2-SPSA (hyq_vqe), QN-SPSA (hyq_qnspsa)
+HYQ_ADAPT_INNER_LBFGS_PSR, HYQ_ADAPT_INNER_ADAM_PSR, HYQ_ADAPT_INNER_ROTOSOLVE = 5, 6, 7
+HYQ_ADAPT_INNER_SPSA2, HYQ_ADAPT_INNER_QNSPSA = 8, 9
 _METRIC = {"diag": 1, "block_diag": 2, "full": 3}
 _OVERLAP = {"adjoint": 1, "destructive_swap": 2, "swap_test": 3}
-_INNER = {"cobyla": 1, "spsa": 2, "cmaes": 3, "qng": 4}
+_INNER = {"cobyla": 1, "spsa": 2, "cmaes": 3, "qng": 4, "lbfgs_psr": 5, "adam_psr": 6, "rotosolve": 7, "spsa2": 8,
+          "qnspsa": 9}
 
 
 class HyqQngOptions(Structure):
@@ -196,7 +201,8 @@ class VarQITE(_Natural):
 class ShadowAdapt(Algorithm):
     """ADAPT-VQE screened by one classical-shadow batch (or one exact item) per macro-step. ref: parameter-free
     circuit; pool: Observables whose terms commute pairwise (non-identity, non-zero coefficients). inner: "cobyla" |
-    "spsa" | "cmaes" | "qng". ro_u / ro_d: optional per-qubit readout-inverse rates for the shadow estimates.
+    "spsa" | "cmaes" | "qng" | "lbfgs_psr" | "adam_psr" | "rotosolve" | "spsa2" | "qnspsa" (5..9 need a libhyq with
+    grad.h, r025b; inner_rhobeg is Adam's lr / 2-SPSA's and QN-SPSA's a when > 0). ro_u / ro_d: optional per-qubit readout-inverse rates for the shadow estimates.
     Options: max_ops, use_exact_gradients, allow_repeat_adjacent, mom_k, inner_max_evals, n_snapshots, shadow_reps,
     inner_shots_per_group, group_commuting, fold, grad_tol, inner_rhobeg, seed."""
 
@@ -248,4 +254,6 @@ class ShadowAdapt(Algorithm):
 
 __all__ = ["HAVE_ADAPTIVE_SYMBOLS", "HYQ_METRIC_DIAG", "HYQ_METRIC_BLOCK_DIAG", "HYQ_METRIC_FULL",
            "HYQ_ADAPT_INNER_COBYLA", "HYQ_ADAPT_INNER_SPSA", "HYQ_ADAPT_INNER_CMAES", "HYQ_ADAPT_INNER_QNG",
+           "HYQ_ADAPT_INNER_LBFGS_PSR", "HYQ_ADAPT_INNER_ADAM_PSR", "HYQ_ADAPT_INNER_ROTOSOLVE", "HYQ_ADAPT_INNER_SPSA2",
+           "HYQ_ADAPT_INNER_QNSPSA",
            "QNG", "VarQITE", "ShadowAdapt"]

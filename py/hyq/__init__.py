@@ -33,6 +33,9 @@ from . import excited  # r023b GEVP / QSE / NO-QKD / VQD / SSVQE (also re-export
 from .excited import NOQKD, QSE, SSVQE, VQD, gevp_solve, subspace_split
 from . import adaptive  # r023c QNG / VarQITE / shadow-pool ADAPT-VQE (also re-exported below)
 from .adaptive import QNG, ShadowAdapt, VarQITE
+from . import optimizers  # r025a / r025b classical, gradient and circuit-aware optimizers (also re-exported below)
+from .optimizers import (AMSGrad, FDGradOpt, GradOpt, GradVQE, LBFGS, PSROpt, QNSPSA, SGD, SPSA2, Adam, NelderMead,
+                         Powell, RotosolveOpt, eval_fubini_study, eval_psr_gradient, inspect_param_spectrum)
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
@@ -54,4 +57,8 @@ __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapsh
            # r023b excited states
            "NOQKD", "QSE", "SSVQE", "VQD", "excited", "gevp_solve", "subspace_split",
            # r023c natural gradient / adaptive
-           "QNG", "ShadowAdapt", "VarQITE", "adaptive"]
+           "QNG", "ShadowAdapt", "VarQITE", "adaptive",
+           # r025c optimizer bindings (opt_ext.h / grad.h)
+           "AMSGrad", "Adam", "FDGradOpt", "GradOpt", "GradVQE", "LBFGS", "NelderMead", "PSROpt", "Powell", "QNSPSA",
+           "RotosolveOpt", "SGD", "SPSA2", "eval_fubini_study", "eval_psr_gradient", "inspect_param_spectrum",
+           "optimizers"]

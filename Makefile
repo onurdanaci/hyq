@@ -60,7 +60,7 @@ UNIFIED_C_SRCS := $(CORE_SRCS) opt/src/hyq_opt.c opt/src/cmaes_cobyla.c opt/src/
 UNIFIED_C_OBJS := $(patsubst %.c,build/shlib_%.o,$(subst /,_,$(UNIFIED_C_SRCS)))
 UNIFIED_ALL_OBJS := $(UNIFIED_C_OBJS) build/shlib_compile_src_hyq_compile.o build/shlib_sim_src_hyq_sim.o $(GPU_OBJ)
 
-.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-shadows test-primitives test-ansatz test-excited test-adaptive test-grad test-draw test-acceptance test-examples test-gpu bench-gpu test-gpu-memcheck check-icm clean
+.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-shadows test-primitives test-ansatz test-excited test-adaptive test-grad test-optimizers test-draw test-acceptance test-examples test-gpu bench-gpu test-gpu-memcheck check-icm clean
 
 all: build/libhyq_core.a build/libhyq_core.$(SHLIB_EXT) build/libhyq.$(SHLIB_EXT)
 
@@ -156,6 +156,10 @@ test-adaptive: build/libhyq.$(SHLIB_EXT)
 # r025b: PSR gradients, Rotosolve, QN-SPSA (C kill gate; Python bindings arrive in r025c)
 test-grad: build/libhyq.$(SHLIB_EXT)
 	$(MAKE) -C alg test-grad
+
+# r025c: Python bindings for opt_ext.h / grad.h (layouts, lifetimes, C == Python loop, CPU / GPU algorithm matrix)
+test-optimizers: build/libhyq.$(SHLIB_EXT)
+	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) py/tests/test_optimizers.py
 
 # r020a circuit snapshots, text / SVG / mpl drawing, CircuitTap, Compiler.to_qasm3, Backend.eval_* (pure Python)
 test-draw: build/libhyq.$(SHLIB_EXT)
