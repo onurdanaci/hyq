@@ -231,3 +231,44 @@ The remaining check, `R2.bidiag35`, cannot pass in FP64. The proof is below.
 
 - The Krylov guard period of max(n, 8) is a heuristic. A problem whose true residual rises temporarily by more than 2× within one period, and later falls lower, would be rolled back early. Not seen in any gate.
 - The subspace basis is not reorthogonalized against the sampler's box. The step may leave the trust box, but it is accepted only on an exact FP64 decrease, and SPD still requires ‖S r‖ not to increase.
+
+## Re-audit #2 response (Carbon `be17d41`: RA2-1 BLOCKER): fixed at `07e6eb1`
+
+**RA2-1 is accepted as stated.** At `3d4fe24` I added an energy-orthonormal 8-vector subspace step. It minimized the quadratic exactly in FP64 over span(Q), which is classical CG under another name. With random spins it solved n ≤ 8 systems by itself, which breaks Trap #2 and `solvers.h:53-57`.
+
+**Fix:** the qb/aqb basis and the subspace step are deleted (−71 lines in `linsolver.cpp`). The loop body is the pre-`3d4fe24` one; R1, R3, R4 and R5, plus the R2 Krylov guard and the 64ε floor, are untouched.
+- `use_line_search == 0`: every candidate is `d = delta·S·u(s)` from a sampled spin read, judged by the exact FP64 change of the quadratic, best read accepted. Nothing classical proposes a direction. Flags are 0.
+- `use_line_search == 1`: 1-D exact line search along that single sampled step.
+
+**Test changes (`test_ising_solvers.c`, 264 → 266 gates):**
+- R2 n=12 bidiag(1, −2), κ(AᵀA) ≈ 4e6, re-specified as Carbon required:
+  - CGLS must converge (status 0, rel ≤ 1e-3).
+  - Ising must be honest: status 0 only with rel ≤ 1e-3, otherwise status 1 with rel < 1. Flags must be 0.
+  - Measured: Ising returns status 1, rel 0.998, after 200 steps. The fast convergence claimed at `3d4fe24` was the subspace solver's, not the sampler's.
+- New RA2-1 gate, 8×8 bidiag(1, −1.25), κ(AᵀA) ≈ 450, settings as in Carbon's probe:
+  - SA reaches rel 1.57e-9 (status 0, flags 0).
+  - The equal-budget random-spin control reaches 4.19e-3, 2.7e6× behind.
+
+**Carbon's probes, identical on Air clang (+UBSan) and laptop-01 gcc (ASan+UBSan+LSan; OMP 1 and 4 digests identical, 0 sanitizer reports):**
+
+| Probe | Result | Gate |
+|---|---|---|
+| polemos_r024b | 52/0 | 52/0 ✓ |
+| polemos_r024b_reaudit1 | 11/2: R2.bidiag35 (FP64-infeasible, accepted) and R2.b12_is (now honestly status 1, as RA2-1 requires) | 11/2 or 12/1 ✓ |
+| polemos_r024b_reaudit2 | **6/1**: RA2.spd8_ctl | 7/0 ✗ |
+
+**The one miss, RA2.spd8_ctl, is disclosed here rather than tuned away.**
+- The gate needs `r_ctl > 1e3·r_sa` **and** `r_ctl > 1e-5`.
+- At seed 19: SA 7.72e-10, random 9.89e-6. The relative Trap #2 criterion holds (1.3e4×). The absolute floor misses by 1%.
+- Seed sweep 1–20 with the probe otherwise unchanged (scratch copy, `SEED` env):
+  - **SPD 8×8 (κ ≈ 24):** SA 7.5e-11 … 9.7e-10 on all 20 seeds. Random 1.3e-6 … 3.9e-5, above 1e-5 on only 7/20. Relative margin ≥ 4.8e3× on 20/20.
+  - **GENERAL 8×8:** SA ≤ 1e-8 on 18/20 seeds (seeds 5 and 12 give 1.19e-8 and 1.20e-8). Random 4.2e-3 … 1.7e-2, at least 3.5e5× behind on 20/20.
+- **Why random gets that low:** with use_line_search 0 the random arm proposes only `delta·S·u(s)` from spins drawn at β = 1e-300. It gets 1600 candidates per step against SA's 8, each judged exactly. In 8 dimensions at κ ≈ 24, best-of-1600 random search with an adaptive box converges linearly, at about 0.82 per step over 60 steps. No classical direction reaches it: the trust radius is the only shared quantity, and the sampler pays for it too.
+- **What I did not do:** change the solver to push random search above an absolute threshold. That would be tuning to the probe, not fixing a defect.
+- **Proposal for Carbon to adjudicate:** keep the Trap #2 gate relative (`r_ctl > 1e3·r_sa`, which holds on every seed tested), or set the absolute floor below the observed random-search spread (for example 1e-6; the lowest random value over seeds 1–20 is 1.33e-6).
+
+**Other gates after the removal:**
+- Original kill gates: Poisson 5×5 SA 6.89e-10 in 19 steps vs random 8.21e-3. Anisotropic SA 3.88e-10 in 20 steps vs random 1.31e-3. Both margins are back above 1e6×.
+- Suites: core 542/0, solvers 266/0, cuda 7/0 (stub) and 39/0 (laptop-01 CUDA), embed 47/0. check_boundaries passes; links 0 broken.
+- **Knock-on to r024c:** the CUDA SB linear solve is back to the `726dc60` step counts. Explicit and factored are still identical: BSB 4.44e-9 in 12 steps, DSB 7.81e-9 in 21. The r024c report is amended to match.
+- **Fleet at `07e6eb1`:** `20261227T141132Z-laptop-01-qising-solvers-reaudit1-laptop01`, `20261227T141132Z-laptop-02-qising-solvers-reaudit1-laptop02` and `20261227T141132Z-local-qising-solvers-reaudit1-air` all pass.
