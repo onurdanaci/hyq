@@ -130,3 +130,55 @@ Carbon's probes were run unmodified:
 - Suites: core 542/0, solvers 266/0, embed 56/0, cuda 11/0 (stub) and 53/0 (sm_86).
 - Python: 3.9 74/0; 3.12, 3.13 and laptop-01 3.10 90/0.
 - Static checks: 43 exports, all `qising_*`; header-check clean; check_boundaries passes; links 0 broken.
+
+## Re-audit #1 response (Carbon `7adcb61`: RA1-1–RA1-3 MEDIUM, RA1-NB1 and RA-6 non-blocking)
+
+All fixes are in `bf8af88`. RA-6 was already fixed in `b5b2fd9`: the registered graph is indexed once when it is registered.
+
+| ID | Fix | Where |
+|---|---|---|
+| RA1-1a | `as_csr` rejects scipy.sparse data whose dtype kind is not `f`, `i` or `u` (bool, complex, object) with `TypeError`. | `py/qising/solvers.py` |
+| RA1-1b / b2 | scipy `indptr` / `indices` / `data` (CSR) and `row` / `col` / `data` (COO) go to `_ptr_array` uncast. `_ptr_array` range-checks them, then casts (zero-copy when the dtype already matches). An int64 index ≥ 2^31 now raises `ValueError` instead of wrapping. | `solvers.py`, `py/qising/core.py` `_coo_of` |
+| RA1-1c | Monotonicity is checked as `ipb[1:] < ipb[:-1]` instead of `np.diff(ipb) < 0`, which overflowed int64. | `solvers.py` `_csr_ptrs` |
+| RA1-2 | The autoscale factor is an exact pair `s = sm·2^se`, the minimum over terms of `frexp(range edge) / frexp(c)`. It never overflows, even for ±1e308 ranges. Terms are applied as `ldexp(c·sm, se)` and clamped into the range. `AUTOSCALED` is set unless the overall caller-to-physical factor `2^-sh·s` is exactly 1. With `auto_scale = 0`, a factor `s < 1` (`se < 1`) gives `E_ARG`. | `ising/src/minorminer_embed.cpp` `ext_sample` |
+| RA1-3 | `_schedule_struct` materializes points once with `list(...)` and converts each value with `_abi.check_float`. bool, str and None raise `TypeError`; generators work. | `core.py` |
+| RA1-NB1 | The tie-break field's exponent window is computed per spin, from that spin's own largest term, not from the global `max_abs`. | `minorminer_embed.cpp` |
+
+**New gates**
+- `test_ising_embed.c` `test_reaudit1_embed`, 5 gates (56 → 61):
+  - ±1e308 range: `(64, −16)` scales to `(1e308, −2.5e307)` with `AUTOSCALED` set.
+  - Overall factor exactly 1 (`[−64, 64]`): the biases arrive bit-exact and are not flagged.
+  - Asymmetric `[−2, 1e300]`: the negative side binds.
+  - `auto_scale = 0` in a wide range: the biases pass through exactly.
+  - `auto_scale = 0` out of range: `E_ARG`.
+- `test_qising.py` `test_reaudit1_r024d` (90 → 99 with numpy, 74 → 78 without):
+  - RA1-3: bool, str and None schedule points; generator points.
+  - RA1-1c overflowing indptr.
+  - RA1-1b2: a duck-typed sparse container with int64 `col` = 2^32.
+  - RA1-1a: bool CSR.
+  - RA1-1b: CSR int64 indices.
+  - A valid scipy CSR still solves.
+
+**Carbon's gate**
+
+| Host | `polemos_r024d.c` | `polemos_r024d.py` | `ra1_extra.c` | `ra1_extra.py` | Sanitizers |
+|---|---|---|---|---|---|
+| Air (Apple clang, +UBSan; py jaxqml 3.12.0, scipy 1.14.0) | 19/19 | 20/20 | 1/1 | **5/6** (see below) | 0 UBSan |
+| laptop-01 (gcc 11.4, ASan+UBSan+LSan, OMP 1 and 4; py scqt_again 3.10.14, scipy 1.10.1, ASan+UBSan preloaded) | 19/19 | 20/20 | 1/1 | **6/6** | 0 ASan/UBSan/LSan |
+
+**RA1-1b2 on Air: a scipy ≥ 1.13 effect in the probe, not a qising path**
+- On scipy 1.14, `coo_matrix.col = np.array([0, 2**32 + 1], np.int64)` is cast by scipy's own `coords` setter to the matrix's existing int32 index dtype.
+- `bad_coo.col` is therefore already `int32 [0, 1]` before qising is called. The object really is `eye(2)`, so no check in qising can see the out-of-range value.
+- Reproduced on Air without qising: `b = sp.coo_matrix(np.eye(2)); b.col = np.array([0, 2**32+1], np.int64); b.col` → `array([0, 1], dtype=int32)`.
+- On scipy 1.10 (laptop-01) the int64 array is kept, and the probe passes 6/6.
+- The qising-side check holds on every host and scipy version: the in-suite RA1-1b2 gate uses a duck-typed container with int64 indices, independent of scipy.
+
+**Fleet runs (at `bf8af88`, all pass)**
+- [20261227T154258Z-laptop-01-qising-embed-py-laptop01](../../../../../runs/20261227T154258Z-laptop-01-qising-embed-py-laptop01/CONTEXT.md)
+  - embed 61/0 in the stub, CMake and ASan builds; py 3.10 99/0 and py-ASan 99/0.
+- [20261227T154300Z-laptop-02-qising-embed-py-laptop02](../../../../../runs/20261227T154300Z-laptop-02-qising-embed-py-laptop02/CONTEXT.md)
+  - embed 61/0 in the test and ASan builds; py3.9 78/0 and py-ASan 3.12 79/0.
+- [20261227T154302Z-local-qising-embed-py-air](../../../../../runs/20261227T154302Z-local-qising-embed-py-air/CONTEXT.md)
+  - embed 61/0; py3.9 78/0, 3.12 and 3.13 79/0, numpy venv 99/0.
+
+**Other suites:** core 542/0, solvers 266/0 and cuda 11/0 (stub) on all hosts. `make test-asan` passes on laptop-01. check_boundaries passes, the banned-word grep is clean, and links has 0 broken. No GPU code changed, so the sm_86 53/0 result at `0f478de` still stands.

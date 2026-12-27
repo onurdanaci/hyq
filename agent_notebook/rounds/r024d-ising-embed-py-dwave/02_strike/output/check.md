@@ -1,3 +1,21 @@
+pass: r024d Carbon RE-AUDIT #1 (RA1-1–RA1-3 MEDIUM, RA1-NB1 NB) fixed at bf8af88; RA-6 was already fixed at b5b2fd9.
+
+- **Fixes:**
+  - Exact (mantissa, exponent) autoscale factor: no +Inf on 1e308-wide ranges, and an exact-identity factor is not flagged.
+  - Per-spin tie-break exponent window.
+  - scipy.sparse index and data buffers are range-checked before any cast, and bool dtypes are rejected.
+  - indptr monotonicity is checked without int64 overflow.
+  - Schedule points are converted strictly.
+- **Carbon's probes:** polemos_r024d.c 19/19, polemos_r024d.py 20/20, ra1_extra.c 1/1.
+  - ra1_extra.py is 6/6 on laptop-01 (ASan+UBSan+LSan, scipy 1.10).
+  - On Air (+UBSan, scipy 1.14) it is 5/6. RA1-1b2 fails there because scipy ≥ 1.13 itself casts the assigned `coo.col` to int32 before qising is called. strike-report.md shows this reproduced without qising.
+  - The in-suite duck-typed int64-COO gate covers the qising check on every host.
+- **Gates:** embed 61/0 (+5); test_qising 99/0 with numpy and 78/0 without (+9 / +4); core 542/0, solvers 266/0, cuda 11/0 stub.
+- **Fleet:** 20261227T154258Z-laptop-01-qising-embed-py-laptop01, 20261227T154300Z-laptop-02-qising-embed-py-laptop02 and 20261227T154302Z-local-qising-embed-py-air all pass.
+
+See strike-report.md, "Re-audit #1 response".
+
+Previous verdict (Audit #1 response; superseded by Carbon RE-AUDIT #1 FAIL 7adcb61):
 pass: r024d Carbon AUDIT #1 (RA-1..RA-3 BLOCKER, RA-4..RA-5 MEDIUM, RA-6 NB) fixed: RA-1..RA-5 at f819a6b, RA-6 at b5b2fd9.
 
 - **Carbon's probes:** polemos_r024d.c 10/9 → 19/19, and polemos_r024d.py 2/18 → 20/20.

@@ -341,3 +341,6 @@
 - [20261227T153032Z-laptop-01-qising-embed-py-laptop01](20261227T153032Z-laptop-01-qising-embed-py-laptop01/CONTEXT.md) - laptop-01 (r024d-ising-embed-py-dwave): qising-embed-py-laptop01 [389.421s] (pass)
 - [20261227T153034Z-laptop-02-qising-embed-py-laptop02](20261227T153034Z-laptop-02-qising-embed-py-laptop02/CONTEXT.md) - laptop-02 (r024d-ising-embed-py-dwave): qising-embed-py-laptop02 [179.748s] (pass)
 - [20261227T153036Z-local-qising-embed-py-air](20261227T153036Z-local-qising-embed-py-air/CONTEXT.md) - local (r024d-ising-embed-py-dwave): qising-embed-py-air [120.495s] (pass)
+- [20261227T154258Z-laptop-01-qising-embed-py-laptop01](20261227T154258Z-laptop-01-qising-embed-py-laptop01/CONTEXT.md) - laptop-01 (r024d-ising-embed-py-dwave): qising-embed-py-laptop01 [387.246s] (pass)
+- [20261227T154300Z-laptop-02-qising-embed-py-laptop02](20261227T154300Z-laptop-02-qising-embed-py-laptop02/CONTEXT.md) - laptop-02 (r024d-ising-embed-py-dwave): qising-embed-py-laptop02 [179.727s] (pass)
+- [20261227T154302Z-local-qising-embed-py-air](20261227T154302Z-local-qising-embed-py-air/CONTEXT.md) - local (r024d-ising-embed-py-dwave): qising-embed-py-air [122.221s] (pass)

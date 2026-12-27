@@ -1,0 +1,10 @@
+{
+  "run_id": "20261227T154302Z-local-qising-embed-py-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r024d-ising-embed-py-dwave",
+  "commit": "bf8af88",
+  "exit_code": 0,
+  "elapsed_seconds": 122.221,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r024d_lo.sh"
+}
