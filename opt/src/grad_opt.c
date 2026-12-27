@@ -23,6 +23,12 @@ static void *xcalloc(size_t count, size_t size) {
     return calloc(count, size);
 }
 
+/* count = a * b elements, with the product checked too (a 32-bit size_t wraps n * n at n = 65536) */
+static void *xcalloc2(size_t a, size_t b, size_t size) {
+    if (b != 0 && a > SIZE_MAX / b) return NULL;
+    return xcalloc(a * b, size);
+}
+
 static int all_finite(const double *x, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) if (!isfinite(x[i])) return 0;
@@ -121,10 +127,42 @@ static int fo_ask(void *self, const double **x_out, int32_t *nv, int32_t *ng) {
     return HYQ_NEED_DATA;
 }
 
+/* L2 clip without forming ||v||_2 (which overflows to +Inf for finite v with ||v||_2 > DBL_MAX and would flush the
+   clipped vector to zero): with vmax = max|v_j| and u = ||v / vmax||_2 in [1, sqrt(n)], v <- (v_j / vmax) (clip / u)
+   whenever vmax u > clip.  Unclipped vectors are left bit-identical.  Returns 1 if v was rescaled. */
+static int clip_l2(double *v, size_t n, double clip) {
+    double vmax = 0.0, u = 0.0;
+    size_t j;
+    for (j = 0; j < n; ++j) if (fabs(v[j]) > vmax) vmax = fabs(v[j]);
+    if (!(vmax > 0.0)) return 0;
+    for (j = 0; j < n; ++j) { const double t = v[j] / vmax; u += t * t; }
+    u = sqrt(u);
+    if (!(u > clip / vmax)) return 0; /* vmax u <= clip, compared without overflow */
+    for (j = 0; j < n; ++j) v[j] = (v[j] / vmax) * (clip / u);
+    return 1;
+}
+
+/* SNR damping f = g^2 / (g^2 + snr var), scale-invariant (the same under any common rescaling of g and sqrt(var),
+   e.g. clipping), written as 1 / (1 + snr (sigma/|g|)^2) so neither g^2 nor var overflows or underflows. */
+static double snr_factor(double g, double var, double snr) {
+    double r;
+    if (g == 0.0) return var > 0.0 ? 0.0 : 1.0;
+    r = sqrt(var) / fabs(g);
+    return 1.0 / (1.0 + snr * (r * r));
+}
+
+static void fo_commit_best(fo_t *s, double value) {
+    if (s->track && (!s->has_best || value < s->best_f)) {
+        memcpy(s->best_x, s->x, s->n * sizeof(double));
+        s->best_f = value;
+        s->has_best = 1;
+    }
+}
+
 static int fo_tell(void *self, double value, double value_var, const double *grad, const double *grad_var) {
     fo_t *s = (fo_t *)self;
     const size_t n = s ? s->n : 0;
-    double sc = 1.0, gn, lrt, gmax = 0.0;
+    double lrt, gmax = 0.0;
     size_t j;
     if (!s) return HYQ_E_ARG;
     if (s->state == ST_DONE) return fo_fail(s, HYQ_E_ARG, "tell: optimizer is done");
@@ -134,18 +172,12 @@ static int fo_tell(void *self, double value, double value_var, const double *gra
         return fo_fail(s, HYQ_E_NUMERIC, "tell: non-finite value or invalid value variance (state unchanged)");
     if (!all_finite(grad, n)) return fo_fail(s, HYQ_E_NUMERIC, "tell: non-finite gradient (state unchanged)");
     if (!var_ok(grad_var, n)) return fo_fail(s, HYQ_E_NUMERIC, "tell: invalid gradient variance (state unchanged)");
-    gn = nrm2(grad, n);
-    if (s->clip > 0.0 && gn > s->clip) sc = s->clip / gn;
-    for (j = 0; j < n; ++j) {
-        s->gc[j] = grad[j] * sc;
+    for (j = 0; j < n; ++j) s->gc[j] = grad[j];
+    if (s->clip > 0.0) clip_l2(s->gc, n, s->clip); /* overflow-free: ||g||_2 may exceed DBL_MAX */
+    for (j = 0; j < n; ++j)
         if (fabs(s->gc[j]) > gmax) gmax = fabs(s->gc[j]);
-    }
-    if (s->track && (!s->has_best || value < s->best_f)) {
-        memcpy(s->best_x, s->x, n * sizeof(double));
-        s->best_f = value;
-        s->has_best = 1;
-    }
     if (s->gtol > 0.0 && gmax <= s->gtol) { /* stationary: stop at the told point */
+        fo_commit_best(s, value);
         s->state = ST_DONE;
         fo_fail(s, HYQ_OK, "done: ||g||_inf <= grad_tol");
         return HYQ_OK;
@@ -162,10 +194,7 @@ static int fo_tell(void *self, double value, double value_var, const double *gra
             s->vmaxn[j] = s->ams ? fmax(s->vmax[j], s->vn[j]) : s->vn[j];
             den = sqrt((s->ams ? s->vmaxn[j] : s->vn[j]) / bc2) + s->eps;
             u = (s->mn[j] / bc1) / den;
-            if (s->snr > 0.0 && grad_var) {
-                const double g2 = g * g, dd = g2 + s->snr * (grad_var[j] * sc * sc);
-                if (dd > 0.0) f = g2 / dd;
-            }
+            if (s->snr > 0.0 && grad_var) f = snr_factor(grad[j], grad_var[j], s->snr);
             s->xn[j] = s->x[j] - lrt * (f * u + s->wd * s->x[j]);
             if (!isfinite(s->mn[j]) || !isfinite(s->vn[j]) || !isfinite(s->xn[j]) || !isfinite(f))
                 return fo_fail(s, HYQ_E_NUMERIC, "tell: moment or iterate overflow (state unchanged)");
@@ -179,16 +208,14 @@ static int fo_tell(void *self, double value, double value_var, const double *gra
             double d, f = 1.0;
             s->mn[j] = s->mu * s->m[j] + g;
             d = s->nesterov ? g + s->mu * s->mn[j] : s->mn[j];
-            if (s->snr > 0.0 && grad_var) {
-                const double g2 = g * g, dd = g2 + s->snr * (grad_var[j] * sc * sc);
-                if (dd > 0.0) f = g2 / dd;
-            }
+            if (s->snr > 0.0 && grad_var) f = snr_factor(grad[j], grad_var[j], s->snr);
             s->xn[j] = s->x[j] - lrt * (f * d);
             if (!isfinite(s->mn[j]) || !isfinite(s->xn[j]) || !isfinite(f))
                 return fo_fail(s, HYQ_E_NUMERIC, "tell: momentum or iterate overflow (state unchanged)");
         }
         memcpy(s->m, s->mn, n * sizeof(double));
     }
+    fo_commit_best(s, value); /* only after every staged quantity validated ("state unchanged" on failure) */
     memcpy(s->x, s->xn, n * sizeof(double));
     s->k += 1;
     s->state = ST_READY;
@@ -387,6 +414,12 @@ typedef struct {
     /* line search */
     double phi0, dphi0, a, amax, a_prev, phi_prev, dphi_prev, phi, dphi;
     double alo, philo, dphilo, ahi, phihi, dphihi, f_old;
+    /* internal scaling (Trap #30): gradients are held as g sig, sig = 2^-e an exact power of two fixed from max|g0|
+       at the first tell, so dot products, theta and the Cauchy/subspace solves neither underflow nor overflow; each
+       line search runs on phi(a) = (f(x + a d) - f(x)) sig, phi(0) = 0, against dphi = sig g.d.  Raw values (suffix
+       r) drive best(), ftol and the flatness test. */
+    double sig, ftr, fr, far, phir, phi0r, f_oldr;
+    int    have_scale;
     double *best_x, best_f;
     int     has_best;
     char    err[192];
@@ -402,13 +435,14 @@ static double lb_pgnorm(lb_t *s) {
     size_t i;
     for (i = 0; i < s->n; ++i) {
         double r;
-        if (s->bounded) {
-            double t = s->x[i] - s->g[i];
-            if (t < s->lo[i]) t = s->lo[i];
-            if (t > s->hi[i]) t = s->hi[i];
-            r = fabs(t - s->x[i]);
+        const double g = s->g[i] / s->sig; /* exact: the raw told gradient */
+        if (s->bounded) { /* |P(x - g) - x| = min(|g|, distance to the bound g pushes toward), without forming
+                             x - g (a gradient below ulp(x) would round away and fake stationarity) */
+            if (g < 0.0) r = fmin(-g, s->hi[i] - s->x[i]);
+            else if (g > 0.0) r = fmin(g, s->x[i] - s->lo[i]);
+            else r = 0.0;
         } else {
-            r = fabs(s->g[i]);
+            r = fabs(g);
         }
         if (isnan(r)) return NAN;
         if (r > mx) mx = r;
@@ -636,14 +670,15 @@ static void lb_trial(lb_t *s, double a) {
  * accept on derivative evidence alone, c2 phi'(0) <= phi'(a) <= (2 c1 - 1) phi'(0). Without it the strong
  * Wolfe search cannot certify a decrease at the f-precision floor and stops early. */
 static int lb_approx_wolfe(const lb_t *s) {
-    const double tol = 1e-12 * fabs(s->phi0) + 1e-300;
-    return fabs(s->phi - s->phi0) <= tol && s->dphi >= s->o.c2 * s->dphi0 && s->dphi <= (2.0 * s->o.c1 - 1.0) * s->dphi0;
+    const double tol = 1e-12 * fabs(s->phi0r) + 1e-300; /* flatness judged on the raw values */
+    return fabs(s->phir - s->phi0r) <= tol && s->dphi >= s->o.c2 * s->dphi0 && s->dphi <= (2.0 * s->o.c1 - 1.0) * s->dphi0;
 }
 
 static void lb_take_trial(lb_t *s) {
     memcpy(s->xa, s->xt, s->n * sizeof(double));
     memcpy(s->ga, s->gt, s->n * sizeof(double));
     s->fa = s->phi;
+    s->far = s->phir;
 }
 
 static double lb_interp(double alo, double flo, double dlo, double ahi, double fhi, double dhi) {
@@ -664,19 +699,22 @@ static void lb_push(lb_t *s) {
     const size_t n = s->n;
     const double sty = dot(s->sv, s->yv, n), ns = nrm2(s->sv, n), ny = nrm2(s->yv, n), yty = dot(s->yv, s->yv, n);
     size_t slot;
+    const double th = yty / sty;
     if (!isfinite(sty) || !isfinite(yty) || !(sty > s->o.curvature_eps * ns * ny) || !(sty > 0.0)) return;
+    if (!(th > 0.0) || !isfinite(th)) return; /* yty underflow: theta = 0 would divide the direction by zero */
     if (s->cnt < s->m) { slot = (s->start + s->cnt) % s->m; s->cnt += 1; }
     else { slot = s->start; s->start = (s->start + 1) % s->m; }
     memcpy(s->S + slot * n, s->sv, n * sizeof(double));
     memcpy(s->Y + slot * n, s->yv, n * sizeof(double));
     s->sy[slot] = sty;
-    s->theta = yty / sty;
+    s->theta = th;
 }
 
 /* resumable body; every request goes through LB_REQUEST (Duff-device coroutine, state in s) */
 #define LB_REQUEST(NV, NG)                                                         \
     do {                                                                           \
         if (s->evals >= s->o.max_evals) { lb_fail(s, HYQ_OK, "done: max_evals reached"); goto lb_done; } \
+        if (!all_finite(s->xt, n)) { lb_fail(s, HYQ_OK, "done: trial point not finite (Trap #48)"); goto lb_done; } \
         s->req_nv = (NV); s->req_ng = (NG);                                        \
         s->pc = __LINE__; return HYQ_NEED_DATA;                                    \
         case __LINE__:;                                                            \
@@ -690,6 +728,7 @@ static int lb_run(lb_t *s) {
         memcpy(s->xt, s->x, n * sizeof(double));
         LB_REQUEST(1, 1);
         s->f = s->ft;
+        s->fr = s->ftr;
         memcpy(s->g, s->gt, n * sizeof(double));
         s->have_iter = 1;
         for (;;) {
@@ -707,9 +746,18 @@ static int lb_run(lb_t *s) {
                 double dn = 0.0, xn = 1.0;
                 for (i = 0; i < n; ++i) { dn = fmax(dn, fabs(s->d[i])); xn = fmax(xn, fabs(s->x[i])); }
                 s->amax = s->bounded ? 1.0 : 1e10 * xn / dn;
-                s->a = (!s->bounded && s->cnt == 0) ? fmin(1.0 / nrm2(s->d, n), s->amax) : fmin(1.0, s->amax);
+                s->a = (!s->bounded && s->cnt == 0) ? 1.0 / nrm2(s->d, n) : 1.0;
+                if (s->cnt == 0) { /* ULP floor for the unscaled first / reset step: below ~8 ulp(max|x|) the
+                                      trial cannot move x at all (x0 = 1e20, Trap #30); quasi-Newton steps keep a = 1 */
+                    double xm = 0.0;
+                    for (i = 0; i < n; ++i) xm = fmax(xm, fabs(s->x[i]));
+                    if (dn > 0.0 && s->a < 8.0 * DBL_EPSILON * (xm / dn)) s->a = 8.0 * DBL_EPSILON * (xm / dn);
+                }
+                if (s->bounded && s->a > s->amax) s->amax = s->a; /* projected trials stay feasible */
+                s->a = fmin(s->a, s->amax);
             }
-            s->phi0 = s->f;
+            s->phi0 = 0.0;
+            s->phi0r = s->fr;
             s->ls_n = 0;
             s->have_lo = 0;
             s->first = 1;
@@ -722,7 +770,8 @@ static int lb_run(lb_t *s) {
                         LB_REQUEST(1, 0);
                     }
                     s->ls_n += 1;
-                    s->phi = s->ft;
+                    s->phi = (s->ftr - s->fr) * s->sig;
+                    s->phir = s->ftr;
                     if (s->phi <= s->phi0 + s->o.c1 * s->a * s->dphi0) {
                         if (!s->first) {
                             LB_REQUEST(0, 1);
@@ -747,7 +796,8 @@ static int lb_run(lb_t *s) {
                 lb_trial(s, s->a);
                 LB_REQUEST(1, 1);
                 s->ls_n += 1;
-                s->phi = s->ft;
+                s->phi = (s->ftr - s->fr) * s->sig;
+                s->phir = s->ftr;
                 s->dphi = dot(s->gt, s->d, n);
                 if (lb_approx_wolfe(s)) { lb_take_trial(s); goto lb_accept; }
                 if (s->phi > s->phi0 + s->o.c1 * s->a * s->dphi0 || (!s->first && s->phi >= s->phi_prev)) {
@@ -778,7 +828,8 @@ static int lb_run(lb_t *s) {
                 lb_trial(s, s->a);
                 LB_REQUEST(1, 1);
                 s->ls_n += 1;
-                s->phi = s->ft;
+                s->phi = (s->ftr - s->fr) * s->sig;
+                s->phir = s->ftr;
                 s->dphi = dot(s->gt, s->d, n);
                 if (lb_approx_wolfe(s)) { lb_take_trial(s); goto lb_accept; }
                 if (s->phi > s->phi0 + s->o.c1 * s->a * s->dphi0 || s->phi >= s->philo) {
@@ -797,14 +848,16 @@ static int lb_run(lb_t *s) {
         lb_accept:
             for (i = 0; i < n; ++i) { s->sv[i] = s->xa[i] - s->x[i]; s->yv[i] = s->ga[i] - s->g[i]; }
             s->f_old = s->f;
+            s->f_oldr = s->fr;
             memcpy(s->x, s->xa, n * sizeof(double));
             memcpy(s->g, s->ga, n * sizeof(double));
             s->f = s->fa;
+            s->fr = s->far;
             s->iters += 1;
             s->reset_tried = 0;
             lb_push(s);
             if (s->o.ftol > 0.0 &&
-                s->f_old - s->f <= s->o.ftol * fmax(fmax(fabs(s->f_old), fabs(s->f)), 1.0)) {
+                s->f_oldr - s->fr <= s->o.ftol * fmax(fmax(fabs(s->f_oldr), fabs(s->fr)), 1.0)) {
                 lb_fail(s, HYQ_OK, "done: relative reduction <= ftol");
                 goto lb_done;
             }
@@ -851,10 +904,28 @@ static int lb_tell(void *self, double value, double value_var, const double *gra
         if (!grad) return lb_fail(s, HYQ_E_ARG, "tell: NULL grad (a gradient was requested)");
         if (!all_finite(grad, s->n)) return lb_fail(s, HYQ_E_NUMERIC, "tell: non-finite gradient (state unchanged)");
         if (!var_ok(grad_var, s->n)) return lb_fail(s, HYQ_E_NUMERIC, "tell: invalid gradient variance (state unchanged)");
-        memcpy(s->gt, grad, s->n * sizeof(double));
+    }
+    if (!s->have_scale) { /* first tell is always value + gradient: fix sig = 2^-e, max|g0| = m 2^e, m in [1/2, 1) */
+        double gm = 0.0;
+        int e = 0;
+        size_t i;
+        for (i = 0; i < s->n; ++i) gm = fmax(gm, fabs(grad[i]));
+        if (gm > 0.0) (void)frexp(gm, &e);
+        if (e < -1000) e = -1000;
+        if (e > 1000) e = 1000;
+        s->sig = ldexp(1.0, -e);
+    }
+    {
+        size_t i;
+        if (s->req_ng)
+            for (i = 0; i < s->n; ++i)
+                if (!isfinite(grad[i] * s->sig))
+                    return lb_fail(s, HYQ_E_NUMERIC, "tell: gradient overflows the internal scale (state unchanged)");
+        s->have_scale = 1;
+        if (s->req_ng) for (i = 0; i < s->n; ++i) s->gt[i] = grad[i] * s->sig;
+        if (s->req_nv) { s->ft = value; s->ftr = value; }
     }
     if (s->req_nv) {
-        s->ft = value;
         if (!s->has_best || value < s->best_f) {
             memcpy(s->best_x, s->xt, s->n * sizeof(double));
             s->best_f = value;
@@ -873,7 +944,7 @@ static int lb_best(void *self, double *x_out, double *value_out) {
     if (!s->has_best) return lb_fail(s, HYQ_E_ARG, "best: no tell yet");
     if (s->have_iter) { /* the accepted iterate: at the f-precision floor it beats the lowest-f trial */
         memcpy(x_out, s->x, s->n * sizeof(double));
-        *value_out = s->f;
+        *value_out = s->fr; /* raw told value of the accepted iterate */
     } else {           /* only x0 told so far */
         memcpy(x_out, s->best_x, s->n * sizeof(double));
         *value_out = s->best_f;
@@ -935,12 +1006,12 @@ hyq_grad_opt *hyq_lbfgs_new(size_t nparams, const double *x0, const hyq_lbfgs_op
     s->gt = (double *)xcalloc(n, sizeof(double)); s->xa = (double *)xcalloc(n, sizeof(double));
     s->ga = (double *)xcalloc(n, sizeof(double)); s->sv = (double *)xcalloc(n, sizeof(double));
     s->yv = (double *)xcalloc(n, sizeof(double)); s->best_x = (double *)xcalloc(n, sizeof(double));
-    s->S = (double *)xcalloc(n * m, sizeof(double)); s->Y = (double *)xcalloc(n * m, sizeof(double));
+    s->S = (double *)xcalloc2(n, m, sizeof(double)); s->Y = (double *)xcalloc2(n, m, sizeof(double));
     s->sy = (double *)xcalloc(m, sizeof(double)); s->alpha = (double *)xcalloc(m, sizeof(double));
     s->xcp = (double *)xcalloc(n, sizeof(double)); s->dcp = (double *)xcalloc(n, sizeof(double));
     s->tb = (double *)xcalloc(n, sizeof(double)); s->brk = (brk_t *)xcalloc(n, sizeof(brk_t));
-    s->K = (double *)xcalloc(kk * kk, sizeof(double)); s->Kf = (double *)xcalloc(kk * kk, sizeof(double));
-    s->AA = (double *)xcalloc(kk * kk, sizeof(double)); s->wb = (double *)xcalloc(kk, sizeof(double));
+    s->K = (double *)xcalloc2(kk, kk, sizeof(double)); s->Kf = (double *)xcalloc2(kk, kk, sizeof(double));
+    s->AA = (double *)xcalloc2(kk, kk, sizeof(double)); s->wb = (double *)xcalloc(kk, sizeof(double));
     s->p = (double *)xcalloc(kk, sizeof(double)); s->c = (double *)xcalloc(kk, sizeof(double));
     s->q = (double *)xcalloc(kk, sizeof(double)); s->v = (double *)xcalloc(kk, sizeof(double));
     s->z = (double *)xcalloc(kk, sizeof(double));
@@ -958,7 +1029,7 @@ hyq_grad_opt *hyq_lbfgs_new(size_t nparams, const double *x0, const hyq_lbfgs_op
         s->x[i] = fmin(fmax(x0[i], s->lo[i]), s->hi[i]);
     }
     o.lower = NULL; o.upper = NULL; /* never keep caller pointers */
-    s->o = o; s->n = n; s->m = m; s->theta = 1.0; s->state = ST_READY;
+    s->o = o; s->n = n; s->m = m; s->theta = 1.0; s->sig = 1.0; s->state = ST_READY;
     snprintf(s->err, sizeof(s->err), "ok");
     s->base.abi = HYQ_ABI; s->base.self = s;
     s->base.ask = lb_ask; s->base.tell = lb_tell; s->base.best = lb_best;
@@ -972,7 +1043,7 @@ typedef struct {
     hyq_fd_options o;
     hyq_grad_opt *inner;
     size_t        n, npts;
-    int           state, own_err;
+    int           state, own_err, stuck; /* stuck: the inner request is outstanding but cannot be expanded */
     int32_t       nv, ng;
     double       *x, *pts, *hp, *hm, *g, *gv;
     char          err[192];
@@ -990,14 +1061,17 @@ static int fd_ask(void *self, size_t *npoints, const double **points) {
     if (!npoints || !points) return fd_fail(s, HYQ_E_ARG, "ask: NULL out pointer");
     if (s->state == ST_ASKED) return fd_fail(s, HYQ_E_ARG, "ask: previous batch not told yet (double ask)");
     if (s->state == ST_DONE) { *npoints = 0; *points = NULL; return HYQ_DONE; }
+    /* the inner optimizer already holds the request it handed us (it is in its "asked" state): asking it again
+       would be a double ask, so a failed expansion is sticky and is reported again, consistently */
+    if (s->stuck) { s->own_err = 1; return s->stuck; }
     rc = s->inner->ask(s->inner->self, &xi, &nv, &ng);
     if (rc == HYQ_DONE) { s->state = ST_DONE; s->own_err = 0; *npoints = 0; *points = NULL; return HYQ_DONE; }
     if (rc != HYQ_NEED_DATA) { s->own_err = 0; return rc; }
     if (!xi || (nv != 0 && nv != 1) || (ng != 0 && ng != 1) || (!nv && !ng))
-        return fd_fail(s, HYQ_E_BACKEND, "ask: inner optimizer returned an invalid request");
+        return s->stuck = fd_fail(s, HYQ_E_BACKEND, "ask: inner optimizer returned an invalid request");
     n = s->n;
     memcpy(s->x, xi, n * sizeof(double));
-    if (!all_finite(s->x, n)) return fd_fail(s, HYQ_E_NUMERIC, "ask: inner optimizer requested a non-finite point");
+    if (!all_finite(s->x, n)) return s->stuck = fd_fail(s, HYQ_E_NUMERIC, "ask: inner optimizer requested a non-finite point");
     s->nv = nv; s->ng = ng;
     if (!ng) {
         memcpy(s->pts, s->x, n * sizeof(double));
@@ -1012,8 +1086,8 @@ static int fd_ask(void *self, size_t *npoints, const double **points) {
             const double xp = s->x[j] + h, xm = s->x[j] - h;
             s->hp[j] = xp - s->x[j];
             s->hm[j] = s->x[j] - xm;
-            if (!isfinite(xp) || !isfinite(xm) || !(s->hp[j] > 0.0) || !(s->hm[j] > 0.0))
-                return fd_fail(s, HYQ_E_NUMERIC, "ask: finite-difference step vanishes or overflows at x");
+            if (!isfinite(xp) || !(s->hp[j] > 0.0) || (central && (!isfinite(xm) || !(s->hm[j] > 0.0)))) /* forward: x + h only */
+                return s->stuck = fd_fail(s, HYQ_E_NUMERIC, "ask: finite-difference step vanishes or overflows at x");
             {
                 double *row = s->pts + (off + (central ? 2 * j : j)) * n;
                 memcpy(row, s->x, n * sizeof(double));
@@ -1056,11 +1130,17 @@ static int fd_tell(void *self, const double *values, const double *variances) {
             if (central) {
                 const double fp = values[off + 2 * j], fm = values[off + 2 * j + 1], h = s->hp[j] + s->hm[j];
                 s->g[j] = (fp - fm) / h;
-                if (variances) s->gv[j] = (variances[off + 2 * j] + variances[off + 2 * j + 1]) / (h * h);
+                if (variances) { /* (v / h) / h: h * h underflows for valid h ~ 1e-170 (0 / 0 = NaN) */
+                    const double vs = variances[off + 2 * j] + variances[off + 2 * j + 1];
+                    s->gv[j] = vs == 0.0 ? 0.0 : (vs / h) / h;
+                }
             } else {
                 const double fp = values[1 + j];
                 s->g[j] = (fp - values[0]) / s->hp[j];
-                if (variances) s->gv[j] = (variances[1 + j] + variances[0]) / (s->hp[j] * s->hp[j]);
+                if (variances) {
+                    const double vs = variances[1 + j] + variances[0];
+                    s->gv[j] = vs == 0.0 ? 0.0 : (vs / s->hp[j]) / s->hp[j];
+                }
             }
             if (!isfinite(s->g[j]) || (variances && !isfinite(s->gv[j])))
                 return fd_fail(s, HYQ_E_NUMERIC, "tell: finite-difference gradient overflows (state unchanged)");
@@ -1118,7 +1198,7 @@ hyq_opt *hyq_fd_grad_opt_new(size_t nparams, hyq_grad_opt *inner, const hyq_fd_o
     s = (fd_t *)calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->x = (double *)xcalloc(n, sizeof(double));
-    s->pts = (double *)xcalloc((2 * n + 1) * n, sizeof(double));
+    s->pts = (double *)xcalloc2(2 * n + 1, n, sizeof(double));
     s->hp = (double *)xcalloc(n, sizeof(double)); s->hm = (double *)xcalloc(n, sizeof(double));
     s->g = (double *)xcalloc(n, sizeof(double)); s->gv = (double *)xcalloc(n, sizeof(double));
     if (!s->x || !s->pts || !s->hp || !s->hm || !s->g || !s->gv) {

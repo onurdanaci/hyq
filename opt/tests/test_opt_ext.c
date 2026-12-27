@@ -3,6 +3,7 @@
  * plus API hygiene. Every gate prints its measured value. */
 #include "hyq/opt_ext.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -619,6 +620,11 @@ static void hygiene(void) {
     CHECK(!hyq_adam_new(3, x0, &ao) && !hyq_sgd_new(3, x0, &so) && !hyq_lbfgs_new(3, x0, &lo) &&
           !hyq_spsa2_new(3, x0, &s2) && !hyq_powell_new(3, x0, &po) && !hyq_nelder_mead_new(3, x0, &no),
           "struct_size not in {0, sizeof(T)} -> NULL for every constructor");
+    {   /* N2: the FD bridge too (struct_size 3), and its NULL return leaves the inner optimizer alive */
+        hyq_grad_opt *in = hyq_adam_new(3, x0, NULL);
+        CHECK(in && !hyq_fd_grad_opt_new(3, in, &fo), "FD bridge struct_size 3 -> NULL (inner untouched)");
+        if (in) in->destroy(in->self);
+    }
     {
         int ok = 1;
         hyq_adam_options_init(&ao); ao.struct_size = 0;
@@ -716,12 +722,227 @@ static void hygiene(void) {
     }
 }
 
+/* ================================================================== RE-AUDIT #1 regressions (Carbon B1-B4, M1-M3, N1-N2) */
+typedef struct { double s; size_t n; double xs[4]; } sq_t; /* f = s sum (x - xs)^2 */
+static double fg_sq(void *ctx, const double *x, size_t n, double *g) {
+    const sq_t *q = (const sq_t *)ctx;
+    double f = 0.0;
+    size_t i;
+    for (i = 0; i < n; ++i) { const double d = x[i] - q->xs[i]; f += q->s * d * d; g[i] = 2.0 * q->s * d; }
+    return f;
+}
+static double f_sq(void *ctx, const double *x, size_t n) { double g[4]; return fg_sq(ctx, x, n, g); }
+/* f = -mean(x): unbounded below, finite for every finite x */
+static double f_neglin(void *ctx, const double *x, size_t n) { size_t i; double f = 0.0; (void)ctx; for (i = 0; i < n; ++i) f -= x[i] / (double)n; return f; }
+static double fg_neglin(void *ctx, const double *x, size_t n, double *g) { size_t i; for (i = 0; i < n; ++i) g[i] = -1.0 / (double)n; return f_neglin(ctx, x, n); }
+
+/* drive a hyq_grad_opt; returns 1 iff every asked point was finite */
+static int drive_finite(hyq_grad_opt *o, size_t n, fg_fn fn, void *ctx, size_t cap, int *rc_out) {
+    double g[4];
+    size_t it, i;
+    int fin = 1, rc = HYQ_E_BUDGET;
+    for (it = 0; it < cap; ++it) {
+        const double *x = NULL; int32_t nv = 0, ng = 0; double f;
+        rc = o->ask(o->self, &x, &nv, &ng);
+        if (rc != HYQ_NEED_DATA) break;
+        for (i = 0; i < n; ++i) if (!isfinite(x[i])) fin = 0;
+        f = fn(ctx, x, n, g);
+        if (!isfinite(f)) { rc = HYQ_E_NUMERIC; break; }
+        rc = o->tell(o->self, nv ? f : NAN, 0.0, ng ? g : NULL, NULL);
+        if (rc != HYQ_OK) break;
+    }
+    *rc_out = rc;
+    return fin;
+}
+
+static void regress(void) {
+    printf("[re-audit #1] regressions for Carbon B1-B4, M1-M3, N1-N2\n");
+    {   /* B1: Powell n = 1 replaces direction ibig == n - 1 every sweep (memcpy dst == src; ASan memcpy-param-overlap) */
+        sq_t q = {1.0, 1, {3.0}};
+        double x0[1] = {0.0}, xb[1], fb;
+        hyq_opt *o = hyq_powell_new(1, x0, NULL);
+        int rc = run_opt(o, 1, f_sq, &q, 100000, NULL);
+        o->best(o->self, xb, &fb);
+        CHECK(rc == HYQ_DONE && fabs(xb[0] - 3.0) < 1e-6, "B1 Powell n = 1 (ibig == n - 1, no self-memcpy): x = %.12g (%s)", xb[0], o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* B2: a rejected tell (moment overflow) leaves best() untouched */
+        double x0[2] = {0.5, 0.5}, g[2] = {1e200, 1e200}, xb[2], vb = 0.0;
+        const double *x; int32_t nv, ng;
+        hyq_grad_opt *o = hyq_adam_new(2, x0, NULL);
+        int rc, rb;
+        o->ask(o->self, &x, &nv, &ng);
+        rc = o->tell(o->self, -999.0, 0.0, g, NULL);
+        rb = o->best(o->self, xb, &vb);
+        CHECK(rc == HYQ_E_NUMERIC && rb < 0 && vb != -999.0, "B2 Adam moment overflow: tell %d, best() %d (no best yet; value not poisoned)", rc, rb);
+        g[0] = g[1] = 1.0;
+        rc = o->tell(o->self, 2.0, 0.0, g, NULL);
+        rb = o->best(o->self, xb, &vb);
+        CHECK(rc == HYQ_OK && rb == HYQ_OK && vb == 2.0 && xb[0] == 0.5, "B2 the retried valid tell then records best = %.17g", vb);
+        o->destroy(o->self);
+    }
+    {   /* B3: L2 clip of a finite gradient with ||g||_2 > DBL_MAX */
+        double x0[2] = {1.0, 1.0}, g[2] = {1.5e308, 1.5e308};
+        const double *x; int32_t nv, ng;
+        hyq_sgd_options so; hyq_adam_options ao;
+        hyq_grad_opt *o;
+        int rc, ra;
+        hyq_sgd_options_init(&so); so.lr = 1.0; so.max_grad_norm = 1.0; so.grad_tol = 1e-8;
+        o = hyq_sgd_new(2, x0, &so);
+        o->ask(o->self, &x, &nv, &ng);
+        rc = o->tell(o->self, 0.0, 0.0, g, NULL);
+        ra = o->ask(o->self, &x, &nv, &ng);
+        CHECK(rc == HYQ_OK && ra == HYQ_NEED_DATA && fabs(x[0] - (1.0 - sqrt(0.5))) < 1e-15 && fabs(x[1] - (1.0 - sqrt(0.5))) < 1e-15,
+              "B3 SGD clip 1.0 of {1.5e308, 1.5e308}: step to x = (%.17g, %.17g), no false grad_tol stop", ra == HYQ_NEED_DATA ? x[0] : NAN, ra == HYQ_NEED_DATA ? x[1] : NAN);
+        o->destroy(o->self);
+        hyq_adam_options_init(&ao); ao.max_grad_norm = 1.0; ao.grad_tol = 1e-8;
+        o = hyq_adam_new(2, x0, &ao);
+        o->ask(o->self, &x, &nv, &ng);
+        rc = o->tell(o->self, 0.0, 0.0, g, NULL);
+        ra = o->ask(o->self, &x, &nv, &ng);
+        CHECK(rc == HYQ_OK && ra == HYQ_NEED_DATA && x[0] < 1.0, "B3 Adam clip: tell %d, next ask %d (%s)", rc, ra, o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* B3 (2-SPSA): max_step_norm caps the L2 step (computed without forming ||step||_2) */
+        double x0[2] = {0.0, 0.0}, v[4], t0, t1;
+        const double *p; size_t np = 0;
+        hyq_spsa2_options s2; hyq_opt *o;
+        int rc, ra;
+        hyq_spsa2_options_init(&s2); s2.max_step_norm = 1.0;
+        o = hyq_spsa2_new(2, x0, &s2);
+        o->ask(o->self, &np, &p);
+        v[0] = 1e10; v[1] = -1e10; v[2] = 1e10; v[3] = -1e10; /* large gradient, zero curvature estimate */
+        rc = o->tell(o->self, v, NULL);
+        ra = o->ask(o->self, &np, &p);
+        t0 = ra == HYQ_NEED_DATA ? 0.5 * (p[0] + p[2]) : NAN; t1 = ra == HYQ_NEED_DATA ? 0.5 * (p[1] + p[3]) : NAN;
+        CHECK(rc == HYQ_OK && ra == HYQ_NEED_DATA && fabs(hypot(t0, t1) - 1.0) < 1e-12,
+              "B3 2-SPSA max_step_norm 1 on a 1e10-sized step: ||theta_1 - theta_0||_2 = %.17g", hypot(t0, t1));
+        o->destroy(o->self);
+    }
+    {   /* B4.1: x0 = 1e20, the first step must clear ulp(1e20) = 16384 */
+        sq_t q = {2.5e-4, 2, {1e20 + 2097152.0, 1e20 - 2097152.0}};
+        double x0[2] = {1e20, 1e20}, xb[2], fb;
+        hyq_grad_opt *o = hyq_lbfgs_new(2, x0, NULL);
+        int rc;
+        (void)run_grad(o, 2, fg_sq, &q, 10000, NULL);
+        rc = o->best(o->self, xb, &fb);
+        CHECK(rc == HYQ_OK && fabs(xb[0] - q.xs[0]) <= 65536.0 && fabs(xb[1] - q.xs[1]) <= 65536.0 && lb_iters(o) >= 1,
+              "B4 L-BFGS x0 = 1e20, |g0| = 1048.6: |x - x*| = (%.6g, %.6g) <= 4 ulp (%s)", fabs(xb[0] - q.xs[0]), fabs(xb[1] - q.xs[1]), o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* B4.2: objective scaled by 1e-200 / 1e+200 (dot products under/overflow without internal scaling) */
+        static const double sc[2] = {1e-200, 1e200};
+        double lo[3] = {-3, -3, -3}, hi[3] = {3, 3, 3};
+        int k, b;
+        for (b = 0; b < 2; ++b)
+            for (k = 0; k < 2; ++k) {
+                sq_t q = {sc[k], 3, {1.0, -0.5, 2.0}};
+                double x0[3] = {0.0, 0.0, 0.0}, xb[3], fb;
+                hyq_lbfgs_options lo_; hyq_grad_opt *o;
+                hyq_lbfgs_options_init(&lo_); lo_.grad_tol = 0.0; lo_.max_iters = 200;
+                if (b) { lo_.lower = lo; lo_.upper = hi; }
+                o = hyq_lbfgs_new(3, x0, &lo_);
+                (void)run_grad(o, 3, fg_sq, &q, 100000, NULL);
+                o->best(o->self, xb, &fb);
+                CHECK(max_abs_diff(xb, q.xs, 3) < 1e-10, "B4 %s f scaled %.0e, grad_tol 0: max|x - x*| = %.2e (%s)", b ? "L-BFGS-B" : "L-BFGS  ",
+                      sc[k], max_abs_diff(xb, q.xs, 3), o->error(o->self));
+                o->destroy(o->self);
+            }
+    }
+    {   /* B4.3: unbounded-below objective drives the line search to overflow: no non-finite point is ever asked */
+        double x0[1] = {1.79e308}; /* DBL_MAX = 1.797e308: the expanding line search overflows within a few steps */
+        int rc, fin;
+        hyq_grad_opt *o = hyq_lbfgs_new(1, x0, NULL);
+        fin = drive_finite(o, 1, fg_neglin, NULL, 100000, &rc);
+        CHECK(fin && rc == HYQ_DONE && strstr(o->error(o->self), "not finite") != NULL, "B4 L-BFGS f = -x from 1.79e308: all asked points finite (%s)", o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* B4.3 (Nelder-Mead): contraction / shrink / restart never ask a non-finite vertex */
+        double x0[2] = {1e307, 1e307}, vals[3];
+        hyq_nelder_mead_options no; hyq_opt *o;
+        size_t it, i, np; const double *pts;
+        int rc = HYQ_E_BUDGET, fin = 1;
+        hyq_nelder_mead_options_init(&no); no.restarts = 2;
+        o = hyq_nelder_mead_new(2, x0, &no);
+        for (it = 0; it < 100000; ++it) {
+            rc = o->ask(o->self, &np, &pts);
+            if (rc != HYQ_NEED_DATA) break;
+            for (i = 0; i < np * 2; ++i) if (!isfinite(pts[i])) fin = 0;
+            for (i = 0; i < np; ++i) vals[i] = f_neglin(NULL, pts + 2 * i, 2);
+            if (o->tell(o->self, vals, NULL) != HYQ_OK) { rc = HYQ_E_NUMERIC; break; }
+        }
+        CHECK(fin && rc == HYQ_DONE, "B4 Nelder-Mead f = -(x0 + x1)/2 from 1e307: all asked vertices finite (%s)", o->error(o->self));
+        o->destroy(o->self);
+    }
+    {   /* M1: FD variance with h = 1e-170 (h * h underflows to 0) and zero variances */
+        double x0[2] = {0.0, 0.0}, vals[5], var[5] = {0, 0, 0, 0, 0}; /* x = 0: x +- 1e-170 representable */
+        hyq_fd_options fo; hyq_grad_opt *in = hyq_adam_new(2, x0, NULL); hyq_opt *o;
+        size_t np, i; const double *pts;
+        int rc;
+        hyq_fd_options_init(&fo); fo.step = 1e-170;
+        o = hyq_fd_grad_opt_new(2, in, &fo);
+        o->ask(o->self, &np, &pts);
+        for (i = 0; i < np; ++i) vals[i] = pts[2 * i] + 2.0 * pts[2 * i + 1];
+        rc = o->tell(o->self, vals, var);
+        CHECK(np == 5 && rc == HYQ_OK, "M1 FD central h = 1e-170, zero variances (h * h = 0): tell %d (%s)", rc, o->error(o->self));
+        o->destroy(o->self); in->destroy(in->self);
+        hyq_fd_options_init(&fo); fo.step = 1e-170; fo.mode = HYQ_FD_FORWARD;
+        in = hyq_adam_new(2, x0, NULL);
+        o = hyq_fd_grad_opt_new(2, in, &fo);
+        o->ask(o->self, &np, &pts);
+        for (i = 0; i < np; ++i) vals[i] = pts[2 * i] + 2.0 * pts[2 * i + 1];
+        rc = o->tell(o->self, vals, var);
+        CHECK(np == 3 && rc == HYQ_OK, "M1 FD forward h = 1e-170, zero variances: tell %d", rc);
+        o->destroy(o->self); in->destroy(in->self);
+    }
+    {   /* M2: subnormal x0 coordinate with default Nelder-Mead options */
+        double x0[2] = {1.0, 4.9406564584124654e-324};
+        hyq_opt *o = hyq_nelder_mead_new(2, x0, NULL);
+        CHECK(o != NULL, "M2 Nelder-Mead x0 = {1, 4.94e-324}, default options: constructed");
+        if (o) o->destroy(o->self);
+    }
+    {   /* N1: a failed FD expansion is sticky (inner still holds its request); FORWARD needs x + h only */
+        double x0[1] = {1e308}, xf[1] = {-DBL_MAX};
+        hyq_fd_options fo; hyq_grad_opt *in = hyq_adam_new(1, x0, NULL); hyq_opt *o;
+        size_t np; const double *pts;
+        int r1, r2;
+        char e1[192];
+        hyq_fd_options_init(&fo); fo.step = 1e308;
+        o = hyq_fd_grad_opt_new(1, in, &fo);
+        r1 = o->ask(o->self, &np, &pts);
+        snprintf(e1, sizeof(e1), "%s", o->error(o->self));
+        r2 = o->ask(o->self, &np, &pts);
+        CHECK(r1 == HYQ_E_NUMERIC && r2 == HYQ_E_NUMERIC && strcmp(e1, o->error(o->self)) == 0,
+              "N1 FD step overflow: ask %d then %d, same error twice (%s)", r1, r2, e1);
+        o->destroy(o->self); in->destroy(in->self);
+        hyq_fd_options_init(&fo); fo.step = 1e300; fo.mode = HYQ_FD_FORWARD;
+        in = hyq_adam_new(1, xf, NULL);
+        o = hyq_fd_grad_opt_new(1, in, &fo);
+        r1 = o->ask(o->self, &np, &pts);
+        CHECK(r1 == HYQ_NEED_DATA && np == 2 && isfinite(pts[1]), "N1 FD FORWARD at x = -DBL_MAX (x - h overflows, unused): ask %d, %lu points", r1, (unsigned long)np);
+        o->destroy(o->self); in->destroy(in->self);
+    }
+    {   /* N2: track_value = 1, an overshooting SGD trajectory: best() is the lowest told point, not the last */
+        sq_t q = {1.0, 1, {0.0}};
+        double x0[1] = {1.0}, xb[1], fb;
+        hyq_sgd_options so; hyq_grad_opt *o;
+        hyq_sgd_options_init(&so); so.lr = 1.5; so.max_iters = 4; /* x <- -2 x: told f = 1, 4, 16, 64 */
+        o = hyq_sgd_new(1, x0, &so);
+        (void)run_grad(o, 1, fg_sq, &q, 100, NULL);
+        o->best(o->self, xb, &fb);
+        CHECK(xb[0] == 1.0 && fb == 1.0, "N2 SGD lr 1.5 overshoot, track_value 1: best() = (x %.17g, f %.17g), the first told point", xb[0], fb);
+        o->destroy(o->self);
+    }
+    printf("  (M3: n * n and (n + 1) * n are now checked inside xcalloc2 before they are formed; only a 32-bit size_t can reach it)\n");
+}
+
 int main(void) {
     printf("hyq opt_ext (HYQ_ABI %d)\n", HYQ_ABI);
     gate1();
     gate2();
     gate3();
     hygiene();
+    regress();
     printf("test_opt_ext: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -7,13 +7,17 @@ Run from workspace root:
 Rules enforced:
   1. Library #include firewall (gate-model track):
      - core/    : only core.h and C standard library headers (no device.h, opt.h, compile.h, sim.h, alg.h, Python, Qiskit, TKET)
-     - opt/     : only core.h, opt.h, and standard C/math headers
-     - alg/     : only core.h, opt.h, alg.h, and standard C/math headers (never device.h, compile.h, sim.h, Python)
+     - opt/     : only core.h, opt.h, opt_ext.h (r025a), and standard C/math headers (never grad.h or any alg-layer header)
+     - alg/     : only core.h, opt.h, opt_ext.h, alg.h and the alg-layer headers (primitives.h, grad.h, ...), and standard
+                  C/math headers (never device.h, compile.h, sim.h, Python)
      - sim/     : only core.h, device.h, sim.h, gpu.h, CUDA runtime, OpenMP/BLAS/Scaluq/Qulacs (never alg.h, compile.h, Qiskit, TKET, Python)
      - gpu.h / cuda_runtime.h (r021a CUDA backend) : only sim/ and ising/ may include cuda_runtime.h; only sim/ may include gpu.h
      - compile/ : only core.h, device.h, compile.h, Qiskit C / TKET C++ (never alg.h, sim.h, Python)
      - cal/     : only core.h, device.h, sim.h, cal.h, and standard C/math headers (never alg.h, opt.h, compile.h, Python, Qiskit)
      - include/hyq/core.h : only <stddef.h> and <stdint.h>
+     - include/hyq/opt_ext.h (r025a, Layer A) : only core.h and opt.h
+     - include/hyq/grad.h (r025b, Layer B)    : only core.h, opt.h, opt_ext.h and primitives.h
+     - core/, sim/, compile/, cal/ never include opt_ext.h or grad.h
   2. Bidirectional sibling firewall (Phase 14 qising track):
      - include/qising/core.h : only <stddef.h> and <stdint.h>; no include/qising/*.h may include hyq/*, Python.h, qiskit.h, or CUDA headers
      - ising/   : forbid hyq/*, bare "core.h" (must use "qising/core.h"), gate-model headers, Python.h, qiskit.h, tket, qulacs, scaluq

@@ -18,6 +18,12 @@ static void *xcalloc(size_t count, size_t size) {
     return calloc(count, size);
 }
 
+/* count = a * b elements, with the product checked too (a 32-bit size_t wraps n * n at n = 65536) */
+static void *xcalloc2(size_t a, size_t b, size_t size) {
+    if (b != 0 && a > SIZE_MAX / b) return NULL;
+    return xcalloc(a * b, size);
+}
+
 static int all_finite(const double *x, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) if (!isfinite(x[i])) return 0;
@@ -84,8 +90,9 @@ static void jacobi_eig(double *A, size_t n, double *V, double *lam) {
                 size_t r;
                 if (apq == 0.0) continue;
                 theta = (A[q * n + q] - A[p * n + p]) / (2.0 * apq);
-                t = (theta >= 0.0 ? 1.0 : -1.0) / (fabs(theta) + sqrt(theta * theta + 1.0));
-                if (!isfinite(t)) t = 0.5 / theta; /* |theta| huge: t ~ 1/(2 theta) */
+                /* |theta| > 1e150: theta^2 would overflow (t -> 0 instead of ~ 1/(2 theta)) */
+                t = fabs(theta) > 1e150 ? 0.5 / theta
+                                        : (theta >= 0.0 ? 1.0 : -1.0) / (fabs(theta) + sqrt(theta * theta + 1.0));
                 c = 1.0 / sqrt(t * t + 1.0);
                 s = t * c;
                 for (r = 0; r < n; ++r) {
@@ -156,7 +163,7 @@ static int sp2_ask(void *self, size_t *npoints, const double **points) {
 static int sp2_tell(void *self, const double *y, const double *variances) {
     sp2_t *s = (sp2_t *)self;
     const size_t n = s ? s->n : 0;
-    double ak, gs, dy, hc, wk, hm = 0.0, lmax = 0.0, sn;
+    double ak, gs, dy, hc, wk, hm = 0.0, lmax = 0.0;
     size_t i, j;
     if (!s) return HYQ_E_ARG;
     if (s->state == ST_DONE) return sp2_fail(s, HYQ_E_ARG, "tell: optimizer is done");
@@ -199,10 +206,16 @@ static int sp2_tell(void *self, const double *y, const double *variances) {
             }
         }
     }
-    sn = nrm2(s->step, n);
-    if (s->o.max_step_norm > 0.0 && sn > s->o.max_step_norm) {
-        const double f = s->o.max_step_norm / sn;
-        for (j = 0; j < n; ++j) s->step[j] *= f;
+    if (!all_finite(s->step, n)) return sp2_fail(s, HYQ_E_NUMERIC, "tell: non-finite step (state unchanged)");
+    if (s->o.max_step_norm > 0.0) { /* overflow-free L2 cap: ||step||_2 may exceed DBL_MAX for finite entries */
+        double vmax = 0.0, u = 0.0;
+        for (j = 0; j < n; ++j) if (fabs(s->step[j]) > vmax) vmax = fabs(s->step[j]);
+        if (vmax > 0.0) {
+            for (j = 0; j < n; ++j) { const double t = s->step[j] / vmax; u += t * t; }
+            u = sqrt(u);
+            if (u > s->o.max_step_norm / vmax)
+                for (j = 0; j < n; ++j) s->step[j] = (s->step[j] / vmax) * (s->o.max_step_norm / u);
+        }
     }
     for (j = 0; j < n; ++j) {
         s->next[j] = s->theta[j] - s->step[j];
@@ -269,8 +282,8 @@ hyq_opt *hyq_spsa2_new(size_t nparams, const double *x0, const hyq_spsa2_options
     if (!s) return NULL;
     s->theta = (double *)xcalloc(n, sizeof(double)); s->pts = (double *)xcalloc(4 * n, sizeof(double));
     s->D = (double *)xcalloc(n, sizeof(double)); s->Dt = (double *)xcalloc(n, sizeof(double));
-    s->H = (double *)xcalloc(n * n, sizeof(double)); s->Hn = (double *)xcalloc(n * n, sizeof(double));
-    s->B = (double *)xcalloc(n * n, sizeof(double)); s->V = (double *)xcalloc(n * n, sizeof(double));
+    s->H = (double *)xcalloc2(n, n, sizeof(double)); s->Hn = (double *)xcalloc2(n, n, sizeof(double));
+    s->B = (double *)xcalloc2(n, n, sizeof(double)); s->V = (double *)xcalloc2(n, n, sizeof(double));
     s->lam = (double *)xcalloc(n, sizeof(double)); s->g = (double *)xcalloc(n, sizeof(double));
     s->w = (double *)xcalloc(n, sizeof(double)); s->step = (double *)xcalloc(n, sizeof(double));
     s->next = (double *)xcalloc(n, sizeof(double));
@@ -300,6 +313,7 @@ typedef struct {
     int                state, pc, lpc, has_best;
     double            *x, *U, *xs, *ld, *pt, *nd;
     double             fx, fs, fbefore, big, fext, fval, tt, lt, lf, zeps;
+    int                moved;  /* the last PW_LINE moved x (a strict decrease was found) */
     /* bracket */
     double             ax, bx, cx, fa, fb, fc, u, fu, ulim;
     /* Brent */
@@ -432,6 +446,7 @@ static int pw_line(pw_t *s) {
 #define PW_REQ()                                                                    \
     do {                                                                            \
         if (s->evals >= s->o.max_evals) { pw_fail(s, HYQ_OK, "done: max_evals reached"); goto pw_done; } \
+        if (!all_finite(s->pt, s->n)) { pw_fail(s, HYQ_OK, "done: requested point not finite (Trap #48)"); goto pw_done; } \
         s->pc = __LINE__; return HYQ_NEED_DATA;                                     \
         case __LINE__:;                                                             \
     } while (0)
@@ -441,7 +456,8 @@ static int pw_line(pw_t *s) {
     do {                                                                            \
         s->lpc = 0;                                                                 \
         while (pw_line(s)) PW_REQ();                                                \
-        if (s->lt != 0.0 && s->lf < s->fx) {                                        \
+        s->moved = s->lt != 0.0 && s->lf < s->fx;                                   \
+        if (s->moved) {                                                             \
             size_t jj_;                                                             \
             for (jj_ = 0; jj_ < s->n; ++jj_) s->x[jj_] += s->lt * s->ld[jj_];       \
             s->fx = s->lf;                                                          \
@@ -489,9 +505,12 @@ static int pw_run(pw_t *s) {
                 if (t < 0.0) {
                     memcpy(s->ld, s->nd, n * sizeof(double));
                     PW_LINE();
-                    if (s->lt != 0.0) for (j = 0; j < n; ++j) s->nd[j] *= s->lt;
-                    if (nrm2(s->nd, n) > 0.0) {
-                        memcpy(s->U + s->ibig * n, s->U + (n - 1) * n, n * sizeof(double));
+                    /* replace the direction of largest decrease only when the line search moved x: a flat
+                       Brent tie-break returns a tiny lt without moving, and lt * nd would degenerate the set */
+                    if (s->moved) for (j = 0; j < n; ++j) s->nd[j] *= s->lt;
+                    if (s->moved && nrm2(s->nd, n) > 0.0) {
+                        if (s->ibig != n - 1) /* memcpy with dst == src is UB (C99 7.21.2.1) */
+                            memcpy(s->U + s->ibig * n, s->U + (n - 1) * n, n * sizeof(double));
                         memcpy(s->U + (n - 1) * n, s->nd, n * sizeof(double));
                     }
                 }
@@ -582,7 +601,7 @@ hyq_opt *hyq_powell_new(size_t nparams, const double *x0, const hyq_powell_optio
     if (!isfinite(o.initial_step) || !(o.initial_step > 0.0)) return NULL;
     s = (pw_t *)calloc(1, sizeof(*s));
     if (!s) return NULL;
-    s->x = (double *)xcalloc(n, sizeof(double)); s->U = (double *)xcalloc(n * n, sizeof(double));
+    s->x = (double *)xcalloc(n, sizeof(double)); s->U = (double *)xcalloc2(n, n, sizeof(double));
     s->xs = (double *)xcalloc(n, sizeof(double)); s->ld = (double *)xcalloc(n, sizeof(double));
     s->pt = (double *)xcalloc(n, sizeof(double)); s->nd = (double *)xcalloc(n, sizeof(double));
     s->best_x = (double *)xcalloc(n, sizeof(double));
@@ -632,6 +651,7 @@ static void nm_sort(nm_t *s) { /* insertion sort of the n + 1 vertices by F (sta
 #define NM_REQ(NP)                                                                  \
     do {                                                                            \
         if (s->evals + (NP) > s->o.max_evals) { nm_fail(s, HYQ_OK, "done: max_evals reached"); goto nm_done; } \
+        if (!all_finite(s->pts, (size_t)(NP) * n)) { nm_fail(s, HYQ_OK, "done: requested vertex not finite (Trap #48)"); goto nm_done; } \
         s->npts = (NP); s->pc = __LINE__; return HYQ_NEED_DATA;                     \
         case __LINE__:;                                                             \
     } while (0)
@@ -673,7 +693,9 @@ static int nm_run(nm_t *s) {
             for (j = 0; j < n; ++j) {
                 double c = 0.0;
                 for (i = 0; i < n; ++i) c += s->X[i * n + j];
-                s->xc[j] = c / (double)n;
+                if (!isfinite(c)) for (c = 0.0, i = 0; i < n; ++i) c += s->X[i * n + j] / (double)n; /* sum overflowed */
+                else c /= (double)n;
+                s->xc[j] = c;
                 s->xr[j] = s->xc[j] + s->ra * (s->xc[j] - s->X[n * n + j]);
             }
             memcpy(s->pts, s->xr, n * sizeof(double));
@@ -695,19 +717,19 @@ static int nm_run(nm_t *s) {
             }
             if (s->fr < s->F[n - 1]) { memcpy(s->X + n * n, s->xr, n * sizeof(double)); s->F[n] = s->fr; continue; }
             if (s->fr < s->F[n]) { /* outside contraction */
-                for (j = 0; j < n; ++j) s->pts[j] = s->xc[j] + s->rg * (s->xr[j] - s->xc[j]);
+                for (j = 0; j < n; ++j) s->pts[j] = (1.0 - s->rg) * s->xc[j] + s->rg * s->xr[j]; /* convex: no overflow */
                 NM_REQ(1);
                 s->fk = s->vals[0];
                 if (s->fk <= s->fr) { memcpy(s->X + n * n, s->pts, n * sizeof(double)); s->F[n] = s->fk; continue; }
             } else {               /* inside contraction */
-                for (j = 0; j < n; ++j) s->pts[j] = s->xc[j] + s->rg * (s->X[n * n + j] - s->xc[j]);
+                for (j = 0; j < n; ++j) s->pts[j] = (1.0 - s->rg) * s->xc[j] + s->rg * s->X[n * n + j];
                 NM_REQ(1);
                 s->fk = s->vals[0];
                 if (s->fk < s->F[n]) { memcpy(s->X + n * n, s->pts, n * sizeof(double)); s->F[n] = s->fk; continue; }
             }
             /* shrink toward the best vertex: one batch of n points */
             for (i = 1; i <= n; ++i)
-                for (j = 0; j < n; ++j) s->pts[(i - 1) * n + j] = s->X[j] + s->rd * (s->X[i * n + j] - s->X[j]);
+                for (j = 0; j < n; ++j) s->pts[(i - 1) * n + j] = (1.0 - s->rd) * s->X[j] + s->rd * s->X[i * n + j];
             NM_REQ(n);
             memcpy(s->X + n, s->pts, n * n * sizeof(double));
             for (i = 0; i < n; ++i) s->F[i + 1] = s->vals[i];
@@ -802,9 +824,9 @@ hyq_opt *hyq_nelder_mead_new(size_t nparams, const double *x0, const hyq_nelder_
     if (!isfinite(o.initial_step) || o.initial_step < 0.0) return NULL;
     s = (nm_t *)calloc(1, sizeof(*s));
     if (!s) return NULL;
-    s->X = (double *)xcalloc((n + 1) * n, sizeof(double)); s->F = (double *)xcalloc(n + 1, sizeof(double));
+    s->X = (double *)xcalloc2(n + 1, n, sizeof(double)); s->F = (double *)xcalloc(n + 1, sizeof(double));
     s->xc = (double *)xcalloc(n, sizeof(double)); s->xr = (double *)xcalloc(n, sizeof(double));
-    s->xe = (double *)xcalloc(n, sizeof(double)); s->pts = (double *)xcalloc((n + 1) * n, sizeof(double));
+    s->xe = (double *)xcalloc(n, sizeof(double)); s->pts = (double *)xcalloc2(n + 1, n, sizeof(double));
     s->edge = (double *)xcalloc(n, sizeof(double)); s->tmp = (double *)xcalloc(2 * n + 1, sizeof(double));
     s->best_x = (double *)xcalloc(n, sizeof(double));
     if (!s->X || !s->F || !s->xc || !s->xr || !s->xe || !s->pts || !s->edge || !s->tmp || !s->best_x) {
@@ -814,6 +836,8 @@ hyq_opt *hyq_nelder_mead_new(size_t nparams, const double *x0, const hyq_nelder_
     memcpy(s->X, x0, n * sizeof(double));
     for (j = 0; j < n; ++j) {
         s->edge[j] = o.initial_step > 0.0 ? o.initial_step : (x0[j] != 0.0 ? 0.05 * x0[j] : 0.00025);
+        /* default step: a tiny or subnormal x0_j (0.05 x0_j lost to rounding) takes the zero-coordinate step */
+        if (o.initial_step == 0.0 && fabs(x0[j]) < 1.0 && x0[j] + s->edge[j] == x0[j]) s->edge[j] = 0.00025;
         if (!isfinite(x0[j] + s->edge[j]) || x0[j] + s->edge[j] == x0[j]) { nm_destroy(s); return NULL; }
     }
     if (n == 1) { s->ra = 1.0; s->rb = 2.0; s->rg = 0.5; s->rd = 0.5; }

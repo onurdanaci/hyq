@@ -107,7 +107,12 @@ typedef enum { HYQ_LS_STRONG_WOLFE = 0, HYQ_LS_ARMIJO = 1 } hyq_line_search;
  * ||P(x - g) - x||_inf <= grad_tol, when (f_old - f) <= ftol max(|f_old|, |f|, 1), on max_iters /
  * max_evals, or when no descent can be found (precision limit). Once phi is flat to rounding
  * (|phi - phi0| <= 1e-12 |phi0|) a trial is accepted on the Hager-Zhang approximate Wolfe conditions.
- * best() returns the current (accepted) iterate and its value. error() after HYQ_DONE reads
+ * Scale invariance (Trap #30): gradients are held internally times sig = 2^-e, an exact power of two
+ * fixed from max|g0| at the first tell, and each line search runs on (f(x + a d) - f(x)) sig, so an
+ * objective scaled by 1e-200 or 1e+200 follows the same path; the first (or reset) trial step is
+ * floored at 8 ulp(max|x|). A trial point that would not be finite stops the run (HYQ_DONE,
+ * "done: trial point not finite (Trap #48)") instead of being asked.
+ * best() returns the current (accepted) iterate and its raw told value. error() after HYQ_DONE reads
  * "done: <reason> (iters N, evals M)". */
 typedef struct {
     size_t        struct_size;
@@ -143,7 +148,11 @@ hyq_grad_opt *hyq_lbfgs_new(size_t nparams, const double *x0, const hyq_lbfgs_op
  * (x_j + h_j) - x_j. Variances propagate as Var(g_j) = (Var_+ + Var_-) / (h_+ + h_-)^2 (central;
  * = (Var_+ + Var_-)/(4 h^2) for symmetric steps) and (Var_+ + Var_0) / h^2 (forward).
  * nparams must equal the inner optimizer's dimension. owns_inner = 1 makes destroy() destroy inner
- * too; with 0 (default) the caller keeps ownership and must outlive the bridge. best() is inner's. */
+ * too; with 0 (default) the caller keeps ownership and must outlive the bridge. best() is inner's.
+ * A NULL return (invalid options, NULL or incomplete inner, allocation failure) NEVER
+ * destroys inner, whatever owns_inner says: the caller still owns it and must destroy it.
+ * An ask() error after inner handed over its request (non-finite x, a step that vanishes or overflows,
+ * an invalid request) is sticky: inner still holds that request, so later asks repeat the same error. */
 typedef enum { HYQ_FD_CENTRAL = 0, HYQ_FD_FORWARD = 1 } hyq_fd_mode;
 
 typedef struct {
