@@ -1,6 +1,6 @@
 # r024a strike report — qising core CPU (`QISING_ABI = 1`)
 
-Author: Claude Opus (Hitman). Code commit: `543c151`. Auditor: Carbon (`03_polemos`); this stage does not audit itself.
+Author: Claude Opus (Hitman). Code commits: `543c151` (original), then `5ff778e` + `2c28518` (fixes for Carbon's `FAIL` audit; see [Audit response](#audit-response-carbon-fail-at-543c151) below). Auditor: Carbon (`03_polemos`); this stage does not audit itself.
 
 ## What was delivered
 
@@ -18,7 +18,7 @@ Firewall: zero edits to `include/hyq/`, `core/`, `compile/`, `sim/`, `opt/`, `al
 
 ## Kill gates (brief §3) — measured
 
-All gates are in `ising/tests/test_ising_core.c`: **480 passed, 0 failed** on every host and build.
+All gates are in `ising/tests/test_ising_core.c`: **480 passed, 0 failed** at `543c151`, and **516 passed, 0 failed** at `2c28518` on every host and build.
 
 | # | Gate | Brief tolerance | Measured |
 |---|---|---|---|
@@ -31,8 +31,8 @@ All gates are in `ising/tests/test_ising_core.c`: **480 passed, 0 failed** on ev
 
 Extra gates beyond the brief:
 - native-HUBO `SAMPLE_DIST` TVD, spin 0.0088 and binary 0.0109 (250k reads);
-- power-of-two scale invariance (2^±600) for SA, TABU, SQA and QPBO;
-- full ABI misuse surface: struct_size, reserved, NaN, TABU in `SAMPLE_DIST`, CUDA/EXT/KRYLOV → `E_UNSUPPORTED`, and a 1e308+1e308 merge → `E_NUMERIC`.
+- power-of-two scale invariance (2^±600) for SA, TABU, SQA and QPBO. **Correction:** at `543c151` this held only for the instances tested; it did not cover subnormal or multi-scale models (Carbon BLOCKER-1/2). The general claim is made only from `2c28518` on, backed by the gates in the audit response;
+- full ABI misuse surface: struct_size, reserved, NaN, TABU in `SAMPLE_DIST`, CUDA/EXT/KRYLOV → `E_UNSUPPORTED`, and a 1e308+1e308 merge → `E_NUMERIC`. **Correction:** at `543c151` only the merge was guarded; energies, exports and samples that overflow could still return `QISING_OK` with ±Inf/NaN (BLOCKER-2). Fixed in `5ff778e`.
 
 ## Fleet runs (dispatched at `543c151`)
 
@@ -73,3 +73,45 @@ Three survivors led to new tests that now kill them:
 - Bitwise identity is claimed within a host across thread counts, not across hosts: digests differ between macOS libm and glibc libm.
 - No ALICE/DelftBlue runs (not required by the brief). No performance or throughput gates; timings are wall-clock for the full suite only.
 - No 32-bit or Windows builds. The struct layouts are asserted for LP64 only.
+
+## Audit response (Carbon `FAIL` at `543c151`)
+
+Carbon's [audit](../../03_polemos/output/audit.md) reported 2 BLOCKER, 1 MEDIUM and 1 NON-BLOCKING finding. All four are fixed. The new tests were also run against the old `543c151` library: **16 checks fail there**, reproducing every finding (399 multi-scale persistency violations, NaN/Inf energies, `fx = 1 1` on Carbon's subnormal instance).
+
+| Finding | Fix (`ising/src/…`) | Regression gate (`tests/test_ising_core.c`, `test_audit_r024a`) |
+|---|---|---|
+| **BLOCKER-1** QPBO persistency on subnormal / multi-scale models | `presolve_qpbo.cpp`: capacities scaled by `frexp`/`ldexp` (exact, no `1/M`). Each arc gets its own threshold, 64·ε·cap. Arcs with 0 < rs ≤ threshold are "dust" and are handled conservatively. Strong stage: fix `+` only if lit⁺ ∈ R (dust closed) and lit⁻ ∉ R′ (dust open). Weak (SCC) stage: stands down if dust lies among the free literals, or **if any free literal is in R′** (`2c28518`). | Carbon's subnormal instance; 150 integer models at 2^-1070 must give QPBO output identical to the unscaled model; Carbon's multi-scale instance; 400 models with a 2^50 field (0 violations); a 4000-model multi-scale battery (weights 2^0..2^69 plus exact-cancellation multiples); two hard-coded dust instances. |
+| **BLOCKER-2** silent ±Inf/NaN with `QISING_OK`; subnormal β = NaN | `qising_internal.hpp`: `KSum` is sticky on overflow. `bqm_hubo.cpp`: energies are summed in 2^-e units and rescaled; `eval_energy` (BQM and HUBO) and `export_qubo` (including 4J) return `E_NUMERIC`. `samplers_cpu.cpp`: models run on 2^-e-scaled copies (β·2^e, Γ·2^-e). β is clamped to `DBL_MAX`, and the ladder uses log space when the β ratio overflows. Read-out energies that are not finite return `E_NUMERIC` (BQM and native HUBO). | 1e308 BQM: E(+,+) → `E_NUMERIC`, E(−,−) = −1e308 exactly, export → `E_NUMERIC`, SA optimum −1e308. 1e308 HUBO; a 0.6e308 4-cycle (only 4J overflows); −inf optimum on BQM, HUBO and HUBO `SAMPLE_DIST` → `E_NUMERIC`. SA, TABU and SQA at 2^-1070 give identical samples and the exact optimum. The 1e-200..1e200 ladder still anneals, and its top β stays finite (a 2^-1000 gap stays thermal: 140 < count at min < 260 of 400; the mutant gives 400/400). SQA `SAMPLE_DIST` chain is identical under H·2^-40, β·2^40, Γ·2^-40. |
+| **MEDIUM-1** TABU/SQA comparisons include `offset_E0` | TABU and SQA compare offset-free energies in model units. | TABU samples are bitwise identical at offset 1e17; SQA (Γ_end = 0.8, polish off) is bitwise identical at offset 1e20. |
+| **NON-BLOCKING-1** CMake `nm` check never failed; overstated claims | The laptop-01 run command now counts extra symbols and fails unless the count is zero: `X=$(nm -D --defined-only … \| awk 'NF>=3' \| grep -v ' qising_' \| grep -v QISING_1 \| wc -l); [ $X -eq 0 ]`. It prints `extra-symbols=0`. The 2^±600 and 1e308 claims above are corrected in place. | — |
+
+**A second defect, found during this response.** The first fix push (`5ff778e`) passed on both Macs but **failed on laptop-01**: the [failed run](../../../../../runs/20261227T104209Z-laptop-01-qising-fix-laptop01/CONTEXT.md) found 1 violation in the new multi-scale battery. Apple clang on arm64 contracts a·b+c into FMA, so the two platforms generate and round differently. Probing with more seeds on Air also found the bug: an ordinary O(1)-weight model with dust only on S/T arcs. Its trace:
+- The strong stage correctly left all 8 spins undecided.
+- The SCC stage then fixed all 8 spins to the **anti**-ground state (−40.38 vs −50.38). It ignored dust arcs touching S/T, and SCC assignment is valid only when the free literals are cut off from S.
+
+`2c28518` adds the R′ guard and hard-codes the instance as a regression. Result: 0 violations in 360k multi-scale models (9 seeds) on Air and 160k on laptop-01, plus 40k in the earlier stress harness. Fixed totals drop by 0.17–0.19% vs `5ff778e` (3 seeds × 40k).
+
+### Fleet runs at `2c28518` (fixes)
+
+| Run | Host / toolchain | Steps | Result |
+|---|---|---|---|
+| [air](../../../../../runs/20261227T104820Z-local-qising-fix2-air/CONTEXT.md) | Air, Apple clang (working tree; also builds the uncommitted r024b sources, hence 40 exports + `test_ising_solvers`) | clean, test, test-ubsan, root `qising-header-check` | pass: core 516/0, digest `21208e56de9a7947` |
+| [laptop-01](../../../../../runs/20261227T104820Z-laptop-01-qising-fix2-laptop01/CONTEXT.md) | gcc 11.4 + OpenMP | clean, test, test-ubsan, test-asan (+LSan), CMake build + test + **negated** `nm -D` check | pass: 516/0 in all four builds, `extra-symbols=0`, digest `cbb42c61b8d5cefd` |
+| [laptop-02](../../../../../runs/20261227T104820Z-laptop-02-qising-fix2-laptop02/CONTEXT.md) | Apple clang 21 | clean, test, test-asan | pass: 516/0, digest `21208e56de9a7947` |
+
+Per-host digests are unchanged from `543c151`. The fixes leave every integer-scale test instance bitwise identical.
+
+### Mutation testing of the fixes (scratch harness)
+
+The original battery was re-run, with patterns updated where the code had moved: all original mutants are still killed except `qpbo_no_sym`, the documented equivalent survivor. There are also 19 new mutants on the fix code:
+
+| Result | Mutants |
+|---|---|
+| Killed | `ksum` → `energy_unscaled`; `model_unscaled`, `beta_unscaled`, `gamma_unscaled`, `tabu_offset`, `ladder_nolog`, `qpbo_global_thr`, `scaled_inv` (1/2^e instead of ldexp), `export_noguard`, `sample_noguard_bqm`, `sample_noguard_hubo`, `weak_no_rprime`, `energy_no_offset` |
+| Survived: conservative margin | `dust_strong` (R′ := R) fixes ~0.4% more variables and shows 0 violations in 40k multi-scale models, so dust-open reachability is a safety margin with no witness instance. `dust_weak` (drop the dust-among-free stand-down) shows 0 violations in 360k once the R′ guard is in place; it is kept as defence in depth. |
+| Survived: equivalent at the ABI | `ksum_nonsticky`: a non-sticky sum yields NaN instead of ±Inf, and both are non-finite and map to `E_NUMERIC`. |
+
+### Still NOT tested (added)
+
+- QPBO safety on multi-scale models is shown by randomized brute force (n ≤ 11) and by the hard-coded instances, not proven. The dust threshold of 64·ε·cap is a bound per augmentation count that is assumed, not derived.
+- Exact-arithmetic max flow is not implemented. When dust leaves the residual order uncertain, the presolve gives up fixings instead.
