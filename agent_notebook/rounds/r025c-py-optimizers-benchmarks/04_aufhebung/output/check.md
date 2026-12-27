@@ -1,0 +1,1 @@
+pass: r025c closed (PASS 0/0/0) — py/hyq/optimizers.py, test_optimizers (153/0 CPU, 169/0 CUDA), and equal-budget vqa_optimizer_shootout.py verified across 3 hosts (13 py suites each). Frozen HYQ_ABI=3 untouched; 38/39 rounds done.
