@@ -1,4 +1,4 @@
-# glossary — hyq Symbol & API Reference (`HYQ_ABI = 3`)
+# glossary — hyq (`HYQ_ABI = 3`) & sibling `qising` (`QISING_ABI = 1`) Symbol Reference
 
 One job: provide concise, source-verified reference cards covering every frozen C99 ABI symbol, compiler/wrapper helper, simulator, optimizer, algorithm, public Python binding, example program, and acceptance gate.
 
@@ -6,8 +6,9 @@ One job: provide concise, source-verified reference cards covering every frozen 
 - C99 ABI headers: [core.h](../include/hyq/core.h), [device.h](../include/hyq/device.h), [compile.h](../include/hyq/compile.h), [sim.h](../include/hyq/sim.h), [gpu.h](../include/hyq/gpu.h), [opt.h](../include/hyq/opt.h), [alg.h](../include/hyq/alg.h), [cal.h](../include/hyq/cal.h), [qaoa.h](../include/hyq/qaoa.h), [shadows.h](../include/hyq/shadows.h), [primitives.h](../include/hyq/primitives.h), [ansatz.h](../include/hyq/ansatz.h), [excited.h](../include/hyq/excited.h), [adaptive.h](../include/hyq/adaptive.h)
 - Python bindings: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [primitives.py](../py/hyq/primitives.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [providers/__init__.py](../py/hyq/providers/__init__.py)
 - Examples & acceptance: [examples/CONTEXT.md](../examples/CONTEXT.md), [acceptance/CONTEXT.md](../acceptance/CONTEXT.md), [run_acceptance.py](../acceptance/run_acceptance.py)
+- Sibling `qising` track (`QISING_ABI = 1`): [include/qising/core.h](../include/qising/core.h), [include/qising/solvers.h](../include/qising/solvers.h), [py/qising/__init__.py](../py/qising/__init__.py)
 
-Do NOT load: all 8 glossary cards simultaneously unless auditing the entire ABI; load only the card needed for your current task to stay well under the `< 8,000`-token ICM context budget.
+Do NOT load: all 9 glossary cards simultaneously unless auditing the entire ABI; load only the card needed for your current task to stay well under the `< 8,000`-token ICM context budget.
 
 ## Routing Table
 
@@ -21,6 +22,7 @@ Do NOT load: all 8 glossary cards simultaneously unless auditing the entire ABI;
 | [cal.md](cal.md) | `cal` parser, 4 auto-detected formats, 2-file cache, pre-fused noisy-gate tables, `CalBundle` / `CalHardware` | [cal.h](../include/hyq/cal.h), [cal.py](../py/hyq/cal.py) | [wiki/03](../wiki/03-noise-physics-and-cp.md), [4.1](../wiki/jupyter_tutorials/01_vqe_h2o_8q_np_fabric.ipynb) |
 | [python-api.md](python-api.md) | Public `py/hyq` classes (`QAOA`, `GpuNoiselessSim`, `ShadowData`, `OwnedCircuit`, `FeatureMap`, `QKernelExt`, `QSE`, `NOQKD`, `VQD`, `SSVQE`, `QNG`, `VarQITE`, `ShadowAdapt`) and `py/hyq/providers/` (`CloudQpuAdapter`, `JobManifest`, `CostEstimator`, `WarmStartPipeline`, `MockCloudTransport`) | [py/hyq/](../py/hyq/) | [wiki/01](../wiki/01-architecture-and-abi.md), [wiki/08](../wiki/08-gpu-acceleration-and-benchmarks.md), [wiki/09](../wiki/09-shadows-hadamard-ansatz-library.md), [wiki/10](../wiki/10-cloud-qpu-orchestration-blueprint.md), [wiki/11](../wiki/11-excited-states-varqite-and-shadow-adapt.md) |
 | [examples-acceptance.md](examples-acceptance.md) | All `examples/` callers, tutorials `4.1`–`4.12`, and the `acceptance/run_acceptance.py` benchmark/gate suite (`A1`, `A2`, `A4`) | [examples/](../examples/), [acceptance/run_acceptance.py](../acceptance/run_acceptance.py) | [wiki/07](../wiki/07-honesty-and-reproducibility.md), [4.1](../wiki/jupyter_tutorials/01_vqe_h2o_8q_np_fabric.ipynb)–[4.12](../wiki/jupyter_tutorials/12_excited_states_varqite_shadow_adapt.ipynb) |
+| [ising.md](ising.md) | Sibling `qising` (`QISING_ABI = 1`, zero `hyq` coupling): status codes, flags, enums, LP64 structs, all 43 `qising_*` C exports, `py/qising/` & `py/qising/providers/` | [include/qising/core.h](../include/qising/core.h), [include/qising/solvers.h](../include/qising/solvers.h), [py/qising/__init__.py](../py/qising/__init__.py) | [wiki/12](../wiki/12-ising-qubo-hubo-and-dwave-annealing.md), [jupyter_tutorials/](../wiki/jupyter_tutorials/CONTEXT.md) (`4.13`–`4.14`) |
 
 ## Check
 Every relative link resolves to an existing file, every symbol matches its declared header/source verbatim, and each card stays concise for targeted `< 8,000`-token loading.

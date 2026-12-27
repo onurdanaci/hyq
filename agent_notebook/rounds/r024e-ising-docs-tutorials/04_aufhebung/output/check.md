@@ -1,0 +1,1 @@
+pass: r024e closed (PASS 0/0/0) — Phase 14 complete (35/35 rounds done). Zero edits to frozen HYQ_ABI=3, libhyq, or qising library code. All checks green; samplers_cpu.cpp homogeneous-ring ergodicity logged as post-Phase-14 backlog.

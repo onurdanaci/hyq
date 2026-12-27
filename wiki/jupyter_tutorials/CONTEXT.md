@@ -1,8 +1,8 @@
-# Jupyter Tutorials — `r018` + `r019` + `r022c` + `r023d` Hands-On Series (`4.1`–`4.12`)
+# Jupyter Tutorials — `r018` + `r019` + `r022c` + `r023d` + `r024e` Hands-On Series (`4.1`–`4.14`)
 
-This folder holds the **`r018` + `r019` + `r022c` + `r023d` hands-on tutorial series (`4.1`–`4.12`)**, designed for undergraduates and researchers running `hyq` algorithms end-to-end across noiseless, noisy, mitigated, and cloud-adapter backends.
+This folder holds the **`r018` + `r019` + `r022c` + `r023d` + `r024e` hands-on tutorial series (`4.1`–`4.14`)**, designed for undergraduates and researchers running `hyq` algorithms (`4.1`–`4.12`) and the standalone sibling `qising` Ising/QUBO/HUBO/D-Wave track (`4.13`–`4.14`, `QISING_ABI = 1`, zero `hyq` coupling) end-to-end.
 
-> **Status:** **All 12 of 12 tutorials (`4.1`–`4.12`) + `_tutorial_utils.py` are executed and verified** (`4.1`–`4.10` Carbon `PASS` / live RTX 3050 Ti + Air CPU; `4.11` & `4.12` verified live on RTX 3050 Ti + Air CPU). Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
+> **Status:** **14 of 14 tutorials (`4.1`–`4.14`) + `_tutorial_utils.py`** (`4.1`–`4.10` Carbon `PASS` / live RTX 3050 Ti + Air CPU; `4.11`–`4.14` verified live on RTX 3050 Ti + Air CPU, with `4.13`–`4.14` covering the standalone sibling `qising` track). Read the companion concept chapters in the parent [wiki](../CONTEXT.md) first.
 
 ## Inputs
 
@@ -15,7 +15,7 @@ This folder holds the **`r018` + `r019` + `r022c` + `r023d` hands-on tutorial se
 - [Scientific Honesty & Benchmark Control Rules](../../_shared/honesty-rules.md)
 - [Known Traps Ledger](../../_shared/traps.md)
 
-## Tutorial Series (`r018` + `r019` + `r022c` + `r023d`)
+## Tutorial Series (`r018` + `r019` + `r022c` + `r023d` + `r024e`)
 
 | ID | File / Status | Qubits | Primary Concepts Covered |
 |---|---|---|---|
@@ -32,6 +32,8 @@ This folder holds the **`r018` + `r019` + `r022c` + `r023d` hands-on tutorial se
 | `4.10` | [`10_cpu_vs_gpu_fair_benchmark.ipynb`](10_cpu_vs_gpu_fair_benchmark.ipynb) (**live RTX 3050 Ti + Air CPU**) | 4Q–24Q | Brutally fair CPU vs. GPU benchmark: `1T` `NATIVE_SV` disclosure + `~1T→16T` band, cold vs. warm (median of 5), `max \|G-C\| = 3.97e-15`, live RTX 3050 Ti vs. 16T CPU (`SV 22Q 126.9×`, `PTM 12Q 3.99×`, `SO 11Q 3.07×`, `TRAJ 18Q 2.38×`, `VQE 5.8×`), empirical crossovers (`SV ~8Q`, `TRAJ ~15–16Q`), `fold=5/fold=1` (`1.035×`), VRAM / `HYQ_E_MEMORY` envelope |
 | `4.11` | [`11_cloud_qpu_warmstart_and_resume.ipynb`](11_cloud_qpu_warmstart_and_resume.ipynb) (**live RTX 3050 Ti + Air CPU**) | 3Q–4Q | `r023a` cloud QPU workflow (`hyq.providers` stdlib-only check, `1.05 s`): `WarmStartPipeline` 4Q TFIM `VQE` (`SUPEROP_2N`, `281` local evals -> `2` `AVERAGES` verify submits, `gap +0.22322 ± 0.02114`, `MITIGATED`, `qpu_equivalent=True`) + `shadow_collect` (`240×16`, `gap +0.03949 ± 0.24226`); 10-item crash-at-call-17 resume for SQLite WAL & atomic JSON `JobManifest` (`submit_count == 10/10`, `0` duplicates, `max \|Δ\| = 0.00e+00`); `mitigation_owner` & `shots=0` (`HYQ_E_ARG`), layout `(3,1,4,0)` `slice_physical_readout` + `ReadoutFix` (`raw 0.2888 → naive 0.2595 → sliced 0.0115`), `emit_qasm3(delay_mode="dt", include_measurements=False)`, pre-flight `HYQ_E_BUDGET` (`submits=0`, `\$0` spent) |
 | `4.12` | [`12_excited_states_varqite_shadow_adapt.ipynb`](12_excited_states_varqite_shadow_adapt.ipynb) (**live RTX 3050 Ti + Air CPU**) | 2Q–4Q | `r023b`+`r023c` showcase (`2.79 s`): excited states (`QSE` exact `cond_s=4.09` & `8k/grp` `qpu_equivalent=True`, `NO-QKD` `rank=4`, `VQD` `adjoint`/`destructive_swap`/`swap_test` `max_overlap <= 5.67e-06`, `SSVQE`); `VarQITE` (`dtau=0.01`, `max \|dE\|=6.87e-04`, `max infidelity=2.28e-06`) & `QNG` (`block_diag`, `E-E0=6.03e-08 @ 651` circ vs. GD `5.49e-01`, SPSA `5.98e-01`); `ShadowAdapt` (`err=5.14e-03`, `7` `HYQ_COUNTS` reqs of `3000` items vs. exact `1.43e-03` & random-pool `6.52e-02`) |
+| `4.13` | [`13_ising_qubo_hubo_boltzmann_dwave.ipynb`](13_ising_qubo_hubo_boltzmann_dwave.ipynb) (**live RTX 3050 Ti + Air CPU**) | 6–160 spins | `r024e` standalone `qising` (`QISING_ABI = 1`, `'hyq' not in sys.modules`, `2.38 s`): QUBO↔Ising exact parity (`max \|ΔE\| = 0.000e+00`), cubic HUBO ($N=6$, `-9.4000`, Rosenberg `n_aux=3`, `3.553e-15`), QPBO presolve (`16/16` FM vs `0/15` AFM), Boltzmann `SAMPLE_DIST` (`CPU_SA` TVD `0.0204`, `KL=0.0030`), 6Q TFIM `CPU_SQA_PIMC` ($P=48$, TVD `0.0223`/`0.0212`/`0.0265` vs SA control `0.0184`/`0.0608`/`0.2301`), live RTX 3050 Ti (`CUDA_PT` TVD `0.0260`; $N=160$ Max-Cut `681.88` on `CPU_SA`/`CUDA_BSB`/`CUDA_DSB`/`CUDA_PT` vs random `479.58`, `FLAG_FP32_DYNAMICS`), defective `Zephyr(3,4)` $K_8$ embedding cache (`1` call / `2` hits, `13` phys qubits, `cbf=0.0000`, `EXT_PHYSICAL_QPU -26.1462 == exact_GS`) |
+| `4.14` | [`14_ising_linear_systems_l0_lns.ipynb`](14_ising_linear_systems_l0_lns.ipynb) (**live RTX 3050 Ti + Air CPU**) | 25–120 spins | `r024e` standalone `qising` (`QISING_ABI = 1`, `'hyq' not in sys.modules`, `6.08 s`): `BALANCED_BINARY` vs `EQUAL_WEIGHT` & `topology_hash` invariance (`100` spins, `790` couplers); $5\times 5$ 2D Poisson SPD (`CPU_SA` `B=4/6` `9.049e-07`/`4.876e-11`, `flags=0` vs `REF_KRYLOV_FP64` `NONE`/`JACOBI`/`IC0`, `FLAG_IC0_SHIFTED` demo, Trap `#2` random-spin margin `5.67e+05x`/`1.05e+10x`); $24\times 8$ General LS (`9.090e-11`); live RTX 3050 Ti `CUDA_BSB`/`CUDA_DSB` explicit vs `factored_cuda_sb` parity (`BSB 6.192e-10` in `0.1651s→0.0850s`, `DSB 5.505e-05` in `0.0959s→0.0803s`, `flags=0x10`) + `use_line_search` (`0x80`) ablation; Binary/$L_0$ CS (`14x18`, $k=4$, exact `1.689e-16`) + banded QPBO (`12/12` fixed); `LNS` $N=120$ spin glass (`-205.2802` vs global SA `-215.7168`, random `-50.6798`) & $N=40$ 1D chain exact DP (`max \|diff\|=0.00e+00`) |
 
 ## Unified 8-Arm ZNE / DD / Twirl Ablation Matrix
 
