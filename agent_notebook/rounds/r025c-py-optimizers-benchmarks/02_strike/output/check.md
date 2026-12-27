@@ -1,22 +1,14 @@
-pass: r025c strike, at `d9e48c4`. All 4 kill gates pass on Air, laptop-01 (RTX 3050 Ti, CUDA) and laptop-02. Stdlib-only `py/hyq`, `HYQ_ABI = 3` untouched, and zero edits to `opt/`, `alg/`, the frozen headers, `qising` or the dirty `.gitkeep`s.
+pass: r025c RE-STRIKE for Carbon AUDIT #1 (`d9e48c4`, FAIL 1 / 2 / 3), at `fd54587`. All 13 Python suites pass on Air, laptop-02 and laptop-01 (CUDA). `test_optimizers` is 153/0, and 169/0 with the GPU checks. Stdlib-only `py/hyq`; `HYQ_ABI = 3`, `opt/`, `alg/`, the frozen headers, `qising` and the dirty `.gitkeep`s untouched; banned words: 0.
 
-1. **ABI / Trap #38 / #47:** `_layout_check()` at import compares 15 structs. Strict parsing refuses bool-as-int, negative or oversized uint64, NaN / Inf, length mismatches and Trap #52 parameters. `owns_*` fields are not settable from Python. Borrow / UAF tests cover `FDGradOpt`, `PSROpt`, `GradVQE` and `QNSPSA`: a closed dependency makes the run raise `ValueError` (no use-after-free).
-2. **C vs Python loop:** `hyq.run` and `hyq.run_python_loop` are bitwise identical in 15 cases across Adam, LBFGS, SPSA2, Powell, NelderMead, PSROpt, RotosolveOpt, QNSPSA and GradVQE (sampled variants included).
-3. **Matrix:** VQE, QAOA, VQD, SSVQE, ShadowAdapt, GradVQE and QNSPSA on RefStatevector, NoiselessSim and NoisySim (Air, laptop-02), plus GpuNoiselessSim and GpuNoisySim (laptop-01).
-   - Noiseless: ≤ 2.1e-10 vs exact (QNSPSA 8.6e-5, tolerance 1e-3).
-   - Noisy: finite and ≥ E0.
-   - GPU vs CPU: worst 2.5e-14 noiseless, 4.7e-9 noisy.
-   - `test_optimizers`: 147/0 on laptop-01, 131/0 on Air and laptop-02.
-4. **Regressions:** all 13 Python suites pass on all 3 hosts. `check_boundaries` is clean. `links` is 0 broken on Air; each laptop reports 1, `blueprint.md`'s Air-only absolute path, which is not mine.
+- **B1:** the shootout has a random-control arm (one untrained CMA-ES generation) and an E(x0) row, and prints units, 2Q gates and flags with `qpu_equivalent` (also in the JSON).
+- **M1:** equal circuit budgets per arm, from the measured circuits per energy; circuits ≤ budget is asserted.
+- **M2:** `gate_positive` (22 checks) covers `eval_psr_gradient`, `eval_fubini_study` (3 metrics × 3 overlaps), AMSGrad, SGD momentum / Nesterov, box-feasible L-BFGS-B, and `_borrowers == 0` after failed constructors.
+- **Coupling:** Python regressions for r025b B1 (`GradVQE` with `track_value=False`) and B2 (Rotosolve on the Givens fabric), on a library with both r025b re-strikes.
+- **N1–N3:** docstrings; str / bytes / bytearray / memoryview refused; CLI validation, sanity asserts, README / CONTEXT registration.
+- **Results:** exact 10-qubit shootout, every trained arm ≤ 0.48 above E0 vs 5.56 for the random control (best: PSR + L-BFGS, 2.27e−2). Sampled 6-qubit, 256 shots, 600 circuits: only Powell, Rotosolve, SPSA and PSR + L-BFGS clearly beat the random control; FD + L-BFGS ends above E(x0). Disclosed in strike-report.md.
+- **Runs:**
+  - `20261227T231529Z-laptop-01-py-opt3-laptop01`
+  - `20261227T231531Z-laptop-02-py-opt3-laptop02`
+  - `20261227T231533Z-local-py-opt3-air`
 
-- **Shootout** (10-qubit TFIM, P = 50, about 4000 circuits): PSR + L-BFGS is best (2.27e-2), then Rotosolve and COBYLA.
-- **Disclosed in strike-report.md:**
-  - The first fleet attempt failed on two of my bugs (GPU parity `KeyError`; COBYLA's parameter cap hit by the default bond count), fixed in `d9e48c4`. Its records were deleted and are quoted in the report.
-  - GPU / CPU and gcc / clang trajectory divergence in SPSA2, QN-SPSA and COBYLA.
-  - Under-budgeted GradVQE Adam in the shootout.
-  - Simulators only; the noisy columns are checked against the variational bound only.
-
-**Runs:**
-- `20261227T210215Z-laptop-01-py-opt2-laptop01`
-- `20261227T210217Z-laptop-02-py-opt2-laptop02`
-- `20261227T210219Z-local-py-opt2-air`
+Ready for RE-AUDIT #1.

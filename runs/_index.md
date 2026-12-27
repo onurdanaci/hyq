@@ -373,3 +373,6 @@
 - [20261227T225603Z-laptop-01-grad3-laptop01](20261227T225603Z-laptop-01-grad3-laptop01/CONTEXT.md) - laptop-01 (r025b-alg-psr-qnspsa-rotosolve): grad3-laptop01 [1066.272s] (pass)
 - [20261227T225605Z-laptop-02-grad3-laptop02](20261227T225605Z-laptop-02-grad3-laptop02/CONTEXT.md) - laptop-02 (r025b-alg-psr-qnspsa-rotosolve): grad3-laptop02 [654.035s] (pass)
 - [20261227T225607Z-local-grad3-air](20261227T225607Z-local-grad3-air/CONTEXT.md) - local (r025b-alg-psr-qnspsa-rotosolve): grad3-air [658.21s] (pass)
+- [20261227T231529Z-laptop-01-py-opt3-laptop01](20261227T231529Z-laptop-01-py-opt3-laptop01/CONTEXT.md) - laptop-01 (r025c-py-optimizers-benchmarks): py-opt3-laptop01 [183.327s] (pass)
+- [20261227T231531Z-laptop-02-py-opt3-laptop02](20261227T231531Z-laptop-02-py-opt3-laptop02/CONTEXT.md) - laptop-02 (r025c-py-optimizers-benchmarks): py-opt3-laptop02 [48.964s] (pass)
+- [20261227T231533Z-local-py-opt3-air](20261227T231533Z-local-py-opt3-air/CONTEXT.md) - local (r025c-py-optimizers-benchmarks): py-opt3-air [58.289s] (pass)

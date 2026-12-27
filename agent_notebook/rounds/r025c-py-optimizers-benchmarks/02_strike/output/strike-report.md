@@ -163,3 +163,64 @@ The first 3-host run at `d4c2b6f` failed. Two defects in my code caused it, both
 - **Library change after the fleet:** the r025a RE-STRIKE #2 (`00ddf3f`) changed L-BFGS-B's first step. After it, `test_optimizers` is 147/0 on laptop-01, rebuilt with `make all` at `00ddf3f`. My first Air figure here ran on a stale dylib, because `make lib` does not rebuild it. Air is 131/0 on a real rebuild at `c8c4c42`. None of these Python gates uses bounds, so their numbers are unchanged.
 - **Future change:** the r025b re-strike (Carbon AUDIT #1, pending) will change Rotosolve with R ≥ 2 and `GradVQE`. I will re-run this round's Python suites with it.
 - **Overflow guards:** the r025a M3 overflow guards are not reachable on a 64-bit `size_t`.
+
+## RE-STRIKE for Carbon AUDIT #1 (FAIL 1 / 2 / 3 on `d9e48c4`), at `fd54587`
+
+| Finding | Fix |
+|---|---|
+| B1 | The shootout's first arm is a **random control (untrained)**: one CMA-ES generation of u samples with σ0 = π around x0, keeping the best. It needs no update rule, so any trained arm must beat it to count. An **E(x0)** row gives the untrained start (`eval_psr_gradient(...).value`). Every row now prints units, circuits, shots, 2Q gates and the backend flags with `qpu_equivalent`; the JSON gains `circuits_per_energy`, `E_x0` and, per backend, `two_qubit_gates`, `flags`, `flag_names`, `qpu_equivalent`. |
+| M1 | Equal budgets. Circuits per energy (`c_per_e`) is measured with VQE + Powell(max_evals = 1). Evaluation arms get `budget // c_per_e − 1` evaluations. Step arms get the largest step count whose circuit cost fits, from a linear model probed at 1 and 2 steps. Each arm's circuits are asserted ≤ budget. |
+| M2 | New `gate_positive` in `test_optimizers.py` (22 checks). It covers `eval_psr_gradient` (exact vs central FD, max error 6.9e−11; 4096 shots within 6σ, worst 2.57σ), `eval_fubini_study` (diag / block_diag / full × adjoint / destructive_swap / swap_test, all within 3e−16 of FULL, symmetric, PSD, g₀₀ = 1/4), AMSGrad (convergence, and `amsgrad=` → TypeError), SGD with momentum and with Nesterov, L-BFGS-B on a box with the minimizer outside it (every asked point feasible, ends at the clipped point), and `_borrowers == 0` after failed `PSROpt` / `GradVQE` constructors. |
+| Coupling | Two Python regressions for r025b: `GradVQE(Adam(track_value=False))` reports E = ⟨H⟩(best) with error 0 and an empty value trajectory (B1); `RotosolveOpt` on `np_fabric(4, "givens")` (R = 2) leaves no 64-point coordinate scan better than its result (B2). |
+| N1 | Docstrings. `QNSPSA.trajectory()` records the gradient-pair mean (E₊ + E₋)/2 at every step, blocked steps included. `GradVQE.trajectory()` records every value-bearing request and is empty when the optimizer asks for no values. VQD's `rotosolve` also rejects incommensurate ansatze (Trap #52). |
+| N2 | `str`, `bytes`, `bytearray` and `memoryview` are refused with TypeError in parameter vectors, bounds and `GradOpt.tell` gradients. Before, `b"ab"` was accepted as `[97, 98]`. |
+| N3 | Shootout CLI validation (qubits 2..20, budget ≥ 1, shots ≥ 0, bonds ≥ 0); sanity asserts (finite energies, circuits ≤ budget, the variational bound when shots = 0, the random control present); a row in `examples/README.md` and a bullet in `examples/CONTEXT.md`. |
+
+**`test_optimizers`:** 153/0 on Air and laptop-02, and 169/0 on laptop-01, where the CUDA build adds the GPU checks. All 13 Python suites pass on all 3 hosts. The library includes the r025b re-strikes (`c8c4c42`, `274e4fb`), which resolves the "Future change" item above.
+
+### Shootout, exact (10-qubit TFIM, P = 50, budget 4000 circuits; Air, E − E0)
+
+| Arm | E − E0 | Circuits |
+|---|---|---|
+| E(x0), untrained start | 18.63 | (reference) |
+| random control | 5.56 | 3999 |
+| PSR + L-BFGS / FD + L-BFGS | 2.27e−2 | 3939 |
+| Rotosolve | 2.49e−2 | 4000 |
+| COBYLA | 2.87e−2 | 3999 |
+| Nelder-Mead / SPSA / Powell | 3.5e−2 to 4.3e−2 | 3999–4000 |
+| SPSA2 | 7.58e−2 | 3997 |
+| PSR + Adam / QN-SPSA / GradVQE Adam | 0.43 / 0.44 / 0.48 | 3939 / 3997 / 3959 |
+
+Every trained arm beats the random control by two orders of magnitude when exact.
+
+### Shootout, sampled (6-qubit TFIM, P = 30, budget 600 circuits, 256 shots per group; Air, E − E0)
+
+| Arm | E − E0 | Circuits |
+|---|---|---|
+| E(x0), untrained start | 8.79 | (reference) |
+| random control | 3.11 | 598 |
+| Powell / Rotosolve / SPSA | 0.22 / 0.32 / 0.49 | 600 / 596 / 598 |
+| PSR + L-BFGS | 1.41 | 488 |
+| Nelder-Mead / QN-SPSA / COBYLA | 2.32 / 2.80 / 3.02 | 600 / 594 / 600 |
+| SPSA2 / PSR + Adam / GradVQE Adam | 3.49 / 4.13 / 4.15 | 594 / 488 / 512 |
+| FD + L-BFGS | 8.95 | 490 |
+
+At 600 circuits with 256 shots, **only Powell, Rotosolve, SPSA and PSR + L-BFGS clearly beat the random control.** COBYLA and QN-SPSA are within noise of it; SPSA2, PSR + Adam and GradVQE Adam end worse than it; FD + L-BFGS ends above E(x0) (finite differences on 256-shot energies). This is one problem, one seed and a small budget: a ranking at this budget, not a verdict on the methods.
+
+### Fleet runs (all pass, at `fd54587`)
+
+| Run | Host | Notes |
+|---|---|---|
+| `20261227T231529Z-laptop-01-py-opt3-laptop01` | Ubuntu, gcc, CUDA 3050 Ti | 13 suites, `test_optimizers` 169/0; GPU idle (0 %) before the shootouts. |
+| `20261227T231531Z-laptop-02-py-opt3-laptop02` | Apple clang, py 3.9, no numpy | 13 suites, 153/0; the shootouts print raw E (8.08 at x0 = 18.63 − 10.55, matching Air). |
+| `20261227T231533Z-local-py-opt3-air` | Apple clang, py 3.12 | 13 suites, 153/0; links 0 broken. |
+
+Each record's `step-logs.md` lists all 13 suite results, which the shared `step()` filter partly hides. Bounds are clean on all hosts. Links report 1 broken on each laptop: `blueprint.md`'s Air-only absolute path, not mine.
+
+### Disclosures for this re-strike
+
+- **Random control** is a single CMA-ES generation (best of u samples, σ0 = π). It costs exactly the budget but has no update step; it is a floor, not a tuned baseline.
+- **Step granularity:** step arms cannot spend fractions of a step, so PSR arms use 488 of 600 circuits and 3939 of 4000. They are never over budget, and the shortfall is printed.
+- **Cross-host divergence**, as before: gcc / clang floating-point differences change some trajectories. Exact: COBYLA 3.13e−2 (laptop-01) vs 2.87e−2 (Air), SPSA2 8.75e−2 vs 7.58e−2, QN-SPSA 0.556 vs 0.436. Sampled: Powell 0.366 vs 0.221, COBYLA 2.98 vs 3.02. Laptop-02 (clang) matches Air.
+- **N2 scope:** `memoryview` was added beyond Carbon's list, since it iterates as ints too.
+- **My first `gate_positive` run** failed one check: the test did not expect `HyqError` from `GradVQE(fold=2)`. The borrow was already released (`_borrowers == 0`); I fixed the test.
