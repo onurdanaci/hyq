@@ -224,6 +224,10 @@ print("MOCK", r.min_energy == min(b.energy([1 if (x >> i) & 1 else -1 for i in r
 
 def test_stdlib_only():
     env = dict(os.environ)
+    # macOS dyld consumes DYLD_INSERT_LIBRARIES at launch, so an ASan parent
+    # forwards its runtime explicitly to the probe child.
+    if env.get("QISING_ASAN_PRELOAD") and sys.platform == "darwin":
+        env["DYLD_INSERT_LIBRARIES"] = env["QISING_ASAN_PRELOAD"]
     out = subprocess.run([sys.executable, "-c", _PROBE], capture_output=True, text=True, env=env, timeout=300)
     txt = out.stdout + out.stderr
     check(out.returncode == 0, "stdlib-only probe ran (rc %d): %s" % (out.returncode, txt[-400:]))

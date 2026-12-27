@@ -684,20 +684,6 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
 
     const uint64_t seed0 = so.seed;
     std::vector<double> u(nc), d(nc), ad(nr), xn(nc), rn(nr), best_x(nc), best_r(nr), best_u(nc);
-    // subspace acceleration (Carbon RE-AUDIT #1 R2.b12_is): the sampled steps
-    // are kept as an energy-orthonormal basis Q (h(u,v) = u^T A v for SPD,
-    // (Au)^T (Av) for GENERAL; at most min(n,8), oldest evicted; 8 keeps the equal-budget random-spin control 1e4x behind the sampler), and the
-    // quadratic is minimized exactly in FP64 over x + span(Q): x += sum_j
-    // (q_j^T rho) q_j. For exact steepest-descent proposals this is CG, so
-    // ill-conditioned systems no longer crawl at the Cauchy scale. The sampler
-    // still proposes every new direction; the subspace step is taken only if
-    // it lowers the objective below the sampled step's.
-    const size_t mq_max = std::min<size_t>(nc, 8);
-    std::vector<std::vector<double>> qb, aqb;  // basis and its images A q
-    std::vector<double> best_d(nc), best_ad(nr), dsub(nc), adsub(nr);
-    auto hdot = [&](const double *u, const double *au, const double *av) {
-        return spd ? dot(u, av, nc) : dot(au, av, nr);
-    };
     int32_t accepted = 0, k = 0;
     bool conv = false, collapsed = false;
     for (k = 0; k < o.max_outer_iters; ++k) {
@@ -766,7 +752,6 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
                 const double tau = slope / curv;
                 if (!is_finite(tau) || !(tau > 0.0)) continue;
                 for (size_t p = 0; p < nc; ++p) d[p] *= tau;
-                for (size_t i = 0; i < nr; ++i) ad[i] *= tau;
                 curv *= tau * tau;
             }
             for (size_t p = 0; p < nc; ++p) xn[p] = x[p] + d[p];
@@ -787,62 +772,6 @@ QISING_EXPORT int32_t qising_linsolver_solve_csr(qising_linsolver_t *s, const do
                 best_x = xn;
                 best_r = rn;
                 best_u = u;
-                best_d = d;
-                best_ad = ad;
-            }
-        }
-        if (have) {
-            // orthonormalize the sampled step against Q (twice, for stability)
-            std::vector<double> qn(best_d), aqn(best_ad);
-            const double h0 = hdot(qn.data(), aqn.data(), aqn.data());
-            for (int pass = 0; pass < 2; ++pass)
-                for (size_t j = 0; j < qb.size(); ++j) {
-                    const double c = hdot(qn.data(), aqn.data(), aqb[j].data());
-                    for (size_t p = 0; p < nc; ++p) qn[p] -= c * qb[j][p];
-                    for (size_t i = 0; i < nr; ++i) aqn[i] -= c * aqb[j][i];
-                }
-            const double hn = hdot(qn.data(), aqn.data(), aqn.data());
-            if (is_finite(hn) && is_finite(h0) && hn > 1e-12 * h0 && hn > 0.0) {
-                const double sc = 1.0 / std::sqrt(hn);
-                for (double &v : qn) v *= sc;
-                for (double &v : aqn) v *= sc;
-                if (qb.size() == mq_max) {
-                    qb.erase(qb.begin());
-                    aqb.erase(aqb.begin());
-                }
-                qb.push_back(std::move(qn));
-                aqb.push_back(std::move(aqn));
-            }
-            if (qb.size() > 1) {
-                std::fill(dsub.begin(), dsub.end(), 0.0);
-                std::fill(adsub.begin(), adsub.end(), 0.0);
-                for (size_t j = 0; j < qb.size(); ++j) {
-                    const double c = dot(qb[j].data(), rho.data(), nc);
-                    for (size_t p = 0; p < nc; ++p) dsub[p] += c * qb[j][p];
-                    for (size_t i = 0; i < nr; ++i) adsub[i] += c * aqb[j][i];
-                }
-                bool ok = true;
-                for (size_t p = 0; ok && p < nc; ++p) {
-                    xn[p] = x[p] + dsub[p];
-                    ok = is_finite(xn[p]);
-                }
-                if (ok) {
-                    residual(xn, rn);
-                    ok = !(spd && snorm_of(rn) > snorm);
-                }
-                if (ok) {
-                    spmv(P, a.data(), dsub.data(), adsub.data());  // exact image, not the accumulated one
-                    const double curv = hdot(dsub.data(), adsub.data(), adsub.data());
-                    KSum ks;
-                    for (size_t p = 0; p < nc; ++p) ks.add(-dsub[p] * rho[p]);
-                    ks.add(0.5 * curv);
-                    const double df = ks.value();
-                    if (is_finite(curv) && curv > 0.0 && is_finite(df) && df < best_df) {
-                        best_df = df;
-                        best_x = xn;
-                        best_r = rn;
-                    }
-                }
             }
         }
         if (have) {

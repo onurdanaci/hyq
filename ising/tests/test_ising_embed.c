@@ -188,7 +188,7 @@ static int check_embedding(const qising_embedding_t *e, const qising_bqm_t *b, c
         }
     }
     /* connectivity: union-find over intra-chain hardware edges */
-    if (ok) {
+    if (ok && n > 0 && h->n > 0) {
         int32_t *par = (int32_t *)malloc(sizeof(int32_t) * (size_t)h->n);
         int32_t *roots = (int32_t *)calloc((size_t)n, sizeof(int32_t));
         for (q = 0; q < h->n; ++q) par[q] = q;

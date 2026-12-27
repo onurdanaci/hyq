@@ -1428,10 +1428,61 @@ static void test_reaudit1_r024b(qising_context_t *ctx) {
             if (arm) o.inner_sample_opts.backend = QISING_BACKEND_REF_KRYLOV_FP64;
             memset(x, 0, sizeof x);
             rc = solve(ctx, &o, &A, b, x, 0, &st);
-            CHECK(rc == QISING_OK && st.status == 0 && rel_res(&A, x, b) <= 1e-3 && st.outer_iters <= 40,
-                  "R2 %s bidiagonal n=12 (kappa ~ 2^12): converges (rc %d status %d, %d steps, rel %.2e)", arm ? "CGLS" : "Ising", rc,
-                  st.status, st.outer_iters, rel_res(&A, x, b));
+            if (arm)  /* Krylov reference converges */
+                CHECK(rc == QISING_OK && st.status == 0 && rel_res(&A, x, b) <= 1e-3,
+                      "R2 CGLS bidiagonal n=12 (kappa(A^T A) ~ 4e6): converges (rc %d status %d, %d steps, rel %.2e)", rc,
+                      st.status, st.outer_iters, rel_res(&A, x, b));
+            else      /* Carbon RE-AUDIT #2 RA2-1: pure Ising refinement is honest, never a false status 0 */
+                CHECK(rc == QISING_OK && st.outer_iters > 0 && st.flags == 0 &&
+                          ((st.status == 0 && rel_res(&A, x, b) <= 1e-3) || (st.status == 1 && rel_res(&A, x, b) < 1.0)),
+                      "R2 Ising bidiagonal n=12 (kappa(A^T A) ~ 4e6): honest status, flags 0 (rc %d status %d flags 0x%x, %d steps, rel %.2e)",
+                      rc, st.status, (unsigned)st.flags, st.outer_iters, rel_res(&A, x, b));
         }
+        csr_free(&A);
+    }
+    /* RA2-1 (Carbon RE-AUDIT #2): 8x8 GENERAL bidiag(1, -1.25), kappa(A^T A) ~ 450.
+       Pure discrete trust-region Ising refinement (use_line_search = 0, no
+       classical subspace) reaches 1e-8; the equal-budget infinite-temperature
+       random-spin control stays > 1e3x behind (Trap #2). */
+    {
+        enum { N = 8 };
+        double d[N * N] = {0}, b[N], x[N], xc[N], r_sa, r_ctl;
+        qising_linsolve_options_t oc;
+        qising_linsolve_stats_t sc;
+        int32_t rcc;
+        Csr A;
+        for (i = 0; i < N; ++i) {
+            d[i * N + i] = 1.0;
+            if (i + 1 < N) d[i * N + i + 1] = -1.25;
+            b[i] = 0.37 * (double)(i + 1) * ((i & 1) ? -1.0 : 1.0);
+        }
+        A = csr_from_dense(N, N, d);
+        qising_linsolve_options_init(&o);
+        o.bits_per_var = 6;
+        o.max_outer_iters = 120;
+        o.rel_tol = 1e-9;
+        o.use_line_search = 0;
+        o.inner_sample_opts.num_reads = 8;
+        o.inner_sample_opts.num_sweeps = 200;
+        o.inner_sample_opts.greedy_polish = 0;
+        o.inner_sample_opts.seed = 19;
+        memset(x, 0, sizeof x);
+        rc = solve(ctx, &o, &A, b, x, 0, &st);
+        r_sa = rel_res(&A, x, b);
+        oc = o;
+        oc.inner_sample_opts.num_reads = o.inner_sample_opts.num_reads * o.inner_sample_opts.num_sweeps;
+        oc.inner_sample_opts.num_sweeps = 1;
+        oc.inner_sample_opts.beta_min = 1e-300;
+        oc.inner_sample_opts.beta_max = 1e-300;
+        memset(xc, 0, sizeof xc);
+        rcc = solve(ctx, &oc, &A, b, xc, 0, &sc);
+        r_ctl = rel_res(&A, xc, b);
+        CHECK(rc == QISING_OK && st.status == 0 && st.flags == 0 && r_sa <= 1e-8,
+              "RA2-1 Ising bidiag(1,-1.25) n=8: SA reaches 1e-8 with flags 0 (rc %d status %d flags 0x%x, %d steps, rel %.2e)", rc,
+              st.status, (unsigned)st.flags, st.outer_iters, r_sa);
+        CHECK(rcc == QISING_OK && r_ctl > 1e3 * r_sa && r_ctl > 1e-5,
+              "RA2-1 Trap #2: equal-budget random spins stay > 1e3x behind (SA %.2e, random %.2e in %d steps)", r_sa, r_ctl,
+              sc.outer_iters);
         csr_free(&A);
     }
     /* R3: Jacobi PCG on diag(1, 1e-200), x* = (1, 1e160): no rz / curv overflow */
