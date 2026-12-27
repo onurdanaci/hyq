@@ -213,8 +213,7 @@ def _coo_of(J):
         np = _numpy()
         if c.data.dtype.kind not in "fiu":
             raise TypeError("sparse J must have a real numeric dtype, got %s" % c.data.dtype)
-        return (np.ascontiguousarray(c.row, np.int32), np.ascontiguousarray(c.col, np.int32),
-                np.ascontiguousarray(c.data, np.float64), int(J.shape[0]))
+        return c.row, c.col, c.data, int(J.shape[0])  # uncast: _ptr_array range-checks first (RA1-1)
     if _is_ndarray(J):
         np = _numpy()
         if J.ndim != 2 or J.shape[0] != J.shape[1]:
@@ -604,10 +603,10 @@ class PhysicalQpuAdapter:
             return None
         s = _abi.HwSchedule()
         lib.qising_hw_schedule_init(byref(s))
-        pts = self.schedule.get("points", [])
-        if pts:
-            t = (c_double * len(pts))(*[float(p[0]) for p in pts])
-            f = (c_double * len(pts))(*[float(p[1]) for p in pts])
+        pts = list(self.schedule.get("points", []))  # single-pass iterables materialized once
+        if pts:  # strict numbers: bool / str rejected, never float()-coerced (Carbon r024d RA1-3)
+            t = (c_double * len(pts))(*[_abi.check_float("schedule time_us", p[0]) for p in pts])
+            f = (c_double * len(pts))(*[_abi.check_float("schedule s_frac", p[1]) for p in pts])
             pins.extend((t, f))
             s.num_points, s.time_us, s.s_frac = len(pts), ctypes.cast(t, POINTER(c_double)), ctypes.cast(f, POINTER(c_double))
         for k in ("annealing_time_us", "programming_thermalization_us", "readout_thermalization_us"):

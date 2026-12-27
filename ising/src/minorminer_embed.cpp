@@ -455,26 +455,37 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
         uv.push_back(p.second);
         jp.push_back(v);
     }
-    // autoscale into the (asymmetric) ranges: largest s with every s c in range
-    double s = INFINITY;
+    // autoscale into the (asymmetric) ranges: the largest s with every s c in range,
+    // carried as an exact pair s = sm 2^se (sm in [0.5, 1)) so a range as wide as
+    // 1e308 cannot overflow it to +Inf (Carbon r024d RA1-2)
+    bool have_s = false;
+    double sm = 0.0;
+    int se = 0;
     auto lim = [&](double c, const double *rg) {
-        if (c > 0.0) s = std::min(s, rg[1] / c);
-        else if (c < 0.0) s = std::min(s, rg[0] / c);
+        if (c == 0.0) return;
+        const double r = c > 0.0 ? rg[1] : rg[0];  // same sign as c, nonzero by validation
+        int er = 0, ec = 0;
+        const double mr = std::frexp(std::fabs(r), &er), mc = std::frexp(std::fabs(c), &ec);
+        int eq = 0;
+        const double mq = std::frexp(mr / mc, &eq);
+        const int e = er - ec + eq;
+        if (!have_s || e < se || (e == se && mq < sm)) sm = mq, se = e, have_s = true;
     };
     for (double c : hp) lim(c, g.h_range);
     for (double c : jp) lim(c, g.j_range);
     // s c can round one ULP past the range edge: clamp nonzero entries into it
-    auto put = [](double &c, double sc, const double *rg) {
+    auto put = [&](double &c, const double *rg) {
         if (c == 0.0) return;
-        c = std::min(std::max(c * sc, rg[0]), rg[1]);
+        c = std::min(std::max(std::ldexp(c * sm, se), rg[0]), rg[1]);
     };
     if (o.auto_scale) {
-        if (std::isfinite(s) && s > 0.0) {
-            for (double &c : hp) put(c, s, g.h_range);
-            for (double &c : jp) put(c, s, g.j_range);
-            *flags |= QISING_FLAG_AUTOSCALED;
+        if (have_s) {
+            for (double &c : hp) put(c, g.h_range);
+            for (double &c : jp) put(c, g.j_range);
+            // flagged when the overall caller -> physical factor 2^-sh s is not exactly 1
+            if (!(sm == 0.5 && se - sh == 1)) *flags |= QISING_FLAG_AUTOSCALED;
         }
-    } else if (s < 1.0) {
+    } else if (have_s && se < 1) {  // s < 1 (sh = 0 here): out of range
         return fail(ctx, QISING_E_ARG, "qising: physical coefficients exceed h_range / j_range (set auto_scale = 1)");
     }
     for (double c : hp)
@@ -499,9 +510,16 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
     // unembed
     uint64_t broken = 0;
     std::vector<uint8_t> tie((size_t)n);
-    int tsh = 0;
-    if (b->max_abs > 0.0 && std::isfinite(b->max_abs)) (void)std::frexp(b->max_abs, &tsh);
-    tsh = tsh > 960 ? tsh - 960 : 0;
+    // per-spin exponent window of the tie-break field: shift spin i's terms only
+    // when its own largest term exceeds 2^960 (Carbon r024d RA1-NB1)
+    std::vector<int> tsh((size_t)n, 0);
+    for (int32_t i = 0; i < n; ++i) {
+        double mx = std::fabs(b->h[(size_t)i]);
+        for (int64_t e = b->rp[(size_t)i]; e < b->rp[(size_t)i + 1]; ++e) mx = std::max(mx, std::fabs(b->cv[(size_t)e]));
+        int ex = 0;
+        if (mx > 0.0 && std::isfinite(mx)) (void)std::frexp(mx, &ex);
+        tsh[(size_t)i] = ex > 960 ? ex - 960 : 0;
+    }
     for (size_t r = 0; r < R; ++r) {
         const int8_t *ph = phys.data() + r * (size_t)N;
         int8_t *ls = spins + r * (size_t)n;
@@ -518,9 +536,10 @@ int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *b, const qising_sa
             // local field in the exponent window of the samplers (max |coef| <= 2^960)
             // so 1e308-scale terms cancel instead of overflowing (Carbon r024d RA-2)
             KSum f;
-            f.add(std::ldexp(b->h[(size_t)i], -tsh));
+            const int ti = tsh[(size_t)i];
+            f.add(std::ldexp(b->h[(size_t)i], -ti));
             for (int64_t e = b->rp[(size_t)i]; e < b->rp[(size_t)i + 1]; ++e)
-                f.add(std::ldexp(b->cv[(size_t)e], -tsh) * ls[b->ci[(size_t)e]]);
+                f.add(std::ldexp(b->cv[(size_t)e], -ti) * ls[b->ci[(size_t)e]]);
             const double fv = f.value();
             if (fv > 0.0) ls[i] = -1;
             else if (fv < 0.0) ls[i] = 1;

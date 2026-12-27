@@ -959,6 +959,68 @@ static void test_audit1_embed(void) {
     }
 }
 
+/* Carbon r024d RE-AUDIT #1 RA1-2: the autoscale factor is an exact (mantissa, exponent) pair, so a range as
+ * wide as 1e308 cannot overflow it, and an overall factor of exactly 1 leaves the biases untouched + unflagged */
+static double g_ra12[2];
+static int32_t ra12_cb(void *user, int32_t n_phys, const double *h_phys, int32_t nc, const int32_t *uv,
+                       const double *jp, const qising_hw_schedule_t *sch, int32_t reads, uint64_t seed, int8_t *out) {
+    int32_t k;
+    (void)user; (void)nc; (void)uv; (void)jp; (void)sch; (void)seed;
+    if (n_phys >= 2) g_ra12[0] = h_phys[0], g_ra12[1] = h_phys[1];
+    for (k = 0; k < reads * n_phys; ++k) out[k] = -1;
+    return QISING_OK;
+}
+
+static int32_t ra12_run(double h0, double h1, double lo, double hi, int auto_scale, uint32_t *flags) {
+    qising_context_t *ctx = NULL;
+    qising_hardware_graph_t g;
+    qising_bqm_t *b = NULL;
+    qising_sample_options_t o;
+    qising_sampleset_t *ss = NULL;
+    double h[2];
+    int32_t rc;
+    h[0] = h0, h[1] = h1;
+    g_ra12[0] = g_ra12[1] = 0.0;
+    qising_context_create(&ctx);
+    qising_hardware_graph_init(&g);
+    g.num_qubits = 2;
+    g.h_range[0] = lo;
+    g.h_range[1] = hi;
+    qising_context_set_physical_qpu_callback(ctx, ra12_cb, NULL, &g, NULL);
+    qising_bqm_create_ising_coo(ctx, 2, h, 0, NULL, NULL, NULL, 0.0, &b);
+    qising_sample_options_init(&o);
+    o.backend = QISING_BACKEND_EXT_PHYSICAL_QPU;
+    o.num_reads = 1;
+    o.auto_scale = auto_scale;
+    o.greedy_polish = 0;
+    rc = qising_sample_bqm(ctx, b, &o, &ss);
+    *flags = ss ? ss->flags : 0u;
+    qising_sampleset_free(ss);
+    qising_bqm_destroy(b);
+    qising_context_destroy(ctx);
+    return rc;
+}
+
+static void test_reaudit1_embed(void) {
+    uint32_t f = 0;
+    int32_t rc = ra12_run(64.0, -16.0, -1e308, 1e308, 1, &f);
+    CHECK(rc == QISING_OK && (f & QISING_FLAG_AUTOSCALED) && fabs(g_ra12[0] - 1e308) <= 1e295 &&
+              fabs(g_ra12[1] + 0.25e308) <= 1e295,
+          "RA1-2: h_range = +-1e308 scales (64, -16) to (%.6g, %.6g), AUTOSCALED (rc %d flags 0x%x)", g_ra12[0], g_ra12[1], rc, f);
+    rc = ra12_run(64.0, -16.0, -64.0, 64.0, 1, &f);
+    CHECK(rc == QISING_OK && !(f & QISING_FLAG_AUTOSCALED) && g_ra12[0] == 64.0 && g_ra12[1] == -16.0,
+          "RA1-2: overall factor exactly 1 -> biases untouched (%.17g, %.17g), not flagged (flags 0x%x)", g_ra12[0], g_ra12[1], f);
+    rc = ra12_run(3.0, -5.0, -2.0, 1e300, 1, &f);
+    CHECK(rc == QISING_OK && (f & QISING_FLAG_AUTOSCALED) && g_ra12[1] >= -2.0 && fabs(g_ra12[1] + 2.0) <= 1e-15 &&
+              fabs(g_ra12[0] - 1.2) <= 1e-15,
+          "RA1-2: asymmetric range binds on the negative side: (%.17g, %.17g)", g_ra12[0], g_ra12[1]);
+    rc = ra12_run(64.0, -16.0, -1e308, 1e308, 0, &f);
+    CHECK(rc == QISING_OK && g_ra12[0] == 64.0 && g_ra12[1] == -16.0 && !(f & QISING_FLAG_AUTOSCALED),
+          "RA1-2: auto_scale = 0 in a wide range passes the caller biases exactly (%.17g, %.17g)", g_ra12[0], g_ra12[1]);
+    rc = ra12_run(4.0, -1.0, -2.0, 2.0, 0, &f);
+    CHECK(rc == QISING_E_ARG, "RA1-2: auto_scale = 0 out of range -> E_ARG (rc %d)", rc);
+}
+
 int main(void) {
     printf("qising ABI %d\n", qising_abi_version());
     test_cmr();
@@ -967,6 +1029,7 @@ int main(void) {
     test_k3_on_c4();
     test_cache_solvers();
     test_audit1_embed();
+    test_reaudit1_embed();
     printf("test_ising_embed: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

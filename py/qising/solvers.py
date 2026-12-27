@@ -41,7 +41,7 @@ def _csr_ptrs(a, pins, with_data=True):
         raise ValueError("CSR indptr has %d entries, expected n_rows + 1 = %d" % (ni, m + 1))
     if _is_ndarray(ipb):
         np = _numpy()
-        if ipb[0] != 0 or (m and bool((np.diff(ipb) < 0).any())):
+        if ipb[0] != 0 or (m and bool((ipb[1:] < ipb[:-1]).any())):  # comparison, not np.diff (int64 overflow)
             raise ValueError("CSR indptr must start at 0 and be non-decreasing")
         last = int(ipb[m])
     else:
@@ -69,11 +69,14 @@ def as_csr(A):
     if hasattr(A, "tocsr") and hasattr(A, "shape"):  # scipy.sparse: zero-copy when already canonical / typed
         np = _numpy()
         c = A.tocsr()
+        if c.data.dtype.kind not in "fiu":  # bool / complex / object sparse data rejected (Trap #47)
+            raise TypeError("sparse matrix must have a real numeric dtype, got %s" % c.data.dtype)
         if not c.has_canonical_format:
             c = c.copy()
             c.sum_duplicates()
-        return Csr(int(c.shape[0]), int(c.shape[1]), np.ascontiguousarray(c.indptr, np.int64),
-                   np.ascontiguousarray(c.indices, np.int32), np.ascontiguousarray(c.data, np.float64))
+        # passed uncast: _ptr_array range-checks and casts (zero-copy when already int64 / int32 / float64),
+        # so int64 indices >= 2^31 are rejected instead of wrapping (Carbon r024d RA1-1)
+        return Csr(int(c.shape[0]), int(c.shape[1]), c.indptr, c.indices, c.data)
     if _is_ndarray(A):
         np = _numpy()
         if A.ndim != 2:

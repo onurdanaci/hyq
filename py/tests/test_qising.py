@@ -510,6 +510,54 @@ def test_audit1_r024d():
     check(got == "kbd", "RA-5e: KeyboardInterrupt in the callback propagates as KeyboardInterrupt (got %r)" % got)
 
 
+def test_reaudit1_r024d():
+    """Carbon r024d RE-AUDIT #1 regressions: RA1-1 (scipy / int64 index buffers range-checked before any cast,
+    overflow-free indptr monotonicity), RA1-3 (strict schedule points)."""
+    ctx = qising.Context()
+
+    def sch_ad(points):
+        return qising.PhysicalQpuAdapter(lambda *a: None, 4, [(0, 1), (1, 2), (2, 3), (3, 0)],
+                                         schedule={"points": points})
+
+    for bad, exc in [([(False, True)], TypeError), ([("0.0", "1.0")], TypeError), ([(0.0, None)], TypeError)]:
+        check(raises(exc, sch_ad(bad)._schedule_struct, []) is not None, "RA1-3: schedule point %r rejected" % (bad,))
+    s = sch_ad((p for p in [(0.0, 0.0), (20.0, 1.0)]))._schedule_struct([])
+    check(s is not None, "RA1-3: generator schedule points materialized once")
+    try:
+        import numpy as np
+    except ImportError:
+        SKIP.append("RA1-1 numpy / scipy index gates (numpy not installed)")
+        return
+    ip = np.array([0, 5 * 10 ** 18, -5 * 10 ** 18, 0], np.int64)
+    e = raises(ValueError, qising.solve_linear, ctx, (3, 1, ip, [], []), [0.0, 0.0, 0.0])
+    check(e is not None, "RA1-1c: int64-overflowing non-monotone indptr -> ValueError in Python")
+
+    class FakeCoo:  # a scipy-like container whose index arrays are int64 (any scipy version)
+        shape = (2, 2)
+
+        def __init__(self, col):
+            self.row, self.col, self.data = np.array([0, 1], np.int64), col, np.array([1.0, 1.0])
+
+        def tocoo(self):
+            return self
+
+    check(raises(ValueError, qising.BQM, ctx, [0.0, 0.0], FakeCoo(np.array([1, 2 ** 32], np.int64))) is not None,
+          "RA1-1b2: sparse COO int64 col >= 2^31 rejected before the int32 cast")
+    try:
+        import scipy.sparse as sp
+    except ImportError:
+        SKIP.append("RA1-1a/b scipy.sparse gates (scipy not installed)")
+        return
+    check(raises(TypeError, qising.solve_linear, ctx, sp.csr_matrix(np.eye(2, dtype=bool)), [1.0, 1.0]) is not None,
+          "RA1-1a: bool scipy.sparse matrix rejected")
+    a = sp.csr_matrix(np.eye(2))
+    a.indices = np.array([0, 2 ** 32 + 1], np.int64)
+    check(raises(ValueError, qising.solve_linear, ctx, a, [1.0, 1.0]) is not None,
+          "RA1-1b: scipy.sparse int64 indices >= 2^31 rejected before the int32 cast")
+    x, r = qising.solve_linear(ctx, sp.csr_matrix(np.array([[2.0, 0.0], [0.0, 1.0]])), [2.0, 1.0])
+    check(r.status == 0 and abs(x[0] - 1.0) < 1e-6 and abs(x[1] - 1.0) < 1e-6, "RA1-1: valid scipy CSR still solves")
+
+
 def main():
     t0 = time.time()
     test_abi_handles_guards()
@@ -518,6 +566,7 @@ def main():
     test_callback_and_gil()
     test_mock_pipeline()
     test_audit1_r024d()
+    test_reaudit1_r024d()
     for s in SKIP:
         print("SKIP:", s)
     print("test_qising (%s, %s): %d passed, %d failed, %d skipped, %.1f s" % (
