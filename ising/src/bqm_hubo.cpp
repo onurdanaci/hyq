@@ -652,15 +652,8 @@ QISING_EXPORT int32_t qising_hubo_to_bqm_rosenberg(qising_context_t *ctx, const 
     QISING_CATCH(ctx)
 }
 
-QISING_EXPORT int32_t qising_embedding_find_or_cache(qising_context_t *ctx, const qising_bqm_t *bqm,
-                                                     const qising_hardware_graph_t *graph,
-                                                     const qising_embedding_t **out) {
-    if (!ctx) return QISING_E_ARG;
-    if (out) *out = nullptr;
-    (void)bqm;
-    (void)graph;
-    return fail(ctx, QISING_E_UNSUPPORTED, "qising: minor-embedding is not available in this build (r024d)");
-}
+// qising_embedding_find_or_cache: minorminer_embed.cpp (r024d)
+
 
 }  // extern "C"
 

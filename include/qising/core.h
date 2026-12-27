@@ -281,11 +281,28 @@ int32_t qising_hubo_to_bqm_rosenberg(qising_context_t *ctx,
                                      int32_t *n_aux_out);
 void    qising_hubo_destroy(qising_hubo_t *hubo);
 
-/* ---- embedding (implemented in r024d) ------------------------------------ */
+/* ---- embedding (r024d) --------------------------------------------------- */
+/* Deterministic Cai-Macready-Roy minor embedding of the bqm's coupler graph
+ * onto graph (NULL = the graph registered with the physical QPU callback;
+ * none registered -> E_ARG). Cached in ctx keyed on (bqm topology hash,
+ * hardware_id_hash or a hash of the active topology): coefficient values never
+ * enter the key, so every model of the same topology hits in O(1). *out is
+ * owned by ctx and stays valid until qising_context_destroy. No embedding
+ * found -> QISING_E_EMBED. */
 int32_t qising_embedding_find_or_cache(qising_context_t *ctx,
                                        const qising_bqm_t *bqm,
                                        const qising_hardware_graph_t *graph,
                                        const qising_embedding_t **out);
+/* embed_calls: embeddings computed; cache_hits: lookups served from the
+ * cache (both since ctx creation). Either pointer may be NULL. */
+int32_t qising_embedding_stats(const qising_context_t *ctx, uint64_t *embed_calls,
+                               uint64_t *cache_hits);
+/* Any output pointer may be NULL. */
+int32_t qising_embedding_get_info(const qising_embedding_t *emb, int32_t *num_logical,
+                                  int32_t *num_qubits_used, int32_t *max_chain_length);
+/* Chain of logical variable var: *chain_length ascending physical indices. */
+int32_t qising_embedding_get_chain(const qising_embedding_t *emb, int32_t var,
+                                   int32_t *chain_length, const int32_t **qubits);
 
 /* ---- sampling ------------------------------------------------------------- */
 /* opts == NULL uses qising_sample_options_init() defaults. On success *out is

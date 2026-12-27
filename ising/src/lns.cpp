@@ -153,6 +153,27 @@ extern "C" QISING_EXPORT int32_t qising_solve_bqm_lns(qising_context_t *ctx, con
         if (st != QISING_OK) return st;
         qising_sample_options_t so = o;
         so.seed = mix64(o.seed ^ mix64((uint64_t)it + TAG_LNS));
+        // r024d: on a physical QPU every k-spin sub-model is padded with zero
+        // couplers to the complete graph K_k, so all rounds share one topology
+        // and one cached embedding (zeros change no energy)
+        if (o.backend == QISING_BACKEND_EXT_PHYSICAL_QPU && sub->n > 1) {
+            const int32_t m = sub->n;
+            std::vector<int32_t> pr, pc;
+            std::vector<double> pv;
+            size_t q = 0;
+            for (int32_t i = 0; i < m; ++i)
+                for (int32_t j = i + 1; j < m; ++j) {
+                    pr.push_back(i);
+                    pc.push_back(j);
+                    const bool have = q < sub->urow.size() && sub->urow[q] == i && sub->ucol[q] == j;
+                    pv.push_back(have ? sub->uval[q++] : 0.0);
+                }
+            qising_bqm_t *pad_raw = nullptr;
+            st = bqm_from_canonical(ctx, m, sub->vartype, std::vector<double>(sub->h), std::move(pr), std::move(pc),
+                                    std::move(pv), sub->offset, &pad_raw);
+            if (st != QISING_OK) return st;
+            sub.reset(pad_raw);
+        }
         qising_sampleset_t *set_raw = nullptr;
         st = qising_sample_bqm(ctx, sub.get(), &so, &set_raw);
         if (st != QISING_OK) return st;

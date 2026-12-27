@@ -12,7 +12,10 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <memory>
 #include <new>
+#include <utility>
 #include <vector>
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -30,8 +33,24 @@ static_assert(sizeof(qising_gpu_info_t) == 304, "gpu info LP64 layout");
 static_assert(sizeof(qising_sampleset_t) == 80, "sampleset LP64 layout");
 #endif
 
+// Minor embedding (r024d): chain of logical variable i = cq[cptr[i] .. cptr[i+1]),
+// ascending physical indices. Owned by the context cache; never freed before
+// the context, so a returned pointer stays valid for the context's lifetime.
+struct qising_embedding {
+    uint64_t topo_hash = 0, hw_hash = 0;
+    int32_t  n_logical = 0, n_phys = 0;
+    int64_t  n_couplers = 0;   // logical couplers (checked on a cache hit)
+    int32_t  max_chain = 0, qubits_used = 0;
+    std::vector<int64_t> cptr;
+    std::vector<int32_t> cq;
+};
+
 struct qising_context {
     char     err[512];
+    // embedding cache keyed on (topology_hash, hardware_id_hash) only
+    std::map<std::pair<uint64_t, uint64_t>, qising_embedding *> emb_index;
+    std::vector<std::unique_ptr<qising_embedding>> emb_store;
+    uint64_t emb_calls = 0, emb_hits = 0;
     uint64_t vram_limit = 0;
     qising_physical_qpu_fn qpu_fn = nullptr;
     void    *qpu_user = nullptr;
@@ -157,6 +176,14 @@ int32_t bqm_from_canonical(qising_context_t *ctx, int32_t n, int32_t vartype,
                            std::vector<double> &&h, std::vector<int32_t> &&urow,
                            std::vector<int32_t> &&ucol, std::vector<double> &&uval,
                            double offset, qising_bqm_t **out);
+
+// r024d: cached embedding for (bqm topology, graph or the registered graph)
+int32_t embedding_lookup(qising_context_t *ctx, const qising_bqm_t *bqm, const qising_hardware_graph_t *graph,
+                         const qising_embedding **out);
+// r024d: embed -> chain strengths -> autoscale -> registered callback ->
+// majority / energy-tie unembed. spins: num_reads * n (+-1), unpolished.
+int32_t ext_sample(qising_context_t *ctx, const qising_bqm_t *bqm, const qising_sample_options_t &o, int8_t *spins,
+                   uint32_t *flags, double *chain_break_fraction);
 
 // Exact energy of a spin configuration (+-1) on the canonical model.
 double bqm_energy_spins(const qising_bqm_t *b, const int8_t *s);

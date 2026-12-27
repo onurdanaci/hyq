@@ -40,7 +40,8 @@ OPT      ?= -O2
 PIC      := -fPIC -fvisibility=hidden
 
 LIB_CXX  := src/bqm_hubo.cpp src/presolve_qpbo.cpp src/samplers_cpu.cpp \
-            src/krylov_ref.cpp src/linsolver.cpp src/discrete_ls.cpp src/lns.cpp
+            src/krylov_ref.cpp src/linsolver.cpp src/discrete_ls.cpp src/lns.cpp \
+            src/minorminer_embed.cpp
 LIB_C    := src/gpu_stub.c
 CUDA_SRC := src/gpu_ising.cu
 HDRS     := $(ROOT)/include/qising/core.h $(ROOT)/include/qising/solvers.h \
@@ -49,17 +50,19 @@ TEST_SRC := tests/test_ising_core.c
 SOLV_SRC := tests/test_ising_solvers.c
 CUDA_TSRC := tests/test_ising_cuda.c
 COEX_SRC := tests/test_coexist_hyq_qising.c
+EMB_SRC  := tests/test_ising_embed.c
 
 LIB      := $(BUILD)/libqising.$(SHLIB_EXT)
 TEST_BIN := $(BUILD)/test_ising_core
 SOLV_BIN := $(BUILD)/test_ising_solvers
 CUDA_BIN := $(BUILD)/test_ising_cuda
 COEX_BIN := $(BUILD)/test_coexist_hyq_qising
+EMB_BIN  := $(BUILD)/test_ising_embed
 
 UBSAN := -O1 -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all
 ASAN  := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
 
-.PHONY: all test test-ubsan test-asan header-check exports-check digest-check clean
+.PHONY: all test test-ubsan test-asan header-check exports-check digest-check clean test-py lib-asan
 
 all: $(LIB)
 
@@ -105,6 +108,9 @@ $(TEST_BIN): $(TEST_SRC) $(LIB) $(ROOT)/include/qising/core.h $(MODE_STAMP)
 $(SOLV_BIN): $(SOLV_SRC) $(LIB) $(ROOT)/include/qising/core.h $(ROOT)/include/qising/solvers.h $(MODE_STAMP)
 	$(CC) $(CSTD) $(OPT) $(TEST_DEFS) -I$(ROOT)/include $(SOLV_SRC) -L$(BUILD) -lqising -lm -Wl,-rpath,$(abspath $(BUILD)) -o $@
 
+$(EMB_BIN): $(EMB_SRC) $(LIB) $(ROOT)/include/qising/core.h $(ROOT)/include/qising/solvers.h $(MODE_STAMP)
+	$(CC) $(CSTD) $(OPT) -I$(ROOT)/include $(EMB_SRC) -L$(BUILD) -lqising -lpthread -lm -Wl,-rpath,$(abspath $(BUILD)) -o $@
+
 # CUDA gates link the library objects statically (reaches the hidden qisingi_* test hook)
 $(CUDA_BIN): $(CUDA_TSRC) $(LIB_OBJS) $(HDRS) $(MODE_STAMP)
 	$(CC) $(CSTD) $(OPT) $(TEST_DEFS) $(INC) $(CUDA_INC) -c $(CUDA_TSRC) -o $(BUILD)/qising_obj/test_ising_cuda.o
@@ -134,10 +140,11 @@ digest-check: $(TEST_BIN)
 	@d=$$(for t in 1 4 16; do OMP_NUM_THREADS=$$t $(TEST_BIN) --digest || exit 1; done | sort -u); \
 	echo "$$d"; [ $$(echo "$$d" | wc -l) -eq 1 ] || { echo "digest-check: thread-count dependence"; exit 1; }
 
-test: $(TEST_BIN) $(SOLV_BIN) $(CUDA_BIN) header-check exports-check
+test: $(TEST_BIN) $(SOLV_BIN) $(CUDA_BIN) $(EMB_BIN) header-check exports-check
 	$(TEST_BIN)
 	$(SOLV_BIN)
 	$(CUDA_BIN)
+	$(EMB_BIN)
 	$(MAKE) --no-print-directory digest-check
 	cd $(ROOT) && $(PYTHON) _tools/check_boundaries.py
 
@@ -160,7 +167,7 @@ $(BUILD)/$(3)_$(1): $(LIB_CXX) $(LIB_C) $(4) $(HDRS)
 	@mkdir -p $(BUILD)/qising_$(1)
 	$(CC) $(CSTD) $(2) $(INC) -c src/gpu_stub.c -o $(BUILD)/qising_$(1)/gpu_stub.o
 	$(CC) $(CSTD) $(2) $(INC) -c $(4) -o $(BUILD)/qising_$(1)/$(3).o
-	$(CXX) $(CXXSTD) $(2) $(OMP) $(INC) $(LIB_CXX) $(BUILD)/qising_$(1)/gpu_stub.o $(BUILD)/qising_$(1)/$(3).o -lm -o $$@
+	$(CXX) $(CXXSTD) $(2) $(OMP) $(INC) $(LIB_CXX) $(BUILD)/qising_$(1)/gpu_stub.o $(BUILD)/qising_$(1)/$(3).o -lpthread -lm -o $$@
 endef
 $(eval $(call san_rule,ubsan,$(UBSAN),test_ising_core,$(TEST_SRC)))
 $(eval $(call san_rule,ubsan,$(UBSAN),test_ising_solvers,$(SOLV_SRC)))
@@ -168,22 +175,41 @@ $(eval $(call san_rule,asan,$(ASAN),test_ising_core,$(TEST_SRC)))
 $(eval $(call san_rule,asan,$(ASAN),test_ising_solvers,$(SOLV_SRC)))
 $(eval $(call san_rule,ubsan,$(UBSAN),test_ising_cuda,$(CUDA_TSRC)))
 $(eval $(call san_rule,asan,$(ASAN),test_ising_cuda,$(CUDA_TSRC)))
+$(eval $(call san_rule,ubsan,$(UBSAN),test_ising_embed,$(EMB_SRC)))
+$(eval $(call san_rule,asan,$(ASAN),test_ising_embed,$(EMB_SRC)))
 
 UBSAN_ENV := UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
 ASAN_ENV  := MallocNanoZone=0 ASAN_OPTIONS=detect_leaks=$(if $(filter Darwin,$(UNAME_S)),0,1):halt_on_error=1 $(UBSAN_ENV)
 
-test-ubsan: $(BUILD)/test_ising_core_ubsan $(BUILD)/test_ising_solvers_ubsan $(BUILD)/test_ising_cuda_ubsan
+test-ubsan: $(BUILD)/test_ising_core_ubsan $(BUILD)/test_ising_solvers_ubsan $(BUILD)/test_ising_cuda_ubsan $(BUILD)/test_ising_embed_ubsan
 	$(UBSAN_ENV) $(BUILD)/test_ising_core_ubsan
 	$(UBSAN_ENV) $(BUILD)/test_ising_solvers_ubsan
 	$(UBSAN_ENV) $(BUILD)/test_ising_cuda_ubsan
+	$(UBSAN_ENV) $(BUILD)/test_ising_embed_ubsan
 
-test-asan: $(BUILD)/test_ising_core_asan $(BUILD)/test_ising_solvers_asan $(BUILD)/test_ising_cuda_asan
+test-asan: $(BUILD)/test_ising_core_asan $(BUILD)/test_ising_solvers_asan $(BUILD)/test_ising_cuda_asan $(BUILD)/test_ising_embed_asan
 	$(ASAN_ENV) $(BUILD)/test_ising_core_asan
 	$(ASAN_ENV) $(BUILD)/test_ising_solvers_asan
 	$(ASAN_ENV) $(BUILD)/test_ising_cuda_asan
+	$(ASAN_ENV) $(BUILD)/test_ising_embed_asan
+
+# r024d: Python layer (stdlib-only ctypes) against the regular library
+PY_TEST := $(ROOT)/py/tests/test_qising.py
+test-py: $(LIB)
+	cd $(ROOT) && PYTHONPATH=py QISING_LIB=$(abspath $(LIB)) $(PYTHON) py/tests/test_qising.py
+
+# ASan + UBSan shared library for py-ASan runs (LD_PRELOAD libasan on Linux,
+# DYLD_INSERT_LIBRARIES the clang runtime into a non-SIP python on macOS)
+ASAN_LIB := $(BUILD)/qising_pyasan/libqising.$(SHLIB_EXT)
+lib-asan: $(ASAN_LIB)
+$(ASAN_LIB): $(LIB_CXX) $(LIB_C) $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CSTD) $(ASAN) -fPIC $(INC) -c src/gpu_stub.c -o $(dir $@)gpu_stub.o
+	$(CXX) $(CXXSTD) $(ASAN) -fPIC -fvisibility=hidden $(OMP) $(INC) $(LIB_CXX) $(dir $@)gpu_stub.o $(SHLIB_FLAGS) -fsanitize=address,undefined -lm -o $@
 
 clean:
-	rm -rf $(BUILD)/qising_obj $(BUILD)/qising_ubsan $(BUILD)/qising_asan \
+	rm -rf $(BUILD)/qising_obj $(BUILD)/qising_ubsan $(BUILD)/qising_asan $(BUILD)/qising_pyasan \
 	       $(LIB) $(TEST_BIN) $(SOLV_BIN) $(BUILD)/test_ising_core_ubsan $(BUILD)/test_ising_core_asan \
 	       $(BUILD)/test_ising_solvers_ubsan $(BUILD)/test_ising_solvers_asan \
-	       $(CUDA_BIN) $(COEX_BIN) $(BUILD)/test_ising_cuda_ubsan $(BUILD)/test_ising_cuda_asan
+	       $(CUDA_BIN) $(COEX_BIN) $(BUILD)/test_ising_cuda_ubsan $(BUILD)/test_ising_cuda_asan \
+	       $(EMB_BIN) $(BUILD)/test_ising_embed_ubsan $(BUILD)/test_ising_embed_asan

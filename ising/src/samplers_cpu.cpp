@@ -664,7 +664,7 @@ int32_t backend_gate(qising_context_t *ctx, int32_t backend) {
     case QISING_BACKEND_CPU_SQA_PIMC:
         return QISING_OK;
     case QISING_BACKEND_EXT_PHYSICAL_QPU:
-        return fail(ctx, QISING_E_UNSUPPORTED, "qising: EXT_PHYSICAL_QPU needs minor-embedding (not available in this build)");
+        return 2;  // r024d: embedded on the registered physical QPU callback
     case QISING_BACKEND_REF_KRYLOV_FP64:
         return fail(ctx, QISING_E_UNSUPPORTED, "qising: REF_KRYLOV_FP64 is a linear-solver backend, not a sampler");
     default:
@@ -711,9 +711,24 @@ QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_
         S->flags |= fl;
         return rc;
     };
-    if (gate == 1 && !(o.mode == QISING_MODE_OPTIMIZE && o.use_presolve)) {
+    // r024d EXT_PHYSICAL_QPU: unembedded reads, then the OPTIMIZE-only polish
+    double ext_cbf = 0.0;
+    auto run_dev = [&](const qising_bqm_t *m, int8_t *spins, double *rate) -> int32_t {
+        if (gate != 2) return run_gpu(m, spins, rate);
+        uint32_t fl = 0;
+        const int32_t rc = ext_sample(ctx, m, o, spins, &fl, &ext_cbf);
+        S->flags |= fl;
+        *rate = 0.0;
+        if (rc == QISING_OK && o.mode == QISING_MODE_OPTIMIZE && o.greedy_polish && m->n > 0) {
+            BqmModel bm(m);
+            std::vector<double> F((size_t)m->n);
+            for (size_t r = 0; r < R; ++r) greedy_polish(bm, spins + r * (size_t)m->n, F.data());
+        }
+        return rc;
+    };
+    if (gate >= 1 && !(o.mode == QISING_MODE_OPTIMIZE && o.use_presolve)) {
         double rate = 0.0;
-        st = run_gpu(bqm, S->samples, &rate);
+        st = run_dev(bqm, S->samples, &rate);
         if (st != QISING_OK) return st;
         S->mean_accept_rate = rate;
     } else if (o.mode == QISING_MODE_OPTIMIZE && o.use_presolve) {
@@ -733,7 +748,7 @@ QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_
         sub.resize(cells);
         double rate = 0.0;
         st = nr == 0 ? QISING_OK
-             : gate == 1 ? run_gpu(red.get(), sub.data(), &rate)
+             : gate >= 1 ? run_dev(red.get(), sub.data(), &rate)
                          : run_bqm_cpu(ctx, red.get(), p, sub.data(), &rate);  // nr == 0: no sweeps
         if (st != QISING_OK) return st;
         for (size_t r = 0; r < R; ++r)
@@ -755,6 +770,7 @@ QISING_EXPORT int32_t qising_sample_bqm(qising_context_t *ctx, const qising_bqm_
         if (!is_finite(S->energies[r])) return fail(ctx, QISING_E_NUMERIC, "qising: sample energy overflows FP64");
     }
     finish_set(S, bqm->vartype, o, t0);
+    S->chain_break_fraction = ext_cbf;
     *out = S;
     g.s = nullptr;
     return QISING_OK;
@@ -776,6 +792,9 @@ QISING_EXPORT int32_t qising_sample_hubo(qising_context_t *ctx, const qising_hub
     int32_t gate = backend_gate(ctx, o.backend);
     if (gate < 0) return gate;
     if (gate == 1) return fail(ctx, QISING_E_UNSUPPORTED, "qising: CUDA backends take quadratic models only");
+    if (gate == 2 && o.mode == QISING_MODE_SAMPLE_DIST)
+        return fail(ctx, QISING_E_UNSUPPORTED, "qising: EXT_PHYSICAL_QPU samples HUBOs in OPTIMIZE (quadratized) only");
+    double inner_cbf = 0.0;
     SetGuard g;
     st = alloc_set(ctx, o.num_reads, hubo->n, g);
     if (st != QISING_OK) return st;
@@ -821,12 +840,14 @@ QISING_EXPORT int32_t qising_sample_hubo(qising_context_t *ctx, const qising_hub
             S->vars_fixed_presolve = cnt;
         }
         S->mean_accept_rate = inner->mean_accept_rate;
+        inner_cbf = inner->chain_break_fraction;
     }
     for (size_t r = 0; r < R; ++r) {
         S->energies[r] = hubo_energy_spins(hubo, S->samples + r * (size_t)n);
         if (!is_finite(S->energies[r])) return fail(ctx, QISING_E_NUMERIC, "qising: sample energy overflows FP64");
     }
     finish_set(S, hubo->vartype, o, t0);
+    S->chain_break_fraction = inner_cbf;
     *out = S;
     g.s = nullptr;
     return QISING_OK;

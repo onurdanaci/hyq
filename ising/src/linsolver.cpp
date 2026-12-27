@@ -366,7 +366,11 @@ QISING_EXPORT int32_t qising_linsolver_analyze_csr(qising_linsolver_t *s, int32_
         qising_bqm_get_info(pat.get(), &nv, &s->ncoup, nullptr, &s->topo, nullptr);
         s->nspins = nv;
         if (s->o.inner_sample_opts.backend == QISING_BACKEND_EXT_PHYSICAL_QPU) {
-            const qising_embedding_t *emb = nullptr;  // embedding hook (r024d)
+            // r024d: embed the encoded topology once at analyse time; every
+            // outer step's model has exactly this topology and hits the cache
+            if (!ctx->qpu_fn)
+                return fail(ctx, QISING_E_UNSUPPORTED, "qising: EXT_PHYSICAL_QPU needs a registered physical QPU callback");
+            const qising_embedding_t *emb = nullptr;
             st = qising_embedding_find_or_cache(ctx, pat.get(), nullptr, &emb);
             if (st != QISING_OK) return st;
         }

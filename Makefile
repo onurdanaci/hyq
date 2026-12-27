@@ -212,7 +212,7 @@ clean:
 
 # ---- sibling qising library (r024a; QISING_ABI = 1, independent of libhyq) ----
 # r024c: HYQ_CUDA=1 (or auto with nvcc) also builds libqising with its CUDA backends.
-.PHONY: qising test-qising test-qising-ubsan test-qising-asan qising-header-check test-qising-cuda test-qising-coexist
+.PHONY: qising test-qising test-qising-ubsan test-qising-asan qising-header-check test-qising-cuda test-qising-coexist test-qising-py
 qising:
 	$(MAKE) -C ising all USE_CUDA=$(USE_CUDA)
 test-qising-cuda:
@@ -226,6 +226,9 @@ test-qising-ubsan:
 	$(MAKE) -C ising test-ubsan
 test-qising-asan:
 	$(MAKE) -C ising test-asan
+# r024d: py/qising (stdlib-only ctypes) gates
+test-qising-py:
+	$(MAKE) -C ising test-py PYTHON=$(PYTHON)
 # strict C99 + C++17 syntax check of include/qising/*.h
 qising-header-check:
 	$(MAKE) -C ising header-check

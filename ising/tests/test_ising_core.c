@@ -205,7 +205,7 @@ static void test_abi(qising_context_t *ctx) {
     CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_E_UNSUPPORTED, "TABU SAMPLE_DIST unsupported");
     CHECK(qising_sample_bqm(NULL, b, &o, &ss) == QISING_E_ARG, "NULL ctx");
     CHECK(qising_sample_bqm(ctx, NULL, &o, &ss) == QISING_E_ARG, "NULL bqm");
-    CHECK(qising_embedding_find_or_cache(ctx, b, NULL, &emb) == QISING_E_UNSUPPORTED && emb == NULL, "embedding stub");
+    CHECK(qising_embedding_find_or_cache(ctx, b, NULL, &emb) == QISING_E_ARG && emb == NULL, "embedding: no graph given, none registered -> E_ARG");
 
     qising_hardware_graph_init(&hg);
     qising_hw_schedule_init(&hs);
