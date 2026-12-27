@@ -1,0 +1,10 @@
+{
+  "run_id": "20261227T142902Z-laptop-02-qising-embed-py-laptop02",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r024d-ising-embed-py-dwave",
+  "commit": "383114d",
+  "exit_code": 0,
+  "elapsed_seconds": 183.538,
+  "command": "sh ~/hyq_work/r024d_l2.sh"
+}

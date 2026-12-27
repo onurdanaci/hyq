@@ -1,0 +1,10 @@
+{
+  "run_id": "20261227T142900Z-laptop-01-qising-embed-py-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r024d-ising-embed-py-dwave",
+  "commit": "383114d",
+  "exit_code": 1,
+  "elapsed_seconds": 373.697,
+  "command": "sh ~/hyq_work/r024d_l1.sh"
+}
