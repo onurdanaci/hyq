@@ -29,18 +29,51 @@ enum : uint64_t { TAG_CAL = 1, TAG_SA = 2, TAG_SA_DIST = 3, TAG_TABU = 4, TAG_SQ
 
 // ---- energy models -------------------------------------------------------------------
 // Spins are int8 +-1; F is a per-configuration local-field cache (BQM only).
-// The dynamics run on a copy scaled by 2^-e, where max(|h|, |J|) = f 2^e and
-// f in [0.5, 1): exact (power of two), so every Metropolis / tabu decision
-// is the one of the unscaled model, but fields and energy differences stay
-// finite and normal for 1e308 and subnormal models alike. Temperatures and
-// transverse fields are mapped into these units by the driver. energy() is
-// the offset-free scaled energy used for internal comparisons only; the
-// reported energies are recomputed on the caller's model.
+// The dynamics run on a copy scaled by 2^-sh: sh = 0 unless max(|h|, |J|) =
+// f 2^e leaves the window e in [-960, 960], and then the max is moved to the
+// window edge (exact powers of two). Every Metropolis / tabu decision is the
+// one of the unscaled model, fields and energy differences stay finite for
+// 1e308 and normal for subnormal models, and nothing is flushed for ordinary
+// multi-scale models (a 1e-200 field next to a 1e200 coupler keeps its value).
+// Temperatures and transverse fields are mapped into these units as Temp
+// values (below). energy() is the offset-free scaled energy used for internal
+// comparisons only; the reported energies are recomputed on the caller's model.
 inline int scale_exp(double m) {
     int e = 0;
     if (m > 0.0 && std::isfinite(m)) (void)std::frexp(m, &e);
-    return e;
+    return e > 960 ? e - 960 : (e < -960 ? e + 960 : 0);
 }
+
+// A positive temperature-like factor m 2^e (m in [0.5, 1)) that is never
+// clamped: beta * dE is formed as ldexp(m dE, e) when 2^e is out of range,
+// else as v * dE with v = m 2^e (identical bits, the common fast path).
+struct Temp {
+    double m = 0.0, v = 0.0;
+    int e = 0;
+    bool fast = true;
+    static Temp of(double x, int sh) {  // x 2^sh, x >= 0 finite
+        Temp t;
+        if (!(x > 0.0)) return t;
+        int ex = 0;
+        t.m = std::frexp(x, &ex);
+        t.e = ex + sh;
+        t.fast = t.e > -1000 && t.e < 1000;
+        t.v = t.fast ? std::ldexp(t.m, t.e) : 0.0;
+        return t;
+    }
+    static Temp from_log2(double L) {
+        const double fl = std::floor(L);
+        return of(std::exp2(L - fl), (int)fl);
+    }
+    bool zero() const { return m == 0.0; }
+    double mul(double d) const { return fast ? v * d : std::ldexp(m * d, e); }
+    double log2v() const { return std::log2(m) + (double)e; }
+    Temp div(double P) const { return zero() ? *this : of(m / P, e); }
+    bool less(const Temp &o) const {
+        if (zero() || o.zero()) return zero() && !o.zero();
+        return e != o.e ? e < o.e : m < o.m;
+    }
+};
 
 struct BqmModel {
     const qising_bqm_t *b;
@@ -184,7 +217,7 @@ int32_t validate(qising_context_t *ctx, const qising_sample_options_t *in, Plan 
 // beta_min = ln 2 / q95 (hot: big moves accepted half the time),
 // beta_max = ln 100 / q05 (cold: small uphill moves accepted 1%).
 template <class Model>
-void calibrate(const Model &m, uint64_t seed, double &bmin, double &bmax) {
+void calibrate(const Model &m, uint64_t seed, Temp &bmin, Temp &bmax, bool have_min, bool have_max) {
     const int32_t n = m.n();
     std::vector<double> d;
     const double floor_ = 1e-12 * m.scale();
@@ -203,38 +236,42 @@ void calibrate(const Model &m, uint64_t seed, double &bmin, double &bmax) {
             }
         }
     }
-    double lo = 1.0, hi = 1.0;
+    auto inv = [](double num, double q) {  // num / q as a Temp (q may be subnormal)
+        int eq = 0;
+        const double mq = std::frexp(q, &eq);
+        return Temp::of(num / mq, -eq);
+    };
+    Temp lo, hi;
     if (!d.empty()) {
         std::sort(d.begin(), d.end());
         double q05 = d[(size_t)(0.05 * (double)(d.size() - 1))];
         double q95 = d[(size_t)(0.95 * (double)(d.size() - 1))];
-        lo = std::log(2.0) / q95;
-        hi = std::log(100.0) / q05;
+        lo = inv(std::log(2.0), q95);
+        hi = inv(std::log(100.0), q05);
+    } else {  // flat landscape: beta ~ 1 / max coefficient
+        lo = hi = m.scale() > 0.0 ? inv(1.0, 2.0 * m.scale()) : Temp::of(1.0, 0);
     }
-    if (!(bmin > 0.0)) bmin = lo;
-    if (!(bmax > 0.0)) bmax = hi;
-    if (bmin > bmax) std::swap(bmin, bmax);
+    if (!have_min) bmin = lo;
+    if (!have_max) bmax = hi;
+    if (bmax.less(bmin)) std::swap(bmin, bmax);
 }
 
-// Geometric ladder bmin (f = 0) .. bmax (f = 1); log space only when the
-// ratio overflows (e.g. beta_min = 1e-200, beta_max = 1e200).
-inline double ladder(double bmin, double bmax, double f) {
-    const double ratio = bmax / bmin;
-    if (std::isfinite(ratio)) return bmin * std::pow(ratio, f);
-    return std::exp(std::log(bmin) + f * (std::log(bmax) - std::log(bmin)));
-}
-
-// beta in caller units -> model units (x 2^e), clamped to a finite value so
-// that beta * gamma and beta * dE never form Inf * 0.
-inline double beta_units(double beta, int e) {
-    const double b = std::ldexp(beta, e);
-    return std::isfinite(b) ? b : DBL_MAX;
+// Geometric ladder bmin (f = 0) .. bmax (f = 1); in log2 space when either
+// end is outside the fast range or the ratio overflows (e.g. 1e-200 .. 1e200).
+inline Temp ladder(const Temp &bmin, const Temp &bmax, double f) {
+    if (bmin.fast && bmax.fast && !bmin.zero()) {
+        const double ratio = bmax.v / bmin.v;
+        if (std::isfinite(ratio)) return Temp::of(bmin.v * std::pow(ratio, f), 0);
+    }
+    if (bmin.zero() || bmax.zero()) return f < 1.0 ? bmin : bmax;
+    const double a = bmin.log2v(), b = bmax.log2v();
+    return Temp::from_log2(a + f * (b - a));
 }
 
 template <class Model>
-inline bool metropolis(const Model &m, int8_t *s, double *F, int32_t i, double beta, Rng &rng) {
+inline bool metropolis(const Model &m, int8_t *s, double *F, int32_t i, const Temp &beta, Rng &rng) {
     double d = m.delta(s, F, i);
-    if (d <= 0.0 || rng.uniform() < std::exp(-beta * d)) {
+    if (d <= 0.0 || rng.uniform() < std::exp(-beta.mul(d))) {
         m.flip(s, F, i);
         return true;
     }
@@ -262,7 +299,7 @@ struct Acc {
 
 // ---- CPU_SA -----------------------------------------------------------------------------
 template <class Model>
-void sa_read(const Model &m, const Plan &p, double bmin, double bmax, uint64_t r, int8_t *out, Acc &a) {
+void sa_read(const Model &m, const Plan &p, const Temp &bmin, const Temp &bmax, uint64_t r, int8_t *out, Acc &a) {
     const int32_t n = m.n();
     std::vector<int8_t> s((size_t)n);
     std::vector<double> F((size_t)n);
@@ -271,7 +308,7 @@ void sa_read(const Model &m, const Plan &p, double bmin, double bmax, uint64_t r
     m.init(s.data(), F.data());
     const int32_t K = p.o.num_sweeps;
     for (int32_t k = 0; k < K; ++k) {
-        double beta = K == 1 ? bmax : ladder(bmin, bmax, (double)k / (double)(K - 1));
+        const Temp beta = K == 1 ? bmax : ladder(bmin, bmax, (double)k / (double)(K - 1));
         for (int32_t i = 0; i < n; ++i) a.acc += metropolis(m, s.data(), F.data(), i, beta, rng);
         a.att += (uint64_t)n;
     }
@@ -280,14 +317,13 @@ void sa_read(const Model &m, const Plan &p, double bmin, double bmax, uint64_t r
 }
 
 template <class Model>
-void sa_chain(const Model &m, const Plan &p, uint64_t r0, uint64_t r1, int8_t *out, Acc &a) {
+void sa_chain(const Model &m, const Plan &p, const Temp &beta, uint64_t r0, uint64_t r1, int8_t *out, Acc &a) {
     const int32_t n = m.n();
     std::vector<int8_t> s((size_t)n);
     std::vector<double> F((size_t)n);
     Rng rng(p.o.seed, r0, TAG_SA_DIST);
     for (int32_t i = 0; i < n; ++i) s[(size_t)i] = rng.spin();
     m.init(s.data(), F.data());
-    const double beta = p.o.beta;
     auto sweep = [&]() {
         for (int32_t i = 0; i < n; ++i) a.acc += metropolis(m, s.data(), F.data(), i, beta, rng);
         a.att += (uint64_t)n;
@@ -380,14 +416,15 @@ struct Pimc {
             m.init(sl(t), fl(t));
         }
     }
-    void sweep(double beta, double gamma, Rng &rng, Acc &a) {
+    void sweep(const Temp &beta, const Temp &gamma, Rng &rng, Acc &a) {
         if (P == 1) {  // K_perp = 0: plain classical Metropolis at beta
             for (int32_t i = 0; i < n; ++i) a.acc += metropolis(m, sl(0), fl(0), i, beta, rng);
             a.att += (uint64_t)n;
             return;
         }
-        const double bp = beta / (double)P;
-        const double x = gamma > 0.0 ? beta * gamma / (double)P : 0.0;
+        const Temp bp = beta.div((double)P);
+        // x = beta Gamma / P is unit-free: formed from the factored values
+        const double x = gamma.zero() || beta.zero() ? 0.0 : std::ldexp(beta.m * gamma.m / (double)P, beta.e + gamma.e);
         const double pb = 2.0 / (std::exp(2.0 * x) + 1.0);  // exp overflow -> 0
         for (int32_t i = 0; i < n; ++i) {
             int32_t t0 = -1;
@@ -401,7 +438,7 @@ struct Pimc {
                 double d = 0.0;
                 for (int32_t q = 0, t = start; q < len; ++q, t = (t + 1 == P ? 0 : t + 1)) d += m.delta(sl(t), fl(t), i);
                 ++a.att;
-                if (d <= 0.0 || rng.uniform() < std::exp(-bp * d)) {
+                if (d <= 0.0 || rng.uniform() < std::exp(-bp.mul(d))) {
                     for (int32_t q = 0, t = start; q < len; ++q, t = (t + 1 == P ? 0 : t + 1)) m.flip(sl(t), fl(t), i);
                     ++a.acc;
                 }
@@ -425,8 +462,21 @@ struct Pimc {
     }
 };
 
+// Gamma schedule g0 (f = 0) -> g1 (f = 1): the linear form on the fast path,
+// else the convex combination in the larger exponent (never Inf - Inf).
+inline Temp gamma_at(const Temp &g0, const Temp &g1, double f) {
+    if (g0.fast && g1.fast) {
+        const double v = g0.v + (g1.v - g0.v) * f;
+        if (std::isfinite(v)) return Temp::of(v, 0);
+    }
+    const int E = g0.zero() ? g1.e : (g1.zero() ? g0.e : std::max(g0.e, g1.e));
+    const double a = g0.zero() ? 0.0 : std::ldexp(g0.m, g0.e - E), b = g1.zero() ? 0.0 : std::ldexp(g1.m, g1.e - E);
+    return Temp::of((1.0 - f) * a + f * b, E);
+}
+
 template <class Model>
-void sqa_read(const Model &m, const Plan &p, double beta, double g0, double g1, uint64_t r, int8_t *out, Acc &a) {
+void sqa_read(const Model &m, const Plan &p, const Temp &beta, const Temp &g0, const Temp &g1, uint64_t r, int8_t *out,
+              Acc &a) {
     const int32_t n = m.n(), P = p.o.trotter_slices;
     Pimc<Model> w(m, P);
     Rng rng(p.o.seed, r, TAG_SQA);
@@ -434,7 +484,7 @@ void sqa_read(const Model &m, const Plan &p, double beta, double g0, double g1, 
     const int32_t K = p.o.num_sweeps;
     for (int32_t k = 0; k < K; ++k) {
         double f = K == 1 ? 1.0 : (double)k / (double)(K - 1);
-        w.sweep(beta, g0 + (g1 - g0) * f, rng, a);
+        w.sweep(beta, gamma_at(g0, g1, f), rng, a);
     }
     // OPTIMIZE read-out: the lowest classical energy over slices
     int32_t bt = 0;
@@ -453,12 +503,12 @@ void sqa_read(const Model &m, const Plan &p, double beta, double g0, double g1, 
 }
 
 template <class Model>
-void sqa_chain(const Model &m, const Plan &p, uint64_t r0, uint64_t r1, int8_t *out, Acc &a) {
+void sqa_chain(const Model &m, const Plan &p, const Temp &beta, const Temp &gamma, uint64_t r0, uint64_t r1, int8_t *out,
+               Acc &a) {
     const int32_t n = m.n();
     Pimc<Model> w(m, p.o.trotter_slices);
     Rng rng(p.o.seed, r0, TAG_SQA_DIST);
     w.init_random(rng);
-    const double beta = p.o.beta, gamma = p.o.gamma;  // held constant
     for (int32_t k = 0; k < p.o.burn_in_sweeps; ++k) w.sweep(beta, gamma, rng, a);
     for (uint64_t r = r0; r < r1; ++r) {
         for (int32_t k = 0; k < p.o.thin_sweeps; ++k) w.sweep(beta, gamma, rng, a);
@@ -480,18 +530,16 @@ int32_t run_cpu(qising_context_t *ctx, const Model &m, const Plan &p, int8_t *sp
         return fail(ctx, QISING_E_UNSUPPORTED, "qising: CPU_TABU is an optimizer; SAMPLE_DIST needs CPU_SA or CPU_SQA_PIMC");
     Plan q = p;
     if (dist) q.o.greedy_polish = 0;  // mode-gated: never polish distribution samples
-    // temperatures and transverse fields in the scaled model units (exact)
-    const int ex = m.exp2();
-    q.o.beta = beta_units(o.beta, ex);
-    q.o.gamma = std::ldexp(o.gamma, -ex);
-    double bmin = o.beta_min > 0.0 ? beta_units(o.beta_min, ex) : 0.0;
-    double bmax = o.beta_max > 0.0 ? beta_units(o.beta_max, ex) : 0.0;
-    if (!dist && (o.backend == QISING_BACKEND_CPU_SA || o.backend == QISING_BACKEND_CPU_SQA_PIMC) &&
-        (!(bmin > 0.0) || !(bmax > 0.0)))
-        calibrate(m, o.seed, bmin, bmax);
-    double g0 = o.gamma_start > 0.0 ? std::ldexp(o.gamma_start, -ex) : 2.0 * m.scale();
-    if (!(g0 > 0.0)) g0 = 1.0;
-    const double g1 = std::ldexp(o.gamma_end, -ex);
+    // temperatures (x 2^sh) and transverse fields (x 2^-sh) in model units, exact
+    const int sh = m.exp2();
+    const Temp beta = Temp::of(o.beta, sh), gamma = Temp::of(o.gamma, -sh);
+    const bool hmin = o.beta_min > 0.0, hmax = o.beta_max > 0.0;
+    Temp bmin = hmin ? Temp::of(o.beta_min, sh) : Temp(), bmax = hmax ? Temp::of(o.beta_max, sh) : Temp();
+    if (!dist && (o.backend == QISING_BACKEND_CPU_SA || o.backend == QISING_BACKEND_CPU_SQA_PIMC) && (!hmin || !hmax))
+        calibrate(m, o.seed, bmin, bmax, hmin, hmax);
+    Temp g0 = o.gamma_start > 0.0 ? Temp::of(o.gamma_start, -sh) : Temp::of(2.0 * m.scale(), 0);
+    if (g0.zero()) g0 = Temp::of(1.0, 0);
+    const Temp g1 = Temp::of(o.gamma_end, -sh);
     // work units: reads (OPTIMIZE) or chains (SAMPLE_DIST)
     uint64_t units = R;
     if (dist) {
@@ -512,11 +560,11 @@ int32_t run_cpu(qising_context_t *ctx, const Model &m, const Plan &p, int8_t *sp
             Acc &a = acc[(size_t)u];
             switch (o.backend) {
             case QISING_BACKEND_CPU_SA:
-                if (dist) sa_chain(m, q, r0, r1, out, a);
+                if (dist) sa_chain(m, q, beta, r0, r1, out, a);
                 else sa_read(m, q, bmin, bmax, r0, out, a);
                 break;
             case QISING_BACKEND_CPU_SQA_PIMC:
-                if (dist) sqa_chain(m, q, r0, r1, out, a);
+                if (dist) sqa_chain(m, q, beta, gamma, r0, r1, out, a);
                 else sqa_read(m, q, bmax, g0, g1, r0, out, a);
                 break;
             default:

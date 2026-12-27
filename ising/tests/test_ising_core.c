@@ -697,8 +697,9 @@ static int persistent_exact(const Raw *q, const int8_t *fx) {
     return cmin == emin;
 }
 
+static void tfim_diag(const Raw *q, double beta, double gamma, double *p);
 static void test_audit_r024a(qising_context_t *ctx) {
-    int trial, i, bad_sub = 0, bad_big = 0, same_sub = 1, fixed_big = 0;
+    int sp, trial, i, bad_sub = 0, bad_big = 0, same_sub = 1, fixed_big = 0;
     /* BLOCKER-1a: Carbon's subnormal instance, ground state (-1,-1) at -14e-320 */
     {
         double h[2] = {10e-320, -1e-320}, j[1] = {-5e-320};
@@ -1048,6 +1049,245 @@ static void test_audit_r024a(qising_context_t *ctx) {
             qising_bqm_destroy(b);
         }
         CHECK(bad == 0 && tot > 10000, "multi-scale QPBO battery: %d violations, %d fixed (4000 models)", bad, tot);
+    }
+    /* RE-AUDIT BLOCKER-R1: a 1e-200 field next to an unrelated 1e200 coupler is not flushed */
+    {
+        double h[3] = {0.0, 0.0, 1e-200}, j[1] = {1e200}, e = 0.0;
+        int32_t r[1] = {0}, c[1] = {1}, nf = -1;
+        int8_t gs[3] = {1, -1, -1}, ex[3] = {1, -1, 1}, fx[3];
+        qising_bqm_t *b = NULL;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        qising_bqm_create_ising_coo(ctx, 3, h, 1, r, c, j, 1e200, &b);
+        CHECK(qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, gs, &e) == QISING_OK && e == -1e-200, "R1 E(GS) = -1e-200 (%g)", e);
+        CHECK(qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, ex, &e) == QISING_OK && e == 1e-200, "R1 E(excited) = +1e-200 (%g)", e);
+        CHECK(qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL) == QISING_OK && fx[2] != 1, "R1 QPBO never fixes the 1e-200 spin to its maximiser (fx2 = %d)", fx[2]);
+        qising_sample_options_init(&o);
+        o.num_reads = 4;
+        o.num_sweeps = 50;
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss && ss->min_energy == -1e-200, "R1 SA optimum -1e-200 (%g)", ss ? ss->min_energy : 0.0);
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(b);
+        /* above 2^960 only the large terms are shifted: a subnormal field survives exactly */
+        h[2] = 3e-310;
+        j[0] = 1e300;
+        qising_bqm_create_ising_coo(ctx, 3, h, 1, r, c, j, 1e300, &b);
+        CHECK(qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, gs, &e) == QISING_OK && e == -3e-310, "R1 E(GS) = -3e-310 next to 1e300 (%g)", e);
+        qising_bqm_destroy(b);
+    }
+    /* R1: two components at 2^600 and 2^-600 (span 1200 bits), and at 2^990 and 2^-1000
+       (span 1990 bits: beyond one global window): QPBO fixes exactly what it fixes on each alone */
+    for (sp = 0; sp < 2; ++sp) {
+        int bad_union = 0, bad_pers = 0, nfix = 0;
+        const int ka = sp ? 990 : 600, kb = sp ? -1000 : -600;
+        const uint64_t keep = t_state;
+        t_state = 0x5EEDULL;
+        for (trial = 0; trial < 300; ++trial) {
+            Raw a, bq, u;
+            qising_bqm_t *ba, *bb, *bu;
+            int8_t fa[6], fb[6], fu[12], s[12];
+            int32_t na = 0, nb = 0, nu = 0, k;
+            uint32_t x;
+            double gmin = INFINITY, cmin = INFINITY, e;
+            raw_int(&a, 6, 8, 0);
+            raw_int(&bq, 6, 8, 0);
+            raw_scale(&a, ka);
+            raw_scale(&bq, kb);
+            u = a; /* block-diagonal union: b's spins are 6..11 */
+            u.n = 12;
+            for (k = 0; k < 6; ++k) u.h[6 + k] = bq.h[k];
+            for (k = 0; k < bq.m; ++k) {
+                u.r[a.m + k] = bq.r[k] + 6;
+                u.c[a.m + k] = bq.c[k] + 6;
+                u.v[a.m + k] = bq.v[k];
+            }
+            u.m = a.m + bq.m;
+            u.off = 0.0;
+            a.off = bq.off = 0.0;
+            ba = raw_make(ctx, &a);
+            bb = raw_make(ctx, &bq);
+            bu = raw_make(ctx, &u);
+            qising_bqm_presolve_qpbo(ctx, ba, fa, &na, NULL, NULL);
+            qising_bqm_presolve_qpbo(ctx, bb, fb, &nb, NULL, NULL);
+            qising_bqm_presolve_qpbo(ctx, bu, fu, &nu, NULL, NULL);
+            bad_union += memcmp(fu, fa, 6) != 0 || memcmp(fu + 6, fb, 6) != 0;
+            nfix += nu;
+            for (x = 0; x < (1u << 12); ++x) {
+                int ok = 1;
+                idx_to_spins(12, x, s);
+                for (k = 0; k < 12; ++k) ok &= !fu[k] || fu[k] == s[k];
+                qising_bqm_eval_energy(bu, QISING_VARTYPE_SPIN, s, &e);
+                if (e < gmin) gmin = e;
+                if (ok && e < cmin) cmin = e;
+            }
+            bad_pers += !(cmin <= gmin);
+            qising_bqm_destroy(ba);
+            qising_bqm_destroy(bb);
+            qising_bqm_destroy(bu);
+        }
+        t_state = keep;
+        CHECK(bad_union == 0 && bad_pers == 0 && nfix > 300, "R1 2^%d (+) 2^%d components: %d union mismatches, %d violations, %d fixed",
+              ka, kb, bad_union, bad_pers, nfix);
+    }
+    /* R1: one component spanning ~2000 bits (1e300 coupler, 1e-300 field) is left unfixed, never wrong */
+    {
+        double h[3] = {0.0, 1e-300, -3.0}, j[2] = {1e300, 1e300}, gmin = INFINITY, cmin = INFINITY, e;
+        int32_t r[2] = {0, 1}, c[2] = {1, 2}, nf = -1, k;
+        int8_t fx[3], s[3];
+        uint32_t x;
+        qising_bqm_t *b = NULL;
+        qising_bqm_create_ising_coo(ctx, 3, h, 2, r, c, j, 0.0, &b);
+        CHECK(qising_bqm_presolve_qpbo(ctx, b, fx, &nf, NULL, NULL) == QISING_OK, "R1 wide-span QPBO");
+        for (x = 0; x < 8u; ++x) {
+            int ok = 1;
+            idx_to_spins(3, x, s);
+            for (k = 0; k < 3; ++k) ok &= !fx[k] || fx[k] == s[k];
+            qising_bqm_eval_energy(b, QISING_VARTYPE_SPIN, s, &e);
+            if (e < gmin) gmin = e;
+            if (ok && e < cmin) cmin = e;
+        }
+        CHECK(nf == 0 && cmin <= gmin, "R1 wide-span component: %d fixed, persistency %s", nf, cmin <= gmin ? "kept" : "VIOLATED");
+        qising_bqm_destroy(b);
+    }
+    /* RE-AUDIT BLOCKER-R2: beta = 2000 on a model with a 1e307 field is not clamped;
+       exact P(s1 == s2) = e^2 / (e^2 + e^-2) for J12 = -0.001 */
+    {
+        double h[3] = {1e307, 0.0, 0.0}, j[1] = {-0.001};
+        int32_t r[1] = {1}, c[1] = {2};
+        const double pex = exp(2.0) / (exp(2.0) + exp(-2.0));
+        int be;
+        qising_bqm_t *b = NULL;
+        qising_bqm_create_ising_coo(ctx, 3, h, 1, r, c, j, 0.0, &b);
+        for (be = 0; be < 2; ++be) {
+            qising_sampleset_t *ss = NULL;
+            qising_sample_options_t o;
+            int same = 0;
+            qising_sample_options_init(&o);
+            o.backend = be ? QISING_BACKEND_CPU_SQA_PIMC : QISING_BACKEND_CPU_SA;
+            o.mode = QISING_MODE_SAMPLE_DIST;
+            o.beta = 2000.0;
+            o.gamma = 1e-300; /* classical limit, worldlines rigid */
+            o.trotter_slices = 4;
+            o.num_reads = 8000;
+            o.seed = 21;
+            CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss, "R2 SAMPLE_DIST run");
+            for (i = 0; ss && i < ss->num_reads; ++i) same += ss->samples[(size_t)i * 3 + 1] == ss->samples[(size_t)i * 3 + 2];
+            CHECK(fabs((double)same / 8000.0 - pex) < 0.02, "R2 %s beta 2000 next to 1e307: P(s1==s2) = %.4f vs exact %.4f",
+                  be ? "SQA" : "SA", (double)same / 8000.0, pex);
+            qising_sampleset_free(ss);
+        }
+        qising_bqm_destroy(b);
+    }
+    /* R2: beta = 2e300 in model units of a 1e307 field is 2^1058: formed as ldexp(m dE, e),
+       beta J = -0.5 -> exact P(s1 == s2) = e^0.5 / (e^0.5 + e^-0.5) */
+    {
+        double h[3] = {1e307, 0.0, 0.0}, j[1] = {-0.25e-300};
+        int32_t r[1] = {1}, c[1] = {2};
+        const double pex = exp(0.5) / (exp(0.5) + exp(-0.5));
+        int be;
+        qising_bqm_t *b = NULL;
+        qising_bqm_create_ising_coo(ctx, 3, h, 1, r, c, j, 0.0, &b);
+        for (be = 0; be < 2; ++be) {
+            qising_sampleset_t *ss = NULL;
+            qising_sample_options_t o;
+            int same = 0;
+            qising_sample_options_init(&o);
+            o.backend = be ? QISING_BACKEND_CPU_SQA_PIMC : QISING_BACKEND_CPU_SA;
+            o.mode = QISING_MODE_SAMPLE_DIST;
+            o.beta = 2e300;
+            o.gamma = 1e-320; /* beta Gamma / P ~ 5e-21: classical limit */
+            o.trotter_slices = 4;
+            o.num_reads = 8000;
+            o.seed = 23;
+            CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss, "R2 factored-beta run");
+            for (i = 0; ss && i < ss->num_reads; ++i) same += ss->samples[(size_t)i * 3 + 1] == ss->samples[(size_t)i * 3 + 2];
+            CHECK(fabs((double)same / 8000.0 - pex) < 0.02, "R2 %s beta 2e300 (2^1058 in model units): P(s1==s2) = %.4f vs exact %.4f",
+                  be ? "SQA" : "SA", (double)same / 8000.0, pex);
+            qising_sampleset_free(ss);
+        }
+        qising_bqm_destroy(b);
+    }
+    /* beta ladder 1e-310 (subnormal) .. 0.5 in log2 space: the middle of 3 sweeps is hot
+       (~1e-155), so one spin h = 1 ends down with p = 1/2 + (1 - e^-1)/2 = 0.816 */
+    {
+        double h[1] = {1.0};
+        qising_bqm_t *b = NULL;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        int down = 0;
+        const double pex = 0.5 + 0.5 * (1.0 - exp(-1.0));
+        qising_bqm_create_ising_coo(ctx, 1, h, 0, NULL, NULL, NULL, 0.0, &b);
+        qising_sample_options_init(&o);
+        o.beta_min = 1e-310;
+        o.beta_max = 0.5;
+        o.num_sweeps = 3;
+        o.num_reads = 8000;
+        o.greedy_polish = 0;
+        o.seed = 31;
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss, "log2 ladder run");
+        for (i = 0; ss && i < ss->num_reads; ++i) down += ss->samples[i] == -1;
+        CHECK(fabs((double)down / 8000.0 - pex) < 0.025, "log2 ladder 1e-310 .. 0.5 middle sweep hot: P(down) = %.4f vs %.4f",
+              (double)down / 8000.0, pex);
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(b);
+    }
+    /* R2: quantum regime with factored beta: beta 2e300, Gamma 2e-300 (beta Gamma = 4), J12 =
+       -0.25e-300 next to a frozen 1e307 spin == exact 2-spin TFIM at beta J = -0.5 */
+    {
+        double h[3] = {1e307, 0.0, 0.0}, j[1] = {-0.25e-300}, pt[4];
+        int32_t r[1] = {1}, c[1] = {2};
+        Raw t2;
+        qising_bqm_t *b = NULL;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        int same = 0;
+        memset(&t2, 0, sizeof t2);
+        t2.n = 2;
+        t2.m = 1;
+        t2.r[0] = 0;
+        t2.c[0] = 1;
+        t2.v[0] = -0.5;
+        tfim_diag(&t2, 1.0, 4.0, pt);
+        qising_bqm_create_ising_coo(ctx, 3, h, 1, r, c, j, 0.0, &b);
+        qising_sample_options_init(&o);
+        o.backend = QISING_BACKEND_CPU_SQA_PIMC;
+        o.mode = QISING_MODE_SAMPLE_DIST;
+        o.beta = 2e300;
+        o.gamma = 2e-300;
+        o.trotter_slices = 32;
+        o.num_reads = 8000;
+        o.seed = 37;
+        CHECK(qising_sample_bqm(ctx, b, &o, &ss) == QISING_OK && ss, "R2 quantum factored run");
+        for (i = 0; ss && i < ss->num_reads; ++i) same += ss->samples[(size_t)i * 3 + 1] == ss->samples[(size_t)i * 3 + 2];
+        CHECK(fabs((double)same / 8000.0 - (pt[0] + pt[3])) < 0.02, "R2 SQA beta 2e300, Gamma 2e-300: P(s1==s2) = %.4f vs exact TFIM %.4f",
+              (double)same / 8000.0, pt[0] + pt[3]);
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(b);
+    }
+    /* R2: subnormal model with an explicit Gamma 1.0 -> 0.5 schedule stays finite and exact */
+    {
+        Raw q, qs;
+        qising_bqm_t *bs;
+        qising_sampleset_t *ss = NULL;
+        qising_sample_options_t o;
+        const uint64_t keep = t_state;
+        raw_int(&q, 10, 16, 0);
+        t_state = keep;
+        qs = q;
+        raw_scale(&qs, -1070);
+        bs = raw_make(ctx, &qs);
+        qising_sample_options_init(&o);
+        o.backend = QISING_BACKEND_CPU_SQA_PIMC;
+        o.gamma_start = 1.0;
+        o.gamma_end = 0.5;
+        o.trotter_slices = 8;
+        o.num_reads = 4;
+        o.num_sweeps = 100;
+        CHECK(qising_sample_bqm(ctx, bs, &o, &ss) == QISING_OK && ss && ss->min_energy == ldexp(raw_brute_min(&q), -1070),
+              "R2 subnormal SQA, Gamma 1 -> 0.5: exact optimum");
+        for (i = 0; ss && i < ss->num_reads; ++i) CHECK(isfinite(ss->energies[i]), "R2 finite read");
+        qising_sampleset_free(ss);
+        qising_bqm_destroy(bs);
     }
     /* MEDIUM-1: TABU / SQA decisions do not depend on the offset */
     {

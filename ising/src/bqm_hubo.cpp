@@ -179,33 +179,41 @@ int32_t bqm_from_canonical(qising_context_t *ctx, int32_t n, int32_t vartype, st
     return QISING_OK;
 }
 
-// Energies are summed in units of 2^e, max(|c|, |E_0|) = f 2^e, and scaled
-// back once: exact (power of two), so a partial sum can overflow only when
-// the energy itself does (-1e308 - 1e308 + 1e308 stays -1e308), and the
-// result is +-Inf exactly when the true energy exceeds the FP64 range.
+// Energies: terms below 2^900 are summed as they are (exact for subnormals,
+// no flush of a 1e-200 field next to an unrelated 1e200 coupler). Only when
+// max(|c|, |E_0|) = f 2^e has e > 960 are the terms >= 2^900 summed in units
+// of 2^(e-960) and scaled back once (exact powers of two), so a partial sum
+// can overflow only when the energy itself does (-1e308 - 1e308 + 1e308 stays
+// -1e308), and the result is +-Inf exactly when the true energy exceeds FP64.
 namespace {
-int energy_exp(double max_abs, double offset) {
-    const double m = std::max(max_abs, std::fabs(offset));
-    int e = 0;
-    if (m > 0.0 && std::isfinite(m)) (void)std::frexp(m, &e);
-    return e;
-}
+struct ESum {
+    int ex = 0;
+    KSum hi, lo;
+    ESum(double max_abs, double offset) {
+        const double m = std::max(max_abs, std::fabs(offset));
+        int e = 0;
+        if (m > 0.0 && std::isfinite(m)) (void)std::frexp(m, &e);
+        ex = e > 960 ? e - 960 : 0;
+    }
+    void add(double t) {
+        if (ex > 0 && std::fabs(t) >= 0x1p900) hi.add(std::ldexp(t, -ex));
+        else lo.add(t);
+    }
+    double value() const { return ex > 0 ? std::ldexp(hi.value(), ex) + lo.value() : lo.value(); }
+};
 }  // namespace
 
 double bqm_energy_spins(const qising_bqm_t *b, const int8_t *s) {
-    const int ex = energy_exp(b->max_abs, b->offset);
-    KSum e;
-    e.add(std::ldexp(b->offset, -ex));
-    for (int32_t i = 0; i < b->n; ++i) e.add(std::ldexp(b->h[(size_t)i], -ex) * (double)s[i]);
-    for (size_t k = 0; k < b->uval.size(); ++k)
-        e.add(std::ldexp(b->uval[k], -ex) * (double)(s[b->urow[k]] * s[b->ucol[k]]));
-    return std::ldexp(e.value(), ex);
+    ESum e(b->max_abs, b->offset);
+    e.add(b->offset);
+    for (int32_t i = 0; i < b->n; ++i) e.add(b->h[(size_t)i] * (double)s[i]);
+    for (size_t k = 0; k < b->uval.size(); ++k) e.add(b->uval[k] * (double)(s[b->urow[k]] * s[b->ucol[k]]));
+    return e.value();
 }
 
 double hubo_energy_spins(const qising_hubo_t *hb, const int8_t *s) {
-    const int ex = energy_exp(hb->max_abs, hb->offset);
-    KSum e;
-    e.add(std::ldexp(hb->offset, -ex));
+    ESum e(hb->max_abs, hb->offset);
+    e.add(hb->offset);
     size_t nt = hb->coef.size();
     for (size_t t = 0; t < nt; ++t) {
         double p = 1.0;
@@ -220,9 +228,9 @@ double hubo_energy_spins(const qising_hubo_t *hb, const int8_t *s) {
                 p *= (double)v;
             }
         }
-        e.add(std::ldexp(hb->coef[t], -ex) * p);
+        e.add(hb->coef[t] * p);
     }
-    return std::ldexp(e.value(), ex);
+    return e.value();
 }
 
 }  // namespace qisingi

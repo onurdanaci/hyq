@@ -11,9 +11,10 @@
 // l_v -> comp(l_u) with capacity a/2 each, and a linear term a [l] the pair
 // l -> T, S -> comp(l). Hence h_i > 0: S -> v_i, vbar_i -> T; h_i < 0:
 // v_i -> T, S -> vbar_i; J < 0: v_i <-> v_j, vbar_i <-> vbar_j; J > 0:
-// vbar_i <-> v_j, v_i <-> vbar_j (capacities |h_i|, |J_ij| scaled by 2^-e
-// with M = max(|h|, |J|) = f 2^e, f in [0.5, 1): exact, and finite even for a
-// subnormal M, where 1 / M would overflow).
+// vbar_i <-> v_j, v_i <-> vbar_j (capacities |h_i|, |J_ij| scaled per
+// connected component by the power of two that puts the component's max at
+// [2^959, 2^960): exact, finite for subnormal and 1e308 models, and no term
+// of an unrelated component is flushed; see qpbo_fix).
 //
 // After Dinic's max flow the residual is symmetrised,
 //     c_sym(u -> w) = (c_f(u -> w) + c_f(comp(w) -> comp(u))) / 2,
@@ -29,7 +30,8 @@
 // are "dust" of unknown sign. A literal is fixed strongly only if it is
 // reachable with dust closed and its complement is unreachable with dust
 // open (reachability is monotone, so this holds for every reading of the
-// dust); the weak stage is skipped whenever dust touches the free literals.
+// dust); the weak stage skips every component in which dust touches a free
+// literal or leaves a free literal S-reachable.
 #include "qising_internal.hpp"
 
 #include <algorithm>
@@ -71,9 +73,42 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
     *n_fixed = 0;
     const double M = b->max_abs;
     if (n == 0 || M == 0.0) return QISING_OK;  // constant function: nothing to fix
-    int ex = 0;
-    (void)std::frexp(M, &ex);
-    auto scaled = [ex](double v) { return std::ldexp(v, -ex); };
+    // Connected components over the nonzero couplers are independent flow
+    // problems (they share only S and T), so each is scaled by its own power of
+    // two, max -> [2^959, 2^960): exact, and a 1e-200 field next to an unrelated
+    // 1e200 coupler keeps its value. A component whose own span still leaves a
+    // nonzero coefficient below 2^-1000 after scaling (span > ~1960 bits) is
+    // "unsafe": its arcs may have lost capacity, so none of its spins is fixed.
+    std::vector<int32_t> comp((size_t)n);
+    for (int32_t i = 0; i < n; ++i) comp[(size_t)i] = i;
+    auto root = [&](int32_t x) {
+        while (comp[(size_t)x] != x) x = comp[(size_t)x] = comp[(size_t)comp[(size_t)x]];
+        return x;
+    };
+    for (size_t k = 0; k < b->uval.size(); ++k)
+        if (b->uval[k] != 0.0) {
+            const int32_t a = root(b->urow[k]), c = root(b->ucol[k]);
+            if (a != c) comp[(size_t)std::max(a, c)] = std::min(a, c);
+        }
+    for (int32_t i = 0; i < n; ++i) comp[(size_t)i] = root(i);
+    std::vector<double> cmax((size_t)n, 0.0);
+    for (int32_t i = 0; i < n; ++i) cmax[(size_t)comp[(size_t)i]] = std::max(cmax[(size_t)comp[(size_t)i]], std::fabs(b->h[(size_t)i]));
+    for (size_t k = 0; k < b->uval.size(); ++k)
+        cmax[(size_t)comp[(size_t)b->urow[k]]] = std::max(cmax[(size_t)comp[(size_t)b->urow[k]]], std::fabs(b->uval[k]));
+    std::vector<int> cshift((size_t)n, 0);
+    std::vector<uint8_t> unsafe((size_t)n, 0);
+    for (int32_t i = 0; i < n; ++i)
+        if (comp[(size_t)i] == i && cmax[(size_t)i] > 0.0) {
+            int e = 0;
+            (void)std::frexp(cmax[(size_t)i], &e);
+            cshift[(size_t)i] = 960 - e;
+        }
+    auto scaled = [&](int32_t var, double v) {
+        const int32_t c = comp[(size_t)var];
+        const double w = std::ldexp(v, cshift[(size_t)c]);
+        if (v != 0.0 && !(std::fabs(w) >= 0x1p-1000)) unsafe[(size_t)c] = 1;
+        return w;
+    };
     const int32_t S = 2 * n, T = 2 * n + 1;
     auto lit = [](int32_t i, int s) { return 2 * i + (s > 0 ? 0 : 1); };
 
@@ -95,13 +130,13 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
     };
     auto term2 = [&](int32_t lu, int32_t lv, double cap) { arc_pair(lu, lv ^ 1, cap); };
     for (int32_t i = 0; i < n; ++i) {
-        double h = scaled(b->h[(size_t)i]);
+        double h = scaled(i, b->h[(size_t)i]);
         if (h > 0.0) arc_pair(lit(i, +1), T, h);        // [s_i=+]: v̄_i -> T, S -> v_i
         else if (h < 0.0) arc_pair(lit(i, -1), T, -h);  // [s_i=-]: v_i -> T, S -> v̄_i
     }
     for (size_t k = 0; k < b->uval.size(); ++k) {
         int32_t i = b->urow[k], j = b->ucol[k];
-        double J = scaled(b->uval[k]);
+        double J = scaled(i, b->uval[k]);
         if (J < 0.0) {
             term2(lit(i, +1), lit(j, -1), -J);
             term2(lit(i, -1), lit(j, +1), -J);
@@ -209,6 +244,7 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
     int32_t nf = 0;
     for (int32_t i = 0; i < n; ++i) {
         const int32_t lp = lit(i, +1), lm = lit(i, -1);
+        if (unsafe[(size_t)comp[(size_t)i]]) continue;
         if (seen[(size_t)lp] && !seen_d[(size_t)lm]) {
             fixed[i] = (int8_t)1;
             ++nf;
@@ -218,21 +254,20 @@ int32_t qpbo_fix(qising_context_t *ctx, const qising_bqm_t *b, int8_t *fixed, in
         }
     }
 
-    // weak persistency: Tarjan SCC on the remaining literals
-    auto active = [&](int32_t x) { return x < 2 * n && fixed[x >> 1] == 0; };
-    // The SCC rule needs the free literals cut off from S (and, by symmetry, T).
-    // A free literal in R' (S-reachable once dust opens) means a dust arc left
-    // the strong stage undecided: the residual order is not certain, stand down.
+    // weak persistency: Tarjan SCC on the remaining literals (SCCs never cross
+    // components). The SCC rule needs the free literals cut off from S and T:
+    // a component with a free literal in R' (S-reachable once dust opens: a
+    // dust arc left the strong stage undecided) or with dust among its free
+    // literals has an uncertain residual order and is skipped, as are unsafe
+    // components.
+    std::vector<uint8_t> skip(unsafe);
     for (int32_t x = 0; x < 2 * n; ++x)
-        if (active(x) && seen_d[(size_t)x]) {
-            *n_fixed = nf;
-            return QISING_OK;
-        }
+        if (fixed[x >> 1] == 0 && seen_d[(size_t)x]) skip[(size_t)comp[(size_t)(x >> 1)]] = 1;
+    auto free_lit = [&](int32_t x) { return x < 2 * n && fixed[x >> 1] == 0; };
     for (int64_t e = 0; e < E; ++e)
-        if (dust_arc(e) && active(tail[(size_t)e]) && active(g.to[(size_t)e])) {
-            *n_fixed = nf;  // dust among the free literals: the SCC order is not certain
-            return QISING_OK;
-        }
+        if (dust_arc(e) && free_lit(tail[(size_t)e]) && free_lit(g.to[(size_t)e]))
+            skip[(size_t)comp[(size_t)(tail[(size_t)e] >> 1)]] = 1;
+    auto active = [&](int32_t x) { return free_lit(x) && !skip[(size_t)comp[(size_t)(x >> 1)]]; };
     std::vector<int32_t> idx((size_t)g.N, -1), low((size_t)g.N, 0), stk, comp_nodes;
     std::vector<uint8_t> on((size_t)g.N, 0);
     std::vector<int32_t> cs_node;     // call stack nodes
