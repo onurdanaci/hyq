@@ -1,152 +1,136 @@
-# r027b Polemos Cross-Vendor Red-Team Audit (`03_polemos`)
+# r027b Polemos Cross-Vendor Red-Team Audit — RE-AUDIT #1 (`03_polemos`)
 
 - **Round:** `r027b-py-cut-ffsim` (Phase 17B — Python Circuit Cutting Bindings & Lazy `ffsim` Adapter)
-- **Audited Strike Commit:** `3acce0f` (`claude-opus-hitman`, over C baseline `619c345`)
-- **Polemos Auditor:** `carbon` (fresh cold Gemini Carbon High)
-- **Verdict:** **`fail`** — **`3 BLOCKER` · `5 MEDIUM` · `3 NIT`**
+- **Audited Re-Strike Commit:** `cd6c7be` (`claude-opus-hitman` strike v2, answering prior audit `ad36a22` over `3acce0f`; `py/` unchanged through `HEAD` `45e0d10`)
+- **Polemos Re-Auditor:** `carbon` (fresh cold Gemini Carbon High)
+- **Verdict:** **`fail`** — **`1 BLOCKER` · `0 MEDIUM` · `1 NIT`** *(all `11 / 11` prior findings `3B / 5M / 3N` verified closed; `1` new thread-safety / C memory-corruption `BLOCKER` + `1` `NIT` introduced in the `ParallelMultiQpuBackend` hybrid calling-thread + worker-thread scheduler)*
 
 ---
 
-## 1. Executive Summary & Scope / ABI Isolation Audit
+## 1. RE-AUDIT #1 Executive Summary & Scope / ABI / Boundary Verification
 
-Opus's `3acce0f` strike delivers clean, high-accuracy numerical plumbing across `py/hyq/cut.py` (`953` lines), `py/hyq/cut_ffsim.py` (`263` lines), `py/hyq/__init__.py` (`+18 / -1` lines), and `py/tests/test_cut.py` (`1,044` lines):
-- **Frozen Scope & `HYQ_ABI = 3` Integrity (`PASS`):** `git diff --stat 619c345..3acce0f -- include/ alg/ core/ compile/ sim/ cal/ opt/ py/hyq/_abi.py ising/ py/qising/ wiki/` is **`0` lines**. `HYQ_ABI = 3` (`30` frozen `_abi.py` structs) and sibling `QISING_ABI = 1` are untouched. `python3 _tools/check_boundaries.py` and `python3 -I _tools/links.py` (`1,956` files, `3,785` links) pass with **`0` banned domain words**.
-- **Struct Layout & `22` Export Signatures (`PASS`):** Independently verified all **`7` LP64 struct sizes** (`HyqForgeOptions: 72 B`, `HyqForgeEvalResult: 80 B`, `HyqCutPlanInfo: 48 B`, `HyqCutOptions: 80 B`, `HyqCutEvalResult: 88 B`, `HyqCutPsdReport: 104 B`, `HyqCutBlockOptOptions: 72 B`), all **`75` `offsetof` field offsets** against `include/hyq/cut.h`, all **`22` C99 function prototypes**, and `HAVE_CUT_SYMBOLS = False` graceful `HYQ_E_UNSUPPORTED` degradation across all `14` C-backed callables plus `_layout_check()`.
-- **Stdlib-Only Core Firewall (`PASS`):** Verified in an isolated subprocess inserting a `sys.meta_path` blocker for `numpy`, `scipy`, `matplotlib`, `qiskit`, and `ffsim` *before* `import hyq`: `hyq.cut` imports eagerly, `hyq.cut_ffsim` remains lazy until attribute access (`__getattr__`), `qising` is absent from `sys.modules`, and every Track (a), Track (b), `MuxBackend`, `ParallelMultiQpuBackend`, `CircuitTap`, `draw("text" | "svg")`, and `cut_ffsim` mock API executes with `0` blocked imports.
-- **Independent Fleet & CUDA GPU Execution (`PASS` on positive capability gates):**
-  - **MacBook Air (Apple clang, Darwin arm64):** `py/tests/test_cut.py` passes **`292 / 0`** (`1.97 s`, Python `3.12.0`, no `ffsim`) and **`303 / 0`** (`3.04 s`, Python `3.13.4`, `ffsim 0.0.87`, `numpy 2.5.5`). Cold Polemos capability suite `/tmp/r027b_polemos/probe_r027b.py` passes **`258 / 0`** (no `ffsim`) and **`259 / 0`** (`ffsim 0.0.87`), including Tutorial `4.1` `185`-term / `E_0 = -74.99542977 Ha` sector FCI parity (`|diff| <= 3.1e-13`) and a `200x` create/run/close RSS stress loop (`+256` to `+304 KiB` flat RSS).
-  - **`laptop-01` (`odanaci-creator-m16-a11ud`, Ubuntu 22.04, `gcc 11.4`, `NVIDIA GeForce RTX 3050 Ti Laptop GPU` `sm_86`):** `HYQ_USE_GPU=1` `py/tests/test_cut.py` passes **`292 / 0`** (`4.20 s`, `/usr/bin/python3` `3.10.12`) and **`303 / 0`** (`6.85 s`, `ffvenv` `ffsim 0.0.80`, `numpy 2.2.6`). Cold Polemos capability suite passes **`277 / 0`** (no `ffsim`) and **`278 / 0`** (`ffsim 0.0.80`), including live `RTX 3050 Ti` `GpuNoiselessSim` (`NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N`: `|CPU - GPU| <= 1e-12`), `GpuNoisySim` on 5Q `ibmq_ourense` (`PTM_PAULI`, `SUPEROP_2N`: `<= 1e-10`; `TRAJECTORIES` `8,000` shots within `3.5 sigma`), `MuxBackend` / `ParallelMultiQpuBackend` over `[GpuNoiselessSim, RefStatevector]`, and `200x` RSS flatness (`+60` to `+68 KiB`).
+1. **Writable Scope & Frozen ABI Integrity (`PASS`):**
+   - `git show --stat cd6c7be` touches **only** `py/hyq/cut.py` (`1,007` lines), `py/hyq/cut_ffsim.py` (`318` lines), `py/tests/test_cut.py` (`1,190` lines), `4` run directories under `runs/`, and `agent_notebook/rounds/r027b-py-cut-ffsim/02_strike/output/{strike-report.md,check.md}` (`py/hyq/__init__.py` remains `85` lines from `3acce0f`).
+   - `git diff 619c345..cd6c7be --stat -- include/ alg/ core/ compile/ sim/ cal/ opt/ py/hyq/_abi.py ising/ py/qising/ wiki/` is **`0` lines**. `HYQ_ABI = 3` (`30` frozen `_abi.py` structs), `include/hyq/cut.h` (`7` LP64 structs `72/80/48/80/88/104/72 B`, `75` field offsets, `22` exports), and sibling `QISING_ABI = 1` are untouched.
+   - `python3 -B _tools/check_boundaries.py` (`pass`), `python3 -I _tools/links.py` (`2,001` files, `3,840` links, `0` broken), `PYTHONPATH=py python3 py/tests/test_polemos_py.py` (`91 hold, 0 broken`), and case-insensitive banned-word scans across all strike files pass with **`0` violations**.
+   - `HAVE_CUT_SYMBOLS = False` graceful degradation (`HyqError(HYQ_E_UNSUPPORTED)` across all `14` C-backed entry points + `_layout_check()`) and full-API `sys.meta_path` stdlib firewall (blocking `numpy`, `scipy`, `matplotlib`, `qiskit`, `ffsim`, `qising` before `import hyq`) both pass `100%`.
 
-However, cold adversarial probing (`/tmp/r027b_polemos/probe_r027b.py` + GCC AddressSanitizer shared-library reproducers on `laptop-01`) exposed **`3 BLOCKER`s**, **`5 MEDIUM`s**, and **`3 NIT`s** across memory safety (Trap `#38`), `Handle` lifetime / thread safety, cloud SQLite `JobManifest` execution, and Trap `#47` validation.
+2. **Closure of Prior Audit (`ad36a22`) Findings (`11 / 11` CLOSED) & Fleet Regression Suites (`PASS`):**
+   - Every one of the `11` findings (`BLOCKER-01`..`03`, `MEDIUM-01`..`05`, `NIT-01`..`03`) from the initial audit of `3acce0f` is verified closed on its reported mechanism across **MacBook Air** (no-`ffsim` Python `3.12.0` + `ffsim 0.0.87` Python `3.13.4`) and **`laptop-01`** (`RTX 3050 Ti` CUDA `HYQ_USE_GPU=1` Python `3.10.12` + `ffsim 0.0.80` `ffvenv` + fresh GCC `11.4` ASan+UBSan `/tmp/r027b_reaudit/libhyq_asan.so`).
+   - All `16` Python test suites in `py/tests/` pass on Air (`0` failures), and `py/tests/test_cut.py` passes **`347 / 0`** (without `ffsim`) and **`358 / 0`** (with `ffsim`) across Air, `laptop-01` CUDA, and `laptop-01` GCC ASan+UBSan.
 
----
-
-## 2. Findings Ledger (`3 BLOCKER` · `5 MEDIUM` · `3 NIT`)
-
-### `BLOCKER-01` — Trap `#38` Unchecked Optimizer Dimension `opt.n` in `CutVQE` & `ForgedVQE` Triggers C Heap Buffer Over-Read (`ask`) and Heap Buffer Overflow Write (`best`)
-
-- **Location:** `py/hyq/cut.py:298-301` (`_opt`), `py/hyq/cut.py:524-530` (`CutVQE.__init__`), `py/hyq/cut.py:692-702` (`ForgedVQE.__init__`)
-- **Mechanism:** Under frozen `HYQ_ABI = 3`, `hyq_opt` (`include/hyq/opt.h`) has no `dim` field in its vtable: `opt->ask` returns a raw `const double *pts` buffer sized for `npts * opt.n` doubles, and `opt->best` writes `opt.n` doubles into a lengthless `double *x_out` buffer (`s->th_best`, allocated for `s->np + 1` doubles at `alg/src/cut.c:1970` and `alg/src/forge.c:1153`). Prior Python wrappers (`QAOA` at `py/hyq/algorithms.py:447`, `SSVQE` at `py/hyq/excited.py:342`, `PSROpt` at `py/hyq/optimizers.py:513`, `GradVQE` at `py/hyq/optimizers.py:585`) explicitly enforce `opt.n == expected_nparams` in Python before calling C (`Trap #38`). `CutVQE` and `ForgedVQE` omit this check completely:
-  1. When `opt.n < np` — including the realistic asymmetric open-shell forging mistake where `U` has `9` parameters, `spin_symmetric=False` requires `18` parameters (`theta_A` + `theta_B`), and the caller supplies `COBYLA([0.1] * 9)` — `cv_next` (`alg/src/cut.c:1891`) and `fv_next` (`alg/src/forge.c:1060`) read past `pts` on the C heap, leaking raw adjacent heap bytes (e.g. `3.39519326574e-313` on Air, `1.6e-322` on `laptop-01`) directly into `Report.values`.
-  2. When `opt.n > np` (e.g. `SPSA([0.25] * 16)` or `COBYLA([0.25] * 256)` on a `1`-parameter circuit), `spsa_best` / `cob_best` **writes past `s->th_best` on the C heap**, overwriting adjacent C structs (on Air, `0.25 == 0x3fd0000000000000` overwrote an adjacent `hyq_pauli.x` bitmask, yielding `observable Pauli support 0x3fd0000000000000 out of range for 2 qubits` before `SIGSEGV` `rc = -11` / `SIGTRAP` `rc = -5`!).
-  3. Additionally, `_opt(opt)` (`py/hyq/cut.py:298-301`) only checks `isinstance(opt, Handle) and hasattr(opt, "ptr")` and its error string explicitly lists `GradOpt` (`"opt must be a hyq optimizer (SPSA, CMAES, COBYLA, GradOpt, ...)"`), which passes `_opt()` and then fails with `ctypes.ArgumentError: expected LP_HyqOpt instance instead of LP_HyqGradOpt` instead of `TypeError`.
-- **Live GCC AddressSanitizer Confirmation (`laptop-01`, `/tmp/r027b_polemos/laptop01_asan_b1.log`):**
-  - `CutVQE` (`opt.n = 1 < plan.nparams = 16`): `ERROR: AddressSanitizer: heap-buffer-overflow ... READ of size 256 ... in cv_next alg/src/cut.c:1891`
-  - `CutVQE` (`opt.n = 16 > plan.nparams = 1`): `ERROR: AddressSanitizer: heap-buffer-overflow ... WRITE of size 128 ... in spsa_best opt/src/hyq_opt.c:100 -> cv_next alg/src/cut.c:1877`
-  - `ForgedVQE` (`opt.n = 9 < s->np = 18`, `spin_symmetric=False`): `ERROR: AddressSanitizer: heap-buffer-overflow ... READ of size 8 ... in fv_next alg/src/forge.c:1060`
-  - `ForgedVQE` (`opt.n = 16 > s->np = 1`): `ERROR: AddressSanitizer: heap-buffer-overflow ... WRITE of size 128 ... in cob_best opt/src/cmaes_cobyla.c:471 -> fv_next alg/src/forge.c:1041`
-- **Required Fix:** In `_opt(opt)`, verify `isinstance(getattr(opt, "ptr", None), POINTER(_abi.HyqOpt))` (clarifying that `GradOpt` requires `PSROpt` / `FDGradOpt` or `GradVQE`). In `CutVQE.__init__`, check `opt.n == plan.nparams` (`ValueError` on mismatch). In `ForgedVQE.__init__`, compute `expected_np = npA if (cb is None and o.spin_symmetric) else (npA + (int(cb.contents.nparams) if cb is not None else npA))` and check `opt.n == expected_np` (`ValueError` on mismatch).
+3. **Why RE-AUDIT #1 Fails (`1 BLOCKER` · `0 MEDIUM` · `1 NIT`):**
+   - To fix `BLOCKER-03` within `r027b`'s writable scope, `ParallelMultiQpuBackend` (`py/hyq/cut.py:841, 929-930`) added a hybrid calling-thread + `ThreadPoolExecutor` scheduler. However, `self._bound = [_thread_bound(b) for b in bs]` was computed **per individual backend** instead of **propagated across each shared-state lane** (`self.lanes`).
+   - Whenever a lane (`self.lanes[i] == self.lanes[j]`, either from `_lanes()` shared-state union-find or from `serialize=True`) mixes an SQLite-manifest `CloudQpuAdapter` (`_bound == True`) with a non-SQLite backend (`_bound == False`), `_execute` **splits that single lane across two concurrent threads** (`("caller",)` on the calling thread vs `("lane", L)` on a worker thread), causing **silent `O(1)` C statevector corruption (`<Z_0> = 1.3491 > 1.0` with `HYQ_OK`)**, **freed C heap reads + GCC AddressSanitizer `DEADLYSIGNAL SEGV` inside `hyq_compiler_run` (`compile/src/hyq_compile.c:607`)**, and **concurrent multi-thread execution even when `serialize=True` is explicitly passed** (`NEW-BLOCKER-01`).
 
 ---
 
-### `BLOCKER-02` — `ParallelMultiQpuBackend` Broken `Handle` Dependency Wiring: Permanent C Handle Leak on Partial Init Failure, Bypassed Use-After-Close Check, & Unserialized `CloudQpuAdapter` Shared C State
+## 2. Prior Findings Closure Ledger (`11 / 11` Verified Closed)
 
-- **Location:** `py/hyq/cut.py:751-780` (`_closure`, `_lanes`), `py/hyq/cut.py:795-814` (`ParallelMultiQpuBackend.__init__`, `_destroy_now`)
-- **Three coupled defects:**
-  1. **Permanent C handle leak on failed construction (`Trap #38`):** Lines `803-805` run `for b in bs: b._retain(); self._retained = True` without `try / except` prior to `super().__init__`. Calling `ParallelMultiQpuBackend([live_sim, closed_sim])` increments `live_sim._borrowers` to `1`, then raises `ValueError` on `closed_sim._retain()` before `self._retained` or `_init_handle` is reached. Thereafter `live_sim._borrowers` remains `1` permanently: `live_sim.close()` leaves `live_sim._raw` non-`NULL` forever, leaking the C simulator / GPU context. (Compare `CircuitTap.__init__` in `py/hyq/tap.py:78-88`.)
-  2. **Bypassed `_check_usable()` when an inner backend is closed (`Trap #38`):** Because `ParallelMultiQpuBackend` leaves `self._deps == ()` instead of `self._deps = tuple(bs)`, calling `b0.close()` while `pm = ParallelMultiQpuBackend([b0, b1])` lives does **not** make `pm.ptr` (or outer wrappers `ZNE(pm)`, `Record(pm)`, `MuxBackend([pm])`) raise `ValueError`! In our probe with `max_qubits=[2, 6]`, closing `b0.close()` left `pm.ptr` accessible, allowed `4Q` requests routed to `b1` to silently succeed (`HYQ_OK`) despite a closed dependency, and on mixed `2Q + 4Q` batches dispatched `b1` concurrently on a worker thread (incurring partial spend) before failing on closed `b0`.
-  3. **Shared `CloudQpuAdapter` simulator / `Compiler` data race (`r027a` BLOCKER-01 recurrence):** `_closure(h)` (`lines 751-761`) walks only `_deps` and `inner`, ignoring `CloudQpuAdapter.compiler` (`hyq_compiler_run` reuses a single non-reentrant C buffer, `py/hyq/backends.py:303`) and `getattr(getattr(x, "transport", None), "sim", None)` (`MockCloudTransport.sim`). Passing `[ca1, ca2]` sharing a `Compiler` or `MockCloudTransport` simulator assigns separate concurrent lanes `[0, 1]`, racing on non-reentrant C memory across worker threads.
-- **Required Fix:** Follow `CircuitTap.__init__` (`py/hyq/tap.py:78-88`): retain `bs` inside `try ... except BaseException` releasing already-retained handles on failure, set `self._deps = tuple(bs)` (so `Handle._check_usable()` and `Handle._destroy_now()` work uniformly without custom `_retained` state), and extend `_closure(h)` to traverse `getattr(x, "compiler", None)`, `getattr(x, "manifest", None)`, `getattr(x, "transport", None)`, and `getattr(getattr(x, "transport", None), "sim", None)`.
-
----
-
-### `BLOCKER-03` — `ParallelMultiQpuBackend` Crashes 100% of the Time with SQLite WAL `JobManifest`-Backed `CloudQpuAdapter` Instances
-
-- **Location:** `py/hyq/cut.py:875-907` (`ParallelMultiQpuBackend._execute`) vs `py/hyq/providers/manifest.py:187` (`JobManifest.__init__`)
-- **Mechanism:** `p027` §4.1 specifies `ParallelMultiQpuBackend` specifically so that *"when `backends` are `hyq.providers.CloudQpuAdapter` instances backed by SQLite WAL `JobManifest`, independent small-QPU queues submit concurrently and resume crash-safely with `0` duplicate cloud jobs."* However, `JobManifest(path, fmt="sqlite")` opens `sqlite3.connect(self.path, isolation_level=None)` on the caller's thread (`check_same_thread=True` by default in Python `sqlite3`), while `ParallelMultiQpuBackend._execute` executes every lane inside `ThreadPoolExecutor` worker threads. Even with two completely separate SQLite manifest files (`qpu1.sqlite`, `qpu2.sqlite`), every run fails immediately with:
-  `HyqError(HYQ_E_BACKEND, "... inner backend 0 failed (-4): cloud:mock: ProgrammingError: SQLite objects created in a thread can only be used in that same thread.")`
-  `py/tests/test_cut.py:826-833` missed this because it constructed both mock providers with `manifest=None`.
-- **Required Fix:** Open SQLite WAL manifests in `py/hyq/providers/manifest.py` with `check_same_thread=False` guarded by a per-`JobManifest` `threading.RLock()` around `_db` operations (and include `x.manifest` — plus normalized `os.path.realpath(x.manifest.path)` when two `JobManifest` instances point to the same file — in `_closure` / lane grouping in `py/hyq/cut.py`), and add a live `ParallelMultiQpuBackend` + SQLite WAL `JobManifest` crash-resume regression test in `py/tests/test_cut.py`. (Note: `py/hyq/providers/manifest.py` is inside `py/`, which is not in `01_brief`'s frozen list; confirm scope in `04_aufhebung` if `py/hyq/providers/manifest.py` is touched, or open/serialize thread-safely.)
-
----
-
-### `MEDIUM-01` — Trap `#47` `int(x)` / `float(x)` Pre-Coercion Bypasses, Unvalidated `hop_circuit` / `xor_offset`, and Silent `NaN` Swallowing in `py/hyq/cut_ffsim.py`
-
-- **Location:** `py/hyq/cut_ffsim.py:83-84, 114-117, 134-143, 151-155, 178, 204-207`
-- **Confirmed Bypasses (`10` live reproducers in `/tmp/r027b_polemos/probe_r027b.py`):**
-  1. `_hop_pairs` (`lines 134, 137, 143`): wraps `int(norb)`, `int(v)`, and `float(t)` *before* `_abi.check_int` / `_abi.check_float` (verbatim Trap `#47`!), silently accepting `interaction_pairs=[(False, True)]`, `thetas=[True]`, `norb=2.9`, `interaction_pairs=[(0, 1.9)]`, and `thetas=["0.25"]`. (To accept `numpy` integer/float scalars without importing `numpy` while obeying Trap `#47`, reject `isinstance(v, bool)` first, then use `operator.index(v)` for ints, and reject `isinstance(v, (bool, str, bytes, bytearray))` before `__float__` for floats.)
-  2. `_occ_mask` (`line 178`): wraps `int(p)` before `_abi.check_int`, silently accepting `occupations_to_bitstrings([[False, True]], 3)` and `[[0.9, 1.9]]` as `([3], None)`.
-  3. `hop_circuit` (`lines 151-155`): `prs = [(int(p), int(q)) for p, q in interaction_pairs]` omits `_abi.check_int`, `0 <= p, q < n`, `p != q`, non-empty `prs`, and `isinstance(cz, bool)` checks (`hop_circuit(3, [(0, 0)], 1, cz=False)` and `hop_circuit(3, [(False, True)], 1)` silently succeed; `hop_circuit(3, [], 1)` raises `ZeroDivisionError`).
-  4. `xor_offset` (`lines 204-207`): `zip(bitstrings_A, bitstrings_B)` silently truncates unequal lengths (`xor_offset([1], [3, 999]) -> 2`), `int(a) ^ int(b)` accepts `bool` (`xor_offset([False], [True]) -> 1`) and negative ints, and empty inputs return `None` instead of raising `ValueError`.
-  5. `blocked_jw_from_fermion_tensors` (`lines 83-84, 114-117`): `core_energy` and `tol` are not checked for `math.isfinite` (or `tol >= 0`). Because `abs(NaN) > tol` is `False`, `core_energy=float("nan")` silently drops the core energy, `core_energy=float("inf")` emits an infinite Pauli weight, and `tol=float("nan")` disables the non-Hermitian imaginary-residue check (`abs(c.imag) > NaN` is `False`) while dropping all terms!
-
----
-
-### `MEDIUM-02` — `CutBlockVQE` Omits `"polish_true_cost"` from Boolean `switches`, Rejecting `polish_true_cost=False` / `True`
-
-- **Location:** `py/hyq/cut.py:543`
-- **Mechanism:** `py/hyq/cut.py:18` documents `"0 / 1 switches accept only bool / 0 / 1 (Trap #47)"`, enforced on `("group_commuting", "deduplicate_local")` in `_cut_opts` and `("spin_symmetric", "skip_pauli_symmetries", "group_commuting")` in `_forge_opts`. `CutBlockVQE.__init__` passes `switches=()` to `_fill(HyqCutBlockOptOptions, ...)`, omitting `"polish_true_cost"` (`0 | 1` in `include/hyq/cut.h:219`). Calling `CutBlockVQE(plan, H, theta0, polish_true_cost=False)` raises `ValueError: polish_true_cost must be an integer (bool rejected), got 'bool'`.
-- **Required Fix:** Pass `("polish_true_cost",)` as `switches` in `CutBlockVQE.__init__`.
-
----
-
-### `MEDIUM-03` — `_cut_opts` Silently Ignores `custom_pairs` When `model != "spm_custom"`
-
-- **Location:** `py/hyq/cut.py:265-279`
-- **Mechanism:** Calling `cut_eval_observable(plan, H, theta, backend, custom_pairs=[(0, 0)])` without `model="spm_custom"` (leaving `model="cpm"` default, or passing `model="spm_diag"` / `"spm_cross"`) populates `ncustom_pairs / custom_pair_i / custom_pair_j`, which C ignores whenever `o->model != HYQ_CUT_MODEL_SPM_CUSTOM` (`alg/src/cut.c:830, 1792`), silently evaluating all `T^2` `CPM` terms (`terms_evaluated == 4`) instead of the caller's custom pairs!
-- **Required Fix:** In `_cut_opts`, raise `ValueError("custom_pairs requires model='spm_custom'")` when `custom_pairs is not None and o.model != HYQ_CUT_MODEL_SPM_CUSTOM` (and `ValueError("model='spm_custom' requires custom_pairs")` when `o.model == HYQ_CUT_MODEL_SPM_CUSTOM and custom_pairs is None`).
-
----
-
-### `MEDIUM-04` — `ParallelMultiQpuBackend` Silently Accepts Invalid Integer `policy` Values and Falls Back to Round-Robin
-
-- **Location:** `py/hyq/cut.py:220-228` (`_enum`), `py/hyq/cut.py:801, 826-832` (`ParallelMultiQpuBackend`)
-- **Mechanism:** `_enum(name, v, table)` accepts any `int32` without checking `v in table.values()`. While C `hyq_cut_mux_backend_new` rejects `MuxBackend([ref], policy=999)` with `HyqError(HYQ_E_ARG)`, pure-Python `ParallelMultiQpuBackend([ref], policy=999)` (or `policy=-5`) never calls C, silently accepting the bogus integer and falling into the `else:` round-robin branch (`line 831`).
-- **Required Fix:** Validate `v in table.values()` (allowing `0` only if `0` is explicitly documented as default, matching `alg/src/cut.c:1761`) inside `_enum` or `ParallelMultiQpuBackend.__init__`.
-
----
-
-### `MEDIUM-05` — `hyq.draw(sub)` on `OwnedCircuit` Advertised in `py/hyq/cut.py:7` Docstring & `p027` §4.1 Raises `TypeError`
-
-- **Location:** `py/hyq/cut.py:7`, `py/tests/test_cut.py:789-790` (and `py/hyq/draw.py:490`)
-- **Mechanism:** `py/hyq/cut.py` line 7's quickstart example states:
-  `sub = plan.subcircuit(1, 0, 3, "real")  # an OwnedCircuit: hyq.draw(sub), any Backend`
-  matching `p027` §4.1 (`hyq.draw(sub, output="text" | "svg" | "mpl")`). Calling `hyq.draw(sub)` or `hyq.draw(sub, output="text" | "svg")` actually raises `TypeError: expected a CircuitSnapshot or NativeSnapshot, got OwnedCircuit` (`py/hyq/draw.py:491`). `py/tests/test_cut.py:789` masked this by calling `sub.draw("text")` while naming the check `"hyq.draw text / svg of plan.subcircuit"`.
-- **Required Fix:** Either coerce `Circuit` / `OwnedCircuit` (`snap.to_circuit().snapshot()` / `snap.snapshot()`) inside `py/hyq/draw.py` (if permitted in `04_aufhebung` scope, making `hyq.draw(sub, output="text" | "svg" | "mpl")` work everywhere as `p027` §4.1 & `r027d` expect), or update `py/hyq/cut.py:7` to `sub.draw("text")` so module sample code does not crash.
-
----
-
-### `NIT-01` — Tautological `) or True` Assertion in `py/tests/test_cut.py:889-890`
-
-- **Location:** `py/tests/test_cut.py:889-890`
-- **Detail:** `check(isinstance(raises(ValueError, cf.blocked_jw_from_fermion_tensors, [[0.0, 1j], [-1j, 0.0]], ...), (ValueError, TypeError)) or True, "complex input")` unconditionally passes because of `or True` (added after `raises(ValueError, ...)` returned `("wrong", TypeError(...))` on Python 3.9 where `complex.__float__` raises `TypeError`). Use `raises((ValueError, TypeError), ...)` without `or True`.
-
-### `NIT-02` — Deterministic Handle Cleanup in `compile_forged_subcircuits`
-
-- **Location:** `py/hyq/cut_ffsim.py:235, 245-248`
-- **Detail:** When `compiler_or_hw` is a `Hardware`, `compile_forged_subcircuits` allocates a temporary `comp = Compiler(compiler_or_hw, **compile_opts)` and leaves it open until GC; if `compile_snapshot` raises mid-loop, already-created `OwnedCircuit` handles in `out` / `oc` also wait on GC. Wrap the loop in `try / except / finally` closing the owned temporary `comp` in `finally:` and closing `out` / `oc` on exception.
-
-### `NIT-03` — `strike-report.md` Line Count & `ParallelMultiQpuBackend` Partial-Spend Prefix Order
-
-- **Location:** `strike-report.md` §1 (`243` vs actual `263` lines for `py/hyq/cut_ffsim.py`) and `py/hyq/cut.py:913`
-- **Detail:** `ParallelMultiQpuBackend._execute` formats `"%s after %d inner backend(s) completed; partial spend ..."` with the inner error `%s` first; if an inner Python exception exceeds ~420 bytes, `PythonQpuBackend`'s 512-byte `_err_buf` truncates the trailing `partial spend ...` telemetry. Putting `partial spend ...` before `inner error: ...` (matching C `mux_run` at `alg/src/cut.c:1716`) prevents truncation.
-
----
-
-## 3. Explicit Rulings on Opus's `7` Disclosures (`strike-report.md` §4)
-
-| # | Disclosure in `strike-report.md` §4 | Polemos Ruling | Verification Basis |
+| Prior ID | Summary (`3acce0f`) | Re-Audit #1 Verification (`cd6c7be`) | Status |
 |---|---|---|---|
-| **1** | **Meaning of `"C == Py bitwise"`:** Bitwise-exact for C `hyq_run` vs `run_python_loop` (`CutVQE`, `CutBlockVQE`, `ForgedVQE`) and pass-through routing layers (`MuxBackend`, `ParallelMultiQpuBackend`, `CircuitTap`, `forward_to`) on each host; `<= 1e-12` (`<= 1.9e-16` Track b, `<= 3.1e-13` Track a) against independent pure-Python summation mirrors; minor cross-compiler FMA/libm drift across 3 `HOMOTOPY` sweeps (`-0.452595220151` Apple clang vs `-0.453430362935` GCC 11.4). | **ACCEPTED** | Independently reproduced on both `Air` (Apple clang) and `laptop-01` (`gcc 11.4`). Different summation trees and compiler FMA contractions cannot be bitwise identical, whereas same-host `hyq_run == run_python_loop` and routing layers are verified bit-exact. |
-| **2** | **`ffsim` `SingleFactorizedHamiltonian` PSD assumption:** `ffsim.multireference_state_prod` assumes a PSD 2-body tensor (`tol=1e-8`) and fails on indefinite 2-body tensors where `hyq` matches exact `ffsim.linear_operator`. | **ACCEPTED** | Independently reproduced in `/tmp/r027b_polemos/probe_r027b.py` Section 7 on an indefinite $N = 3$ tensor $G = L_1 \otimes L_1 - 1.7\, L_2 \otimes L_2$ (`ffsim 0.0.87` on Air & `0.0.80` on `laptop-01`): `\|E_hyq - E_linear_operator\| <= 1e-12` while `multireference_state_prod` diverged by `> 1e-2`. |
-| **3** | **Hop-gate sign convention (`C phi = -2 * theta_ffsim`):** `ffsim`'s $\mathrm{NN}(\pi)\exp(\theta(a_p^\dagger a_q - \mathrm{h.c.}))$ maps to `CZ` + `PAULI_ROT` scales `(-1/2, +1/2)` on $\varphi = 2\theta$ (flipped for $p > q$), whereas C `EDDINS_CZ` uses `(+1/2, -1/2)`, so $\varphi_{\text{C}} = -2\theta_{\text{ffsim}}$. | **ACCEPTED** | Independently verified across all 12 directed pairs $(p, q)$ on $N = 4$ (adjacent & non-adjacent JW `Z_mid` strings) and 2/3-layer brick-wall circuits (`\|E_C(-2*theta) - E_adapter(2*theta)\| <= 1e-12`, `\|E_hyq - E_ffsim\| <= 2.1e-13`). |
-| **4** | **`H3` XOR-offset & Heisenberg `U != V` refusal:** `xor_offset(A, B)` exposes constant $c = b_{n,A} \oplus b_{n,B}$ (else `None`); open-shell $U \neq V$ uses Schrödinger forging with `bitstrings_B` (`spin_symmetric=0`); Heisenberg refuses $U \neq V$ with `HYQ_E_ARG`. | **ACCEPTED ON MATH, FIX `MEDIUM-01`** | Verified `bitstrings_B` == prepended $X^c$ on $V$ to `<= 1e-12` when `xor_offset == c` and `HYQ_E_ARG` refusal in `HEISENBERG`; fix `xor_offset` length/`bool` checks and `occupations_to_bitstrings` Trap `#47` `int(p)` pre-coercion (`MEDIUM-01`). |
-| **5** | **`ReadoutFix` noisy target (`ro_u = ro_d = 0`, same compiler layout):** `ReadoutFix(3)` on 5Q `ibmq_ourense` `SUPEROP_2N` (`20,000` shots: `0.2044 +- 0.0054`) targets the readout-free noisy channel (`0.2090`, `0.85 sigma`), not gate-noiseless SV (`0.1854`). | **ACCEPTED** | Scientifically exact: tensor-product confusion inversion removes measurement readout error only, leaving Markovian gate/idle channels intact. |
-| **6** | **`USE_QISKIT_C=1` compiler fallback:** `compile_forged_subcircuits` builds `Compiler(hw)` (`HYQ_COMPILER_QISKIT_C`), routing to Qiskit C when linked with `USE_QISKIT_C=1` and to the deterministic built-in pass otherwise. | **ACCEPTED** | Matches `01_brief` Deliverable 2 verbatim (`4` `ibmq_ourense` snapshots + OpenQASM 3 export verified); apply `NIT-02` deterministic `comp.close()`. |
-| **7** | **Duck-typed spin-sector inputs (no `qiskit_nature` import) & opaque-closure lane limit (§3):** Generic extra-field `NotImplementedError` avoids banned imports/identifiers; arbitrary user `PythonQpuBackend(fn)` closures are invisible to `_closure()`. | **PARTIAL (`7a` ACCEPTED; `7b` BLOCKED BY `B2`/`B3`)** | Refusing untranslated operator attributes (`final_rotation` etc.) with `NotImplementedError` is clean. However, `hyq.providers.CloudQpuAdapter` is `hyq`'s own class (not an opaque user closure!), and `ParallelMultiQpuBackend` fails on its SQLite `JobManifest` (`BLOCKER-03`) and misses its `.compiler` / `.transport.sim` / `.manifest` attributes (`BLOCKER-02`). |
+| **`BLOCKER-01`** | `CutVQE` & `ForgedVQE` omitted `opt.n` & `HyqOpt` checks (`Trap #38`), causing ASan C heap over-read (`ask`) & overflow write (`best`). | `_opt(opt, nparams, what)` (`py/hyq/cut.py:306-314`) enforces `isinstance(opt, HyqOpt)` (`TypeError` on `Adam`, `AMSGrad`, `SGD`, `LBFGS`, non-optimizers) and `opt.n == nparams` (`ValueError` on `opt.n < np`, `opt.n > np`, `nparams == 0`, symmetric `npA`, `spin_symmetric=False` `2*npA`, and distinct `circuit_B` `npA + npB`). Verified across all `10` `HyqOpt` families (`SPSA`, `CMAES`, `COBYLA`, `SPSA2`, `Powell`, `NelderMead`, `FDGradOpt(Adam)`, `FDGradOpt(LBFGS)`, `PSROpt`, `RotosolveOpt`) + hostile mismatches against GCC ASan+UBSan `/tmp/r027b_reaudit/libhyq_asan.so` on `laptop-01`: **`0` sanitizer errors, `0` OOB reads/writes**. | **CLOSED** |
+| **`BLOCKER-02`** | `ParallelMultiQpuBackend` leaked `_borrowers` on partial init failure, left `_deps = ()` bypassing inner `close()`, and missed cloud `.compiler` / `.transport.sim` in `_closure()`. | `ParallelMultiQpuBackend.__init__` (`py/hyq/cut.py:842-852`) wraps `_retain()` in `try / except BaseException` releasing held handles on failure (`[b0, b1, closed]`, bad `max_qubits`/`policy`/`serialize` all leave `_borrowers == 0` and `_raw is None` on close), sets `self._deps = tuple(bs)` + `_execute` pre-check (`0` items dispatched to surviving widths after inner `close()`, outer `ZNE(pm)` blocked), and `_closure()` traverses `_deps`, `inner`, `compiler`, `manifest` (plus `os.path.realpath` across symlinks), `transport`, and `sim` (verified across `ZNE(ReadoutFix(ca1))` + `Record(ca2)`). | **CLOSED** |
+| **`BLOCKER-03`** | `ParallelMultiQpuBackend` crashed 100% of the time with `sqlite3.ProgrammingError` on SQLite WAL `JobManifest`-backed `CloudQpuAdapter`s. | Thread-bound SQLite lanes run on the calling thread (`py/hyq/cut.py:788-804, 929-937`). Verified crash-free over `2` SQLite WAL manifests + mid-batch `SimulatedCrash` recovery (`0` duplicate submissions on completed QPU; `0` new submissions and bit-exact value on reopened manifests) + mixed `[SQLite, JSON, RefStatevector]` and `[SQLite, 2x GpuNoiselessSim]` runs. Scope disclosure accepted (Section 4 below), subject to fixing `NEW-BLOCKER-01` in the hybrid lane scheduler. | **CLOSED** *(see §3 `NEW-BLOCKER-01` & §4 Ruling)* |
+| **`MEDIUM-01`** | `py/hyq/cut_ffsim.py` `int()`/`float()` pre-coercions (`Trap #47`), unvalidated `hop_circuit`/`xor_offset`, and silent `NaN`/`Inf` `core_energy`/`tol` swallowing. | `_int` (`operator.index`, `bool` refused), `_real` (`bool`/`str`/`bytes` refused, finite), and `_pairs` (`p != q`, range, non-empty) (`py/hyq/cut_ffsim.py:53-91`) reject all `10+` reproducers across `from_ffsim_hop_operator` (incl. `2 * theta` overflow `1e308`), `hop_circuit` (`cz` strict `bool`), `occupations_to_bitstrings`, `xor_offset` (unequal lengths, empty, `bool`, float, negative, `>= 2^62`), and `blocked_jw_from_fermion_tensors` (`core_energy=NaN/+-Inf/True/"0.1"`, `tol=NaN/Inf/-1e-12/True`). | **CLOSED** |
+| **`MEDIUM-02`** | `CutBlockVQE` omitted `"polish_true_cost"` from boolean `switches`. | `CutBlockVQE.__init__` (`py/hyq/cut.py:553`) passes `("polish_true_cost",)`: `False`, `True`, `0`, `1` execute cleanly; `2`, `-1`, `1.0`, `"yes"`, `None` raise `ValueError`. | **CLOSED** |
+| **`MEDIUM-03`** | `_cut_opts` silently ignored `custom_pairs` when `model != "spm_custom"`. | `_cut_opts` (`py/hyq/cut.py:270-273`) raises `ValueError` in both mismatch directions across all `5` cut entry points (`cut_eval_observable`, `cut_eval_matrix_element`, `cut_check_trace_psd`, `CutVQE`, `CutBlockVQE`). | **CLOSED** |
+| **`MEDIUM-04`** | `ParallelMultiQpuBackend` accepted bogus integer `policy` values (`999`, `-5`). | `_enum` (`py/hyq/cut.py:225-226`) enforces `v in table.values()` after `bool`/float `TypeError`; `999`, `-5`, `0`, `3`, `True`, `False`, `1.5` rejected identically by both `ParallelMultiQpuBackend` and `MuxBackend`. | **CLOSED** |
+| **`MEDIUM-05`** | `hyq.draw(sub)` on `OwnedCircuit` advertised in `py/hyq/cut.py:7` raised `TypeError`. | `py/hyq/cut.py:7` updated to `sub.draw("text")`, matching `r020a`/`r022a` (`OwnedCircuit.draw` / `Circuit.draw` on live circuits vs `hyq.draw` on `CircuitSnapshot | NativeSnapshot`) without touching out-of-scope `py/hyq/draw.py`. Verified `sub.draw("text" | "svg" | "auto")` == `hyq.draw(sub.to_circuit().snapshot(), ...)` and `hyq.draw(tap.circuits[0], "svg")`. | **CLOSED** |
+| **`NIT-01`** | Tautological `) or True` in `py/tests/test_cut.py:889-890`. | Removed (`0` occurrences of `or True` in `py/tests/test_cut.py`). | **CLOSED** |
+| **`NIT-02`** | `compile_forged_subcircuits` left temporary `Compiler(hw)` and partial `OwnedCircuit`s to GC. | `py/hyq/cut_ffsim.py:287-313` closes owned `comp` in `finally:` and closes `oc` / `out` on mid-loop failure (verified under mid-loop QASM3 exception). | **CLOSED** |
+| **`NIT-03`** | `strike-report.md` line count (`243` vs `263`) & partial-spend message truncation risk. | `strike-report.md` §1 line counts match `wc -l` (`1007`, `318`, `1190`); `py/hyq/cut.py:951-953` places `"N inner backend(s) completed; partial spend ..."` before `"inner error: ..."`. | **CLOSED** |
 
 ---
 
-## 4. Exact Reproduction Matrix & Commands
+## 3. Surviving / New Findings in Re-Strike `cd6c7be` (`1 BLOCKER` · `0 MEDIUM` · `1 NIT`)
 
-All scratch logs and probes reside strictly in `/tmp/r027b_polemos/` on both hosts (`0` untracked or modified repository files):
+### `NEW-BLOCKER-01` — `ParallelMultiQpuBackend` Indexes `self._bound` Per-Backend Instead of Per-Lane, Splitting Shared-State Lanes (and `serialize=True`) Across Two Concurrent Threads: Silent `O(1)` C Statevector Corruption (`<Z_0> = 1.349 > 1.0` with `HYQ_OK`) & GCC ASan `SEGV` in `hyq_compiler_run`
+
+- **Location:** `py/hyq/cut.py:837`, `py/hyq/cut.py:841`, `py/hyq/cut.py:929-937` (`ParallelMultiQpuBackend.__init__`, `ParallelMultiQpuBackend._execute`)
+- **Mechanism:**
+  In `ParallelMultiQpuBackend.__init__`:
+  ```python
+  self.lanes = [0] * len(bs) if serialize else _lanes(bs)
+  ...
+  self._bound = [_thread_bound(b) for b in bs]
+  ```
+  and in `ParallelMultiQpuBackend._execute`:
+  ```python
+  for part in parts:  # every thread-bound lane joins one group that runs on this (the calling) thread
+      key = ("caller",) if self._bound[part[0]] else ("lane", self.lanes[part[0]])
+      groups.setdefault(key, []).append(part)
+  ...
+  here = groups.pop(("caller",), None)
+  with concurrent.futures.ThreadPoolExecutor(max_workers=min(self._workers, max(1, len(groups)))) as ex:
+      futs = [ex.submit(lane, g) for _, g in sorted(groups.items())]
+      outs = [lane(here)] if here else []
+      outs += [f.result() for f in futs]
+  ```
+  `_lanes(bs)` (`lines 807-821`) merges any backends sharing non-reentrant C state (`RefStatevector`, `NoiselessSim`, `NoisySim`, `Compiler`) into the same lane ID `L`, and `serialize=True` assigns every backend to lane `0`. However, `self._bound` is evaluated **per individual backend `part[0]`** rather than propagated across all members of lane `L`. Whenever lane `L` contains both an SQLite-manifest `CloudQpuAdapter` (`self._bound[i] == True`) and a non-SQLite backend (`self._bound[j] == False`, such as `sim`, `ZNE(sim)`, `NoisySim(hw, comp)`, `PythonQpuBackend`, or a second `CloudQpuAdapter` with `manifest=None` or `fmt="json"`):
+  - `part` for backend `i` gets `key = ("caller",)` and executes on the **calling thread** (`lane(here)` at `line 936`).
+  - `part` for backend `j` — **in the exact same lane `L`!** — gets `key = ("lane", L)` and is already running concurrently on a **`ThreadPoolExecutor` worker thread** (`ex.submit(lane, g)` at `line 935`).
+  - Both threads enter non-reentrant C simulator / compiler functions (`ctypes.CDLL` releases the Python GIL) at the same time on the same C struct pointer!
+
+- **Three Live Reproducers Confirmed on Air & `laptop-01` (`/tmp/r027b_reaudit/`):**
+  1. **Silent `O(1)` C statevector corruption returning unphysical `<Z_0> > 1.0` with `HYQ_OK` (`Trial 0`, 100% stock `hyq` API, `/tmp/r027b_reaudit/repro_lane_split_race2.py`):**
+     Constructing `sim = hyq.RefStatevector(1)`, `a_sq = hp.get_provider("mock", sim_backend=sim, mitigation_owner="hyq", manifest=hp.JobManifest("p.sqlite"), sleep_fn=lambda _: None)`, and `pm = cut.ParallelMultiQpuBackend([a_sq, sim], max_qubits=[3, 12], policy="tightest_fit")` produces `pm.lanes == [0, 0]` and `pm._bound == [True, False]`. Running one multi-item `HYQ_AVERAGES` request (`3Q` routed to `a_sq` on calling thread + `11Q` routed to `sim` on worker thread) corrupts `ref_sim_t`'s shared `s->scratch` / `s->num_buf` in-place while returning `rc == HYQ_OK (0)`:
+     - **Air (Apple clang arm64):** `TRIAL 0: SILENT C MEMORY CORRUPTION! item=1 obs=0 expected=0.249815764675 got=1.349126327351 diff=1.09931`
+     - **`laptop-01` (`gcc 11.4` x86_64):** `TRIAL 0: SILENT C MEMORY CORRUPTION! item=1 obs=0 expected=0.249815764675 got=1.301077899997 diff=1.05126`
+  2. **Freed C heap poison read & GCC AddressSanitizer `DEADLYSIGNAL SEGV` in shared `Compiler` — even with `serialize=True`! (`/tmp/r027b_reaudit/l01_asan_eagle_uaf.log`, `/tmp/r027b_reaudit/air_probe_ffsim.log`):**
+     Constructing `[ca1, ca2]` sharing `comp = hyq.Compiler(hw)` where `ca1` has an SQLite `JobManifest` and `ca2` has `manifest=None`, even with **`serialize=True`** (`pm = cut.ParallelMultiQpuBackend([ca1, ca2], ..., serialize=True)`), sets `pm.lanes == [0, 0]` and `pm._bound == [True, False]`, racing inside `hyq_compiler_run`:
+     - **Air (`ibmq-ourense-2019-09-29`):** reads freed heap metadata (`ValueError: hyq_native angle 1: CSR range [-1875173114, 0) invalid or idx / coef NULL` and `hyq_native op 5: angles [12, 15) outside nangles = 13`).
+     - **`laptop-01` GCC ASan+UBSan (`synthetic-eagle-14q`, `serialize=True`):**
+       ```text
+       AddressSanitizer:DEADLYSIGNAL
+       ==298894==ERROR: AddressSanitizer: SEGV on unknown address 0x50adf5f771b0 (... T6)
+       ==298894==The signal is caused by a READ memory access.
+           #0 0x71b4c3e67cdf in route_and_lower compile/src/hyq_compile.c:607
+           #1 0x71b4c3e67cdf in hyq_compiler_run compile/src/hyq_compile.c:1506
+       ```
+  3. **`serialize=True` contract broken for user `PythonQpuBackend` closures (`/tmp/r027b_reaudit/probe_reaudit_r027b.py`):**
+     `py/hyq/cut.py:827-828` explicitly directs users whose `PythonQpuBackend(fn)` closure hides a shared simulator to `"pass serialize=True"`. Yet `ParallelMultiQpuBackend([sqlite_adapter, py_worker], serialize=True)` sets `lanes=[0, 0]`, `_bound=[True, False]`, and deterministically hits a 2-thread `threading.Barrier(2)` simultaneously on distinct OS thread IDs (`6182400000` vs `8404539840` on Air; `129613865997888` vs `129613901300160` on `laptop-01`).
+
+- **Required Fix:**
+  Propagate thread-bound status **across each lane** so that if *any* backend in lane `L` is thread-bound (including lane `0` under `serialize=True`), **every** backend in lane `L` runs sequentially in order on `("caller",)`:
+  ```python
+  bound_lanes = {self.lanes[i] for i, b in enumerate(bs) if _thread_bound(b)}
+  self._bound = [self.lanes[i] in bound_lanes for i in range(len(bs))]
+  ```
+  (Also consider checking `_thread_bound(b)` dynamically in `_execute` or documenting that `adapter.manifest` is fixed at construction, and apply `NEW-NIT-01` below so `max_workers=1` never overlaps `"caller"` with a worker thread.)
+
+---
+
+### `NEW-NIT-01` — `ParallelMultiQpuBackend(max_workers=1)` Overlaps Calling Thread + `1` Worker Thread (`2` Active Threads) and Allocates Unused `ThreadPoolExecutor` When `groups` Is Empty
+
+- **Location:** `py/hyq/cut.py:934-937`
+- **Detail:** When `here` (`("caller",)`) is non-empty and `groups` has `>= 1` worker lane, `ThreadPoolExecutor(max_workers=min(self._workers, max(1, len(groups))))` runs `1` worker thread simultaneously with `lane(here)` on the calling thread even when the user explicitly passed `max_workers=1` (`2` concurrent active threads). Additionally, when `groups` is empty (`len(groups) == 0`, e.g., SQLite-only adapters or `serialize=True` with an SQLite adapter), `_execute` still constructs and tears down an idle `ThreadPoolExecutor(max_workers=1)` on every request. Deducting the active caller slot (`worker_slots = self._workers - (1 if here else 0)`) and executing sequentially without creating `ThreadPoolExecutor` whenever `not groups or worker_slots <= 0` enforces `max_workers=1` strictly while keeping full `len(bs)` concurrency by default (`max_workers=None`).
+
+---
+
+## 4. Explicit Ruling on Opus's `BLOCKER-03` Scope Disclosure (`strike-report.md` §7)
+
+- **Opus's Disclosure (`strike-report.md` §7 & `py/hyq/cut.py:823-826`):** Because `py/hyq/providers/manifest.py` opens SQLite WAL connections with default `check_same_thread=True` and lies outside `r027b`'s writable scope (`py/hyq/cut.py`, `py/hyq/cut_ffsim.py`, `py/hyq/__init__.py`, `py/tests/test_cut.py`), `ParallelMultiQpuBackend` executes SQLite-manifest lanes on the calling thread (overlapping independent non-SQLite worker lanes, crash-free and with crash-safe resume), while two SQLite-manifest adapters execute sequentially on the calling thread unless `04_aufhebung` widens scope to add `check_same_thread=False` + per-manifest lock in `py/hyq/providers/manifest.py`.
+- **Polemos Ruling:** **ACCEPTED FOR `r027b` SCOPE (DEFERRED `04_aufhebung` ENHANCEMENT OPTION).**
+  1. Respecting `01_brief`'s strict file boundary (`not` modifying `py/hyq/providers/manifest.py` without orchestrator authorization) is proper workspace discipline.
+  2. Executing SQLite-bound lanes on the calling thread completely eliminates the `sqlite3.ProgrammingError` crash, preserves crash-safe WAL resume (`0` duplicate jobs), overlaps SQLite cloud lanes with independent non-SQLite worker lanes (e.g., local CPU/CUDA simulators or JSON-manifest cloud adapters), and transparently documents the sequential two-SQLite-manifest behavior in both docstring and strike report.
+  3. **What blocks `pass` is NOT this scope boundary** — it is `NEW-BLOCKER-01` inside `py/hyq/cut.py` itself, where per-backend `self._bound[part[0]]` splits a single shared-state lane (and `serialize=True`) across the calling thread and a worker thread. Once `self._bound` is propagated per-lane in `py/hyq/cut.py` (with regressions in `py/tests/test_cut.py`), `r027b` satisfies its full scope cleanly; true multi-SQLite-thread concurrency in `py/hyq/providers/manifest.py` may optionally be scheduled in `04_aufhebung` or a dedicated `providers` maintenance round.
+  4. All `7` original disclosures in `strike-report.md` §4 (`C == Py bitwise` scope, `ffsim` `SingleFactorizedHamiltonian` PSD assumption, hop-gate `phi_C = -2 * theta_ffsim` sign convention, `H3` `xor_offset` + Heisenberg `U != V` refusal, `ReadoutFix` readout-free noisy target, `USE_QISKIT_C=1` compiler fallback, and duck-typed spin-sector operator inputs + user-closure `serialize=True` caveat once `NEW-BLOCKER-01` is fixed) stand **ACCEPTED**.
+
+---
+
+## 5. Exact RE-AUDIT #1 Reproduction Matrix & Fleet Measurements
+
+All scratch probes, builds, and logs reside strictly in `/tmp/r027b_reaudit/` on both Air and `laptop-01` (`0` repository edits outside `03_polemos/output/{audit.md,check.md}`):
 
 | Host / Environment | Command | Measured Result |
 |---|---|---|
-| **Air** (macOS arm64, Python `3.12.0`, no `ffsim`) | `PYTHONPATH=py python3 py/tests/test_cut.py` | `292 checks, 0 failures (1.97 s)` |
-| **Air** (macOS arm64, Python `3.13.4`, `ffsim 0.0.87`) | `PYTHONPATH=py /private/tmp/claude-501/s/305095304063/scratchpad/ffvenv/bin/python py/tests/test_cut.py` | `303 checks, 0 failures (3.04 s)` |
-| **Air** (Polemos probe, no `ffsim` / `ffsim 0.0.87`) | `HYQ_REPO=$PWD python3 /tmp/r027b_polemos/probe_r027b.py` (and `ffvenv`) | `258/0` & `259/0` capability probes pass; RSS `+256` / `+304 KiB`; **`12/12` defect reproducers confirmed** |
-| **`laptop-01`** (Ubuntu 22.04, `gcc 11.4`, `RTX 3050 Ti`, Python `3.10.12`, no `ffsim`) | `HYQ_USE_GPU=1 PYTHONPATH=py /usr/bin/python3 py/tests/test_cut.py` | `292 checks, 0 failures (4.20 s)` |
-| **`laptop-01`** (`RTX 3050 Ti`, `ffvenv` `ffsim 0.0.80`) | `HYQ_USE_GPU=1 PYTHONPATH=py ~/hyq_work/ffvenv/bin/python py/tests/test_cut.py` | `303 checks, 0 failures (6.85 s)` |
-| **`laptop-01`** (Polemos probe + live `RTX 3050 Ti` CUDA parity, no `ffsim` / `ffsim 0.0.80`) | `HYQ_USE_GPU=1 HYQ_REPO=~/hyq_work/qiskit_scaluq_c ~/hyq_work/ffvenv/bin/python /tmp/r027b_polemos/probe_r027b.py` | `277/0` & `278/0` capability probes pass (incl. `GpuNoiselessSim` & `GpuNoisySim`); RSS `+60` / `+68 KiB`; **`12/12` defect reproducers confirmed** |
-| **`laptop-01`** (GCC ASan `libhyq_asan.so` in `/tmp/r027b_polemos/`) | `LD_PRELOAD=$(gcc -print-file-name=libasan.so) HYQ_LIB=/tmp/r027b_polemos/libhyq_asan.so PYTHONPATH=py /usr/bin/python3 ...` | **`4/4` `AddressSanitizer: heap-buffer-overflow`** (`READ` at `cut.c:1891` & `forge.c:1060`; `WRITE` at `hyq_opt.c:100` & `cmaes_cobyla.c:471`) |
+| **Air** (macOS arm64, Apple clang, Python `3.12.0`, no `ffsim`) | `PYTHONPATH=py python3 py/tests/test_cut.py` | **`347 checks, 0 failures (2.06 s)`** |
+| **Air** (macOS arm64, Python `3.13.4`, `ffsim 0.0.87`, `numpy 2.5.5`) | `PYTHONPATH=py /private/tmp/claude-501/s/305095304063/scratchpad/ffvenv/bin/python py/tests/test_cut.py` | **`358 checks, 0 failures (2.60 s)`** (`\|hyq - ffsim\| <= 2.1e-13`) |
+| **Air** (all `16` suites in `py/tests/test_*.py`) | `for t in py/tests/test_*.py; do PYTHONPATH=py python3 "$t"; done` | **`16 / 16` suites PASS, `0` failures** (`polemos_py: 91 hold, 0 broken`, `providers: 627/0`, `qising: 99/0`, `dqe: 190/0`, `optimizers: 153/0`, ...) |
+| **Air** (Re-Audit probe + split-lane C corruption reproducer, no `ffsim` & `ffsim 0.0.87`) | `HYQ_REPO=$PWD python3 /tmp/r027b_reaudit/probe_reaudit_r027b.py` && `python3 /tmp/r027b_reaudit/repro_lane_split_race2.py` | **`244 / 0` closure & capability checks PASS** (`200x` RSS `+16` / `+240 KiB`); **`NEW-BLOCKER-01` confirmed** (`Trial 0` `<Z_0> = 1.349126327351` vs `0.249815764675`, `CSR range [-1875173114, 0)`, `serialize=True` 2-thread barrier hit) |
+| **`laptop-01`** (`Ubuntu 22.04`, `gcc 11.4`, `RTX 3050 Ti` `sm_86`, `HYQ_USE_GPU=1`, Python `3.10.12`, no `ffsim`) | `HYQ_USE_GPU=1 PYTHONPATH=py /usr/bin/python3 py/tests/test_cut.py` | **`347 checks, 0 failures (5.52 s)`** |
+| **`laptop-01`** (`RTX 3050 Ti` `HYQ_USE_GPU=1`, `ffvenv` `ffsim 0.0.80`, `numpy 2.2.6`) | `HYQ_USE_GPU=1 PYTHONPATH=py ~/hyq_work/ffvenv/bin/python py/tests/test_cut.py` | **`358 checks, 0 failures (7.46 s)`** (`\|hyq - ffsim\| <= 2.0e-13`) |
+| **`laptop-01`** (Re-Audit probe + live `RTX 3050 Ti` `GpuNoiselessSim` parallel mux, plain & `ffvenv`) | `HYQ_USE_GPU=1 HYQ_REPO=$PWD ~/hyq_work/ffvenv/bin/python /tmp/r027b_reaudit/probe_reaudit_r027b.py` | **`247 / 0` closure, GPU (`\|CPU - GPU\| <= 1e-12`, SQLite + `2x GpuNoiselessSim` `<= 4.5 sigma`), & firewall checks PASS** (`200x` RSS `+0 KiB` on both Pythons); **`NEW-BLOCKER-01` confirmed** |
+| **`laptop-01`** (GCC `11.4` ASan+UBSan `/tmp/r027b_reaudit/libhyq_asan.so`: `test_cut.py` + `241` closure checks) | `LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:quarantine_size_mb=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 HYQ_LIB=/tmp/r027b_reaudit/libhyq_asan.so ...` | `test_cut.py` **`347 / 0`** (`4.06 s`) & **`358 / 0`** (`6.47 s`); **`241 / 0` closure gates PASS** (`0` ASan/UBSan reports across all `BLOCKER-01` hostile `opt.n` & `10`-optimizer checks; `200x` RSS `+988 KiB`) |
+| **`laptop-01`** (GCC ASan+UBSan on `NEW-BLOCKER-01` split-lane reproducers) | `... HYQ_LIB=/tmp/r027b_reaudit/libhyq_asan.so /usr/bin/python3 /tmp/r027b_reaudit/repro_lane_split_race2.py` (and shared-`Compiler` `serialize=True` reproducer) | **`Trial 0` `<Z_0> = 1.301077899997` (`diff = 1.05126`)** on shared `RefStatevector`, and **`AddressSanitizer: SEGV` (`READ` at `route_and_lower compile/src/hyq_compile.c:607` -> `hyq_compiler_run:1506`)** on shared `Compiler` with `serialize=True` |
