@@ -429,3 +429,4 @@
 - [20261228T193409Z-laptop-02-py-cut-appleclang-v4](20261228T193409Z-laptop-02-py-cut-appleclang-v4/CONTEXT.md) - laptop-02 (r027b-py-cut-ffsim): py-cut-appleclang-v4 [148.129s] (pass)
 - [20261228T194712Z-laptop-01-py-cut-gcc-asan-so-v2](20261228T194712Z-laptop-01-py-cut-gcc-asan-so-v2/CONTEXT.md) - laptop-01 (r027b-py-cut-ffsim): py-cut-gcc-asan-so-v2 [76.402s] (pass)
 - [20261228T194828Z-laptop-01-cut-workflows-gpu-default-v2](20261228T194828Z-laptop-01-cut-workflows-gpu-default-v2/CONTEXT.md) - laptop-01 (r027c-cut-workflows-gpu): cut-workflows-gpu-default-v2 [314.943s] (pass)
+- [20261228T203210Z-laptop-01-tutorial-4-17-gpu-exec-polemos](20261228T203210Z-laptop-01-tutorial-4-17-gpu-exec-polemos/CONTEXT.md) - laptop-01 (r027d-cut-docs-tutorial): tutorial-4-17-gpu-exec-polemos [27.14s] (pass)

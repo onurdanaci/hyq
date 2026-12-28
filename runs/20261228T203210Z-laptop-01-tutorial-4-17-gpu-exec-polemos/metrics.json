@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T203210Z-laptop-01-tutorial-4-17-gpu-exec-polemos",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r027d-cut-docs-tutorial",
+  "commit": "bb71a8c",
+  "exit_code": 0,
+  "elapsed_seconds": 27.14,
+  "command": "set -o pipefail; cd ~/hyq_work/qiskit_scaluq_c/wiki/jupyter_tutorials && export PATH=/tmp/r027d_audit_venv/bin:/usr/local/cuda/bin:$PATH HYQ_USE_GPU=1 && jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=1800 --output-dir /tmp/r027d_audit --output gpu_exec2.ipynb 17_circuit_cutting_and_entanglement_forging.ipynb 2>&1 | tail -2 && /tmp/r027d_audit_venv/bin/python -c \"import json;b=json.load(open(\\\"/tmp/r027d_audit/gpu_exec2.ipynb\\\"));[print(\\\"\\\".join(o[\\\"text\\\"]).rstrip()) for i in (1,19,20) for o in b[\\\"cells\\\"][i].get(\\\"outputs\\\",[]) if o.get(\\\"output_type\\\")==\\\"stream\\\"]\" | grep -E \"USE_GPU|gpu_info|Live CUDA|Verified GPU|Handles|ALL ASSERT|runtime\""
+}
