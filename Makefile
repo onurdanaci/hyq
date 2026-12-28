@@ -55,12 +55,12 @@ CORE_OBJS := $(patsubst core/src/%.c,build/%.o,$(CORE_SRCS))
 
 UNIFIED_C_SRCS := $(CORE_SRCS) opt/src/hyq_opt.c opt/src/cmaes_cobyla.c opt/src/grad_opt.c opt/src/dfree_opt.c \
                   alg/src/vqls.c alg/src/vqe.c alg/src/skqd.c alg/src/rtqkls.c alg/src/hhl.c alg/src/qkernel.c alg/src/qaoa.c \
-                  alg/src/shadows.c alg/src/primitives.c alg/src/ansatz.c alg/src/qkernel_ext.c alg/src/qse.c alg/src/vqd.c alg/src/qng_varqite.c alg/src/shadow_adapt.c alg/src/psr_grad.c alg/src/qnspsa_rotosolve.c alg/src/dqe.c \
+                  alg/src/shadows.c alg/src/primitives.c alg/src/ansatz.c alg/src/qkernel_ext.c alg/src/qse.c alg/src/vqd.c alg/src/qng_varqite.c alg/src/shadow_adapt.c alg/src/psr_grad.c alg/src/qnspsa_rotosolve.c alg/src/dqe.c alg/src/cut.c alg/src/forge.c \
                   cal/src/cal_math.c cal/src/cal_parse.c cal/src/cal_cache.c
 UNIFIED_C_OBJS := $(patsubst %.c,build/shlib_%.o,$(subst /,_,$(UNIFIED_C_SRCS)))
 UNIFIED_ALL_OBJS := $(UNIFIED_C_OBJS) build/shlib_compile_src_hyq_compile.o build/shlib_sim_src_hyq_sim.o $(GPU_OBJ)
 
-.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-shadows test-primitives test-ansatz test-excited test-adaptive test-grad test-dqe test-optimizers test-draw test-acceptance test-examples test-gpu bench-gpu test-gpu-memcheck check-icm clean
+.PHONY: all test test-ubsan test-asan test-py test-cal test-qaoa test-shadows test-primitives test-ansatz test-excited test-adaptive test-grad test-dqe test-cut test-optimizers test-draw test-acceptance test-examples test-gpu bench-gpu test-gpu-memcheck check-icm clean
 
 all: build/libhyq_core.a build/libhyq_core.$(SHLIB_EXT) build/libhyq.$(SHLIB_EXT)
 
@@ -87,6 +87,7 @@ build/shlib_alg_src_qse.o build/shlib_alg_src_vqd.o: include/hyq/excited.h inclu
 build/shlib_alg_src_qng_varqite.o build/shlib_alg_src_shadow_adapt.o: include/hyq/adaptive.h include/hyq/alg.h include/hyq/shadows.h include/hyq/primitives.h include/hyq/opt.h include/hyq/core.h alg/src/ex_internal.h alg/src/adaptive_internal.h
 build/shlib_alg_src_psr_grad.o build/shlib_alg_src_qnspsa_rotosolve.o build/shlib_alg_src_vqd.o build/shlib_alg_src_shadow_adapt.o: include/hyq/grad.h include/hyq/opt_ext.h alg/src/grad_internal.h alg/src/ex_internal.h include/hyq/primitives.h include/hyq/opt.h include/hyq/core.h
 build/shlib_alg_src_dqe.o: include/hyq/dqe.h include/hyq/primitives.h include/hyq/core.h include/hyq/grad.h alg/src/grad_internal.h alg/src/ex_internal.h
+build/shlib_alg_src_cut.o build/shlib_alg_src_forge.o: include/hyq/cut.h include/hyq/primitives.h include/hyq/core.h include/hyq/grad.h alg/src/cut_internal.h alg/src/grad_internal.h
 
 build/shlib_compile_src_hyq_compile.o: compile/src/hyq_compile.c
 	@mkdir -p build
@@ -162,6 +163,10 @@ test-grad: build/libhyq.$(SHLIB_EXT)
 test-dqe: build/libhyq.$(SHLIB_EXT)
 	$(MAKE) -C alg test-dqe
 
+# r027a: multi-cut circuit cutting & entanglement forging C kill gates on the reference oracle
+test-cut: build/libhyq.$(SHLIB_EXT)
+	$(MAKE) -C alg test-cut
+
 # r025c: Python bindings for opt_ext.h / grad.h (layouts, lifetimes, C == Python loop, CPU / GPU algorithm matrix)
 test-optimizers: build/libhyq.$(SHLIB_EXT)
 	PYTHONPATH=py HYQ_LIB=$(CURDIR)/build/libhyq.$(SHLIB_EXT) $(PYTHON) py/tests/test_optimizers.py
@@ -196,7 +201,7 @@ build/test_core_asan: $(CORE_SRCS) core/tests/test_core.c include/hyq/core.h
 	$(CC) $(SANFLAGS) $(CORE_SRCS) core/tests/test_core.c -lm -o $@
 
 # Verify every public header compiles cleanly under strict C99 AND C++17
-build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h include/hyq/gpu.h include/hyq/shadows.h include/hyq/primitives.h include/hyq/ansatz.h include/hyq/excited.h include/hyq/adaptive.h include/hyq/opt_ext.h include/hyq/grad.h include/hyq/dqe.h
+build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h include/hyq/gpu.h include/hyq/shadows.h include/hyq/primitives.h include/hyq/ansatz.h include/hyq/excited.h include/hyq/adaptive.h include/hyq/opt_ext.h include/hyq/grad.h include/hyq/dqe.h include/hyq/cut.h
 	@mkdir -p build
 	@for h in include/hyq/*.h; do \
 		$(CC) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -fsyntax-only "$$h" || exit 1; \

@@ -17,6 +17,8 @@ add_library(hyq_alg
     src/psr_grad.c
     src/qnspsa_rotosolve.c
     src/dqe.c
+    src/cut.c
+    src/forge.c
 )
 target_include_directories(hyq_alg PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(hyq_alg PUBLIC hyq_opt hyq_core m)
@@ -97,4 +99,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dqe.c")
     add_executable(test_dqe tests/test_dqe.c)
     target_link_libraries(test_dqe PRIVATE hyq_alg hyq_opt hyq_core m)
     add_test(NAME alg_dqe_kill_gate COMMAND test_dqe)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cut.c")
+    add_executable(test_cut tests/test_cut.c)
+    target_link_libraries(test_cut PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_cut_kill_gate COMMAND test_cut)
 endif()

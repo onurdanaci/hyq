@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T160902Z-local-cut-ubsan-gmalloc-final",
+  "target": "local",
+  "host": "localhost",
+  "round": "r027a-alg-cut-forge",
+  "commit": "73dbd4b",
+  "exit_code": 0,
+  "elapsed_seconds": 50.104,
+  "command": "set -o pipefail; cc --version | head -1 && make -C alg test-cut-ubsan 2>&1 | grep -E '^(test_cut|FAIL)|runtime error|error' && DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 MallocGuardEdges=1 ./build/test_cut_ubsan 2>&1 | grep -E '^(G|test_cut|FAIL)|runtime error|GuardMalloc.*version'"
+}

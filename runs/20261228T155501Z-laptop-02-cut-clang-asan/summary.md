@@ -1,0 +1,30 @@
+# Run Summary — `20261228T155501Z-laptop-02-cut-clang-asan`
+
+- **Target:** `laptop-02` (`danac001@surf-macbookpro`)
+- **Round:** `r027a-alg-cut-forge` · **Commit:** `73dbd4b`
+- **Exit Code:** `0` · **Walltime:** `13.435s`
+- **Command:** `set -o pipefail; cd ~/hyq_work/qiskit_scaluq_c && cc --version | head -1 && make -C alg test-cut-asan 2>&1 | grep -E '^(G|test_cut|FAIL)|Sanitizer|runtime error'`
+
+## Output Tail (<= 45 lines)
+
+```text
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+G1 parity: 6 gate types x k=1..4 x K=2,3,4: worst |cut - uncut| = 3.192e-16, mux 3.192e-16, dedup on/off 8.327e-17
+G1 variance: reported/empirical = 1.136 (R = 192, shots/group = 4000), mean - exact = 9.87e-04 (se 7.65e-04)
+G2: 4096 sub-circuits (T = 32, K = 4) match the exact 0-Toffoli 2Q formula
+G2': cross-circuit matrix elements match dense <a|O|b> to 1.353e-16, width <= max n_k + 1, CTRL_BOTH 2Q counts exact
+G4.1: SPM_CROSS <(Z+I)x(Z+I)> = -2.000000000000001, Tr(M) = 0.0e+00, lambda_min = -0.500000000000000, max = 0.500000000000000
+G4.2: SPM_CUSTOM lambda = [-0.309016994374947, 0.809016994374947], <ZZ> = -1.118033988749895, <ZZ>/Tr(M) = -2.236067977499791
+G4.2 shots: is_psd = -1 on 8/8 seeds, gram_min_eigval (unclipped) min = -1.403e-03, gram_clipped total = 8
+G3.1: real skip on 11 even-Y terms: 9 circuits (15 without skip)
+G3.1: SCHRODINGER+ENTANGLING / +PRODUCT / HEISENBERG / complex U != V vs dense 8Q: worst |dE| = 6.661e-16
+G3.2: E_forged(theta*) = -74.9941185710 Ha, dense -74.9941185710 (|d| = 0.00e+00), E_FCI = -74.99542977, gap |E_forged - E_FCI| = 1.3112 mHa, circuits = 9, lambda = [0.990814 -0.073291 -0.113649]
+G3.3: 0 zero-shot items over 5 shot modes; stratified Heisenberg (lambda = 0.9999/0.01/0.01): mean - exact = 2.74e-03, se = 2.29e-03, reported/empirical var = 0.782
+G5: 8Q K=4 k_cuts=3 T=8 plateau (E(theta0) = 1.25e-09): vanilla 1.25e-09, SUB 1.25e-09, SIGN -0.935110 (bias 0.0649, 40 sweeps -0.935110, |grad E| 0.472), HOMOTOPY -1.00000000 (|E-E*| 1.46e-09); circuits/run SUB 12046 SIGN 12046 HOMOTOPY 12046
+G5 class (b): RZZ(phi) bridge, phi 0.4 -> 0.000001 classically; backend items 12046 == 12046 with phi frozen; E -1.00000000 (frozen -0.99999995)
+G5 class (c): tied RY(q1)=RY(q2) parameter, final E -0.76246177 matches statevector at theta to 1e-12 (6 stops)
+G8 scale: Jacobi / PSD spectrum worst rel 1.85e-15; cut <O> & forged JACOBI E under 1e+-250 worst rel 2.74e-16
+G8: auto_partition optimal on 40/40 random circuits vs brute force (SWAP = 2); S(30,4) refused
+G8: cut_vqe + SPSA (300 evals): E = -0.024292 (from 0.141228), backend circuits 1806
+test_cut: 850 passed, 0 failed
+```

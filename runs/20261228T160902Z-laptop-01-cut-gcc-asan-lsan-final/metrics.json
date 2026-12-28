@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T160902Z-laptop-01-cut-gcc-asan-lsan-final",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r027a-alg-cut-forge",
+  "commit": "73dbd4b",
+  "exit_code": 0,
+  "elapsed_seconds": 41.876,
+  "command": "set -o pipefail; cd ~/hyq_work/qiskit_scaluq_c && gcc --version | head -1 && make -C alg test-cut CC=gcc 2>&1 | grep -E '^(G|test_cut|FAIL)|error' && ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 make -C alg test-cut-asan CC=gcc 2>&1 | grep -E '^(test_cut|FAIL)|Sanitizer|leak|runtime error|error'"
+}
