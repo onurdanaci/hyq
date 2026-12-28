@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T115043Z-local-dqe3-restrike-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r026a-alg-dqe",
+  "commit": "5461261",
+  "exit_code": 0,
+  "elapsed_seconds": 284.114,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r026a_lo.sh"
+}

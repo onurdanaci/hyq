@@ -179,6 +179,7 @@ static int dq_bind_init(int32_t n, const hyq_circuit *init, const double *theta,
                 if (!isfinite(v)) { hyq_owned_circuit_destroy(oc); return HYQ_E_NUMERIC; }
                 op.a[k].param = -1; op.a[k].scale = 0.0; op.a[k].shift = v;
             }
+            if (op.a[k].shift == 0.0) op.a[k].shift = 0.0; /* -0.0 -> +0.0: bit-canonical ops (Polemos NIT-02) */
         }
         b->o[b->n++] = op;
     }
@@ -221,16 +222,18 @@ static void dq_trotter(dq_buf *b, const hyq_pauli *Hn, size_t L, double dt, int3
     }
 }
 
-/* filter f(s) (blueprint 2.3) */
-static void dq_fval(const dq_lind *L, double s, double *re, double *im) {
-    const double env = exp(-0.5 * L->sig * L->sig * s * s);
+/* quadrature weight ds * f(s) at s = jj * ds (blueprint 2.3), built from dimensionless products only, so that
+   (H, gap, a, b, sigma) -> alpha * (...) leaves every weight unchanged (r026a Polemos MEDIUM-02, Trap #30 / #33):
+   z = sigma s, u = (a - b) s / 2, sigma ds and (a - b) ds / 2 are all alpha-free and never overflow on their own */
+static void dq_wval(const dq_lind *L, int32_t jj, double *re, double *im) {
+    const double s = (double)jj * L->ds, z = L->sig * s, env = exp(-0.5 * (z * z));
     double mag, ph;
     if (L->kind == HYQ_DQE_FILTER_ERF) {
-        const double core = fabs(s) < 1e-12 ? (L->a - L->b) / (2.0 * DQ_PI)
-                                            : sin(0.5 * (L->a - L->b) * s) / (DQ_PI * s); /* Trap #30 */
-        mag = env * core; ph = 0.5 * (L->a + L->b) * s;
+        const double hw = 0.5 * L->a - 0.5 * L->b, u = hw * s;
+        const double sinc = fabs(u) < 1e-8 ? 1.0 - u * u / 6.0 : sin(u) / u; /* dimensionless guard */
+        mag = env * ((hw * L->ds) / DQ_PI) * sinc; ph = (0.5 * L->a + 0.5 * L->b) * s;
     } else {
-        mag = L->sig / sqrt(2.0 * DQ_PI) * env; ph = L->a * s;
+        mag = ((L->sig * L->ds) / sqrt(2.0 * DQ_PI)) * env; ph = L->a * s;
     }
     *re = mag * cos(ph); *im = mag * sin(ph);
 }
@@ -293,8 +296,7 @@ static int dq_lind_setup(int32_t n, const hyq_observable *H, const hyq_observabl
     for (j = 0; j <= (size_t)(2 * L->nq); ++j) {
         const int32_t jj = (int32_t)j - L->nq;
         double re, im;
-        dq_fval(L, (double)jj * L->ds, &re, &im);
-        re *= L->ds; im *= L->ds;
+        dq_wval(L, jj, &re, &im);
         if (jj == L->nq || jj == -L->nq) { re *= 0.5; im *= 0.5; }
         if (!isfinite(re) || !isfinite(im)) { rc = HYQ_E_NUMERIC; goto fail; }
         L->wr[j] = re; L->wi[j] = im;
@@ -334,7 +336,7 @@ static int dq_lind_setup(int32_t n, const hyq_observable *H, const hyq_observabl
         if (rc < 0) goto fail;
     }
     /* size guard before anything big is built */
-    L->drift_steps = fmax(1.0, ceil(L->tau / L->ds) * (double)L->ks);
+    L->drift_steps = L->drift ? fmax(1.0, ceil(L->tau / L->ds) * (double)L->ks) : 0.0; /* unused without drift */
     opsU = (double)L->ks * (double)(L->tord == 1 ? L->L : 2 * L->L - 1);
     nqd = (double)L->nq;
     {
@@ -343,7 +345,7 @@ static int dq_lind_setup(int32_t n, const hyq_observable *H, const hyq_observabl
         per_round = (L->split == HYQ_DQE_SPLIT_STRANG ? (2.0 * nqd + 4.0 * nqd * L->mG) : (4.0 * nqd * L->mG)) * opsU +
                     (double)L->mG * (4.0 * nqd + 1.0) * (2.0 * maxc + 2.0) +
                     (L->drift ? L->drift_steps * (double)(2 * L->L) : 0.0);
-        if (L->drift_steps > 2147483647.0 || per_round * (double)L->R > (double)DQ_MAX_OPS) { rc = HYQ_E_MEMORY; goto fail; }
+        if ((L->drift && !(L->drift_steps <= 2147483647.0)) || per_round * (double)L->R > (double)DQ_MAX_OPS) { rc = HYQ_E_MEMORY; goto fail; }
     }
     /* walk blocks */
     dq_trotter(&ub, L->Hn, L->L, L->ds, L->ks, L->tord);
@@ -509,9 +511,28 @@ static int dq_ck_parse(const dq_ck *k, const hyq_result *res, double *E, double 
     return HYQ_OK;
 }
 
-/* Trap #20 / #31 */
+/* Trap #20 / #31; core.h: cost.seconds finite and >= 0 (r026a Polemos MEDIUM-01) */
 static int dq_reply_ok(const hyq_reply *rep, const hyq_request *req) {
-    return rep && rep->request_id == req->id && rep->nitems == req->nitems && (rep->nitems == 0 || rep->results);
+    return rep && rep->request_id == req->id && rep->nitems == req->nitems && (rep->nitems == 0 || rep->results) &&
+           isfinite(rep->cost.seconds) && rep->cost.seconds >= 0.0;
+}
+
+/* a caller-built cooled circuit, before any backend sees it (r026a Polemos MEDIUM-01): a non-finite constant angle
+   is HYQ_E_NUMERIC (Trap #48); any other defect (gate, qubit, Pauli mask, a param slot with nparams 0) is the
+   hyq_owned_circuit_new validator's HYQ_E_ARG (Trap #19) */
+static int dq_cooled_ok(const hyq_circuit *c) {
+    hyq_owned_circuit *oc = NULL;
+    size_t i;
+    int k, rc;
+    for (i = 0; i < c->nops; ++i) {
+        const hyq_op *op = &c->ops[i];
+        if (op->gate < HYQ_H || op->gate > HYQ_PAULI_ROT) return HYQ_E_ARG;
+        for (k = 0; k < hyq__ex_nangles(op->gate); ++k)
+            if (op->a[k].param < 0 && !isfinite(op->a[k].shift)) return HYQ_E_NUMERIC;
+    }
+    if ((rc = hyq_owned_circuit_new(c, &oc)) < 0) return rc;
+    hyq_owned_circuit_destroy(oc);
+    return HYQ_OK;
 }
 
 static int dq_first_bad(const hyq_reply *rep) {
@@ -538,9 +559,10 @@ int hyq_dqe_eval_round(const hyq_circuit *cooled_circuit, int32_t n_sys, const h
     memset(&k, 0, sizeof(k));
     if (!cooled_circuit || cooled_circuit->nqubits < 1 || cooled_circuit->nqubits > HYQ_DQE_MAX_QUBITS ||
         cooled_circuit->nparams != 0 || (cooled_circuit->nops > 0 && !cooled_circuit->ops) || n_sys < 1 ||
-        n_sys > cooled_circuit->nqubits || !backend || !backend->run || (group_commuting != 0 && group_commuting != 1) ||
+        n_sys > cooled_circuit->nqubits || !backend || backend->abi != HYQ_ABI || !backend->run || (group_commuting != 0 && group_commuting != 1) ||
         fold < 1 || (fold & 1) == 0 || (measure_last_ancilla != 0 && measure_last_ancilla != 1))
         return HYQ_E_ARG;
+    if ((rc = dq_cooled_ok(cooled_circuit)) < 0) return rc;
     if ((rc = dq_merge(H, n_sys, 0, &chk, &nchk, NULL, NULL)) < 0) return rc; /* masks on n_sys, Trap #30 */
     free(chk);
     if ((rc = dq_ck_plan(&k, H, cooled_circuit->nqubits, cooled_circuit->nqubits - n_sys, group_commuting,
@@ -772,6 +794,9 @@ static int dq_feed(void *self, const hyq_reply *rep) {
         s->np++;
     }
     s->awaiting = 0;
+    /* one-batch schedules: converged reflects the run of plateau hits that ends at the reported checkpoint, so a
+       later uphill checkpoint clears an earlier mid-batch plateau (r026a Polemos NIT-01) */
+    if (s->sched != HYQ_DQE_EVAL_PROGRESSIVE) s->converged = s->tol > 0.0 && s->hits >= s->stall;
     if (s->sched == HYQ_DQE_EVAL_PROGRESSIVE) {
         s->next_k++;
         if (s->next_k > s->K || s->converged) s->done = 1;

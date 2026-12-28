@@ -196,7 +196,7 @@ build/test_core_asan: $(CORE_SRCS) core/tests/test_core.c include/hyq/core.h
 	$(CC) $(SANFLAGS) $(CORE_SRCS) core/tests/test_core.c -lm -o $@
 
 # Verify every public header compiles cleanly under strict C99 AND C++17
-build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h include/hyq/gpu.h include/hyq/shadows.h include/hyq/primitives.h include/hyq/ansatz.h include/hyq/excited.h include/hyq/adaptive.h include/hyq/opt_ext.h include/hyq/grad.h
+build/header_check.stamp: include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h include/hyq/cal.h include/hyq/qaoa.h include/hyq/gpu.h include/hyq/shadows.h include/hyq/primitives.h include/hyq/ansatz.h include/hyq/excited.h include/hyq/adaptive.h include/hyq/opt_ext.h include/hyq/grad.h include/hyq/dqe.h
 	@mkdir -p build
 	@for h in include/hyq/*.h; do \
 		$(CC) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -fsyntax-only "$$h" || exit 1; \

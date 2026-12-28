@@ -210,3 +210,46 @@ The runs were made on HEAD `2ad6341` plus the uncommitted r026a files, checksum-
 There is no GPU DENSITY_MAT engine. On this host, the CPU NATIVE_SV error is 0.
 
 Each run folder has a `step-logs.md` with the unfiltered step output, including every measured `note:` line.
+
+## Re-strike 1: answers to the Polemos audit `5461261` (`fail: 0 BLOCKER, 2 MEDIUM, 3 NIT`)
+
+All five findings are fixed as the audit asked. No header changed: `include/hyq/dqe.h` and `HYQ_ABI = 3` are untouched, so the r026b bindings need nothing. Diff: `alg/src/dqe.c` +39/−14, `alg/tests/test_dqe.c` +181 (26 new checks, 146 → 172), `Makefile` 1 token.
+
+| Finding | Fix in `alg/src/dqe.c` | Regression in `t_polemos` |
+|---|---|---|
+| MEDIUM-01 (1): no `backend->abi` check | `hyq_dqe_eval_round` returns `HYQ_E_ARG` when `backend->abi != HYQ_ABI`, before any request. | abi 2 and abi 4 → `HYQ_E_ARG`, 0 requests issued. |
+| MEDIUM-01 (2): cooled circuit not validated | New `dq_cooled_ok`, run before planning: a non-finite constant angle → `HYQ_E_NUMERIC` (Trap #48); any other defect → the `hyq_owned_circuit_new` validator's `HYQ_E_ARG` (Trap #19). | 7 malformed circuits (NaN, −inf, qubit 99, param slot with `nparams` 0, Pauli mask bit 5 on 3 qubits, CX with control = target, gate 99) are each rejected with 0 requests; the valid control issues exactly 1. |
+| MEDIUM-01 (3): `cost.seconds` NaN / negative accepted | `dq_reply_ok` requires `isfinite(cost.seconds) && cost.seconds >= 0`. It is shared by `eval_round` and `feed`, so both paths now refuse it. | NaN and −5: `eval_round` → `HYQ_E_BACKEND`; `hyq_run` → `HYQ_E_BACKEND`; feeding the same reply directly → sticky `HYQ_E_BACKEND`. |
+| MEDIUM-02: dimensional `\|s\| < 1e-12` sinc guard; `sig*sig` overflow | `dq_fval` is replaced by `dq_wval`, which returns the weight `ds·f(s)` from dimensionless products only: `z = σs`, `u = ½(a−b)s` with the guard `\|u\| < 1e-8 → 1 − u²/6`, `σ·ds`, `½(a−b)·ds`, and `(½a + ½b)·s`. The separate `re *= ds` step is gone. | 1Q `H = −(α/2)Z`, `A = X`, from \|1⟩, drift 0, ERF and GAUSSIAN: `<Z>` after one round is unchanged to ≤ 2.6e-15 for α ∈ {1e-100, 1e-6, 1e6, 1e12, 1e13, 1e14, 1e100, 1e156}. |
+| MEDIUM-02: drift-step guard applied without drift | `drift_steps` is computed and guarded only when `coherent_drift = 1`; the guard is `!(steps <= INT32_MAX)`, so NaN is caught too. | drift 0 with τ/ds = 4e10 now builds (< 200 ops); drift 1 with the same settings is still `HYQ_E_MEMORY`. |
+| NIT-01: `BATCH_ALL` converged stays set | For the one-batch schedules, `converged = tol > 0 && hits >= stall` after the batch, i.e. the run of plateau hits that ends at the reported checkpoint. PROGRESSIVE is unchanged (it stops at the first plateau). | A spy backend scripts the checkpoint energies. Plateau then uphill → `converged 0` (was 1). Plateau at the tail → `converged 1`. |
+| NIT-02: `-0.0` signbit kept | `dq_bind_init` maps `shift == 0.0` to `+0.0` for every angle slot, bound or constant. | Bound `θ = −0.0` with `shift −0.0`, and a constant `RZ(−0.0)`: both built ops have `signbit 0`. |
+| NIT-03: `dqe.h` not a `header_check.stamp` prerequisite | Added to the `Makefile` rule. | The rule's recipe is silent (`@`), so it was checked with make's what-if flag, which never touches the frozen header. With the stamp fresh, `make -q -W include/hyq/dqe.h build/header_check.stamp` gives rc 1 (out of date: the check reruns); the same command with the pre-fix `Makefile` gives rc 0. |
+
+**Scale invariance with drift on.** `coherent_drift = 1` adds `exp(−iαHτ)` with τ fixed, which depends on α by definition. With drift on:
+
+- **α ≤ 1e6:** results match to ≤ 5e-12 (checked at 1e-10). The extra error is the rounding accumulated over about α·τ/ds drift Trotter steps.
+- **α ≥ 1e12:** the run needs more than 2^31 drift steps and correctly fails loudly with `HYQ_E_MEMORY`, never a silent result. The test asserts this.
+
+**The new tests catch the original bugs.** I compiled `test_dqe.c` against the pre-fix `dqe.c` (`git show 00aabc3:alg/src/dqe.c`):
+
+- **Old code as committed:** 152 passed, 20 failed. Every new regression fails.
+- **Old code with only the drift guard fixed** (so the spurious `HYQ_E_MEMORY` no longer hides the rest):
+  - The ERF sinc corruption shows up as a 0.946 error in `<Z>`.
+  - The `σ²` overflow shows up as `rc −3` at α = 1e156.
+
+**Bit-level effect on existing values.** The weights are now computed by a different but algebraically identical formula. All 146 earlier checks still pass at their original tolerances, and the r026b C == Python parity is unaffected because it compares one library with itself. The G2 / G3 notes are unchanged in the printed digits: G2 E6 −1.6090, triangle −1.5642, J1–J2 −2.5077.
+
+**Audit §5 blueprint errata E1–E9.** These are for r026c Wave 2 and need no r026a code change. E8 (the dimensionless sinc guard) is the formula now implemented.
+
+### Re-strike fleet
+
+Tree: HEAD `5461261` plus the re-strike files, checksum-verified identical on all three hosts. Each run folder has a `step-logs.md` with the unfiltered output.
+
+| Run | Host | Result |
+|---|---|---|
+| [20261228T115034Z-laptop-01-dqe3-restrike-laptop01](../../../../../runs/20261228T115034Z-laptop-01-dqe3-restrike-laptop01/CONTEXT.md) | laptop-01 (Ubuntu gcc, RTX 3050 Ti) | **pass**. `test_dqe` 172/0 in plain, ASan+UBSan+LSan (`detect_leaks=1`) and UBSan builds. CTest `alg_dqe_kill_gate` passes, 9 exports. Root `make test` and the alg suite pass. Engine harness 167/0. `compute-sanitizer` memcheck: 0 errors, 0 bytes leaked. |
+| [20261228T115037Z-laptop-02-dqe3-restrike-laptop02](../../../../../runs/20261228T115037Z-laptop-02-dqe3-restrike-laptop02/CONTEXT.md) | laptop-02 (Apple clang) | **pass**. `test_dqe` 172/0 in plain, ASan+UBSan and UBSan builds. CTest passes, 9 exports. Root and alg suites pass. Engine harness 161/0. |
+| [20261228T115043Z-local-dqe3-restrike-air](../../../../../runs/20261228T115043Z-local-dqe3-restrike-air/CONTEXT.md) | Air (Apple clang) | **pass**. `test_dqe` 172/0 in plain and UBSan builds and under Guard Malloc. Root `make test` (fresh header-check stamp) and the alg suite pass. Boundaries and links clean. 9 exports. Engine harness 161/0. |
+
+The r026b runs on the same tree (`pydqe2`, all three hosts) exercise the fixed library from Python, GPU included; see r026b's strike report.

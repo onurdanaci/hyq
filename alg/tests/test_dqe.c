@@ -187,7 +187,9 @@ typedef struct {
     int32_t n_sys;
     size_t nreq, nitems, bad_kind, bad_tail, bad_obs, nested_jump;
     uint64_t ids[256];
-    int mode; /* 0 pass-through, 1 wrong id, 2 NaN mean, 3 drop var, 4 item status -2 */
+    int mode; /* 0 pass-through, 1 wrong id, 2 NaN mean, 3 drop var, 4 item status -2, 5 / 6 cost.seconds NaN / -5,
+                 7 item i mean[0] := script[i] */
+    const double *script;
     hyq_reply fake;
     hyq_result fres[64];
     double fmean[128];
@@ -224,6 +226,10 @@ static int spy_run(void *self, const hyq_request *req, const hyq_reply **out) {
     if (s->mode == 2) { s->fmean[0] = NAN; s->fres[0].mean = s->fmean; }
     if (s->mode == 3) s->fres[0].var = NULL;
     if (s->mode == 4) s->fres[0].status = HYQ_E_BACKEND;
+    if (s->mode == 5) s->fake.cost.seconds = NAN;
+    if (s->mode == 6) s->fake.cost.seconds = -5.0;
+    if (s->mode == 7)
+        for (i = 0; i < s->fake.nitems && i < 64; ++i) { s->fmean[i] = s->script[i]; s->fres[i].mean = &s->fmean[i]; }
     *out = &s->fake;
     return rc;
 }
@@ -1039,6 +1045,178 @@ static void t_wide_build(void) {
     hyq_owned_circuit_destroy(oc);
 }
 
+/* ================================================================== r026a Polemos re-strike regressions */
+static double z_after(int32_t kind, double alpha, int drift, int *rcp) {
+    /* 1Q H = -(alpha / 2) Z, A = X, from |1>, R 1: <Z_0> after one round; every weight is alpha-free (MEDIUM-02) */
+    const hyq_pauli h[] = {{0, 1, -0.5 * alpha}}, ax[] = {{1, 0, 1.0}}, z[] = {{0, 1, 1.0}};
+    hyq_observable H = obs_of(h, 1), A = obs_of(ax, 1), Z = obs_of(z, 1);
+    hyq_owned_circuit *one = xprep(1, 1), *oc = NULL;
+    hyq_dqe_lindblad_options o;
+    hyq_dqe_round_value v;
+    double r = NAN;
+    hyq_dqe_lindblad_options_init(&o);
+    o.rounds = 1; o.filter_kind = kind; o.gap_est = alpha; o.coherent_drift = drift; o.tau = 0.5;
+    *rcp = hyq_dqe_lindblad_circuit_new(1, hyq_owned_circuit_get(one), NULL, &H, &A, 1, &o, 1, &oc);
+    if (*rcp == HYQ_OK) {
+        *rcp = hyq_dqe_eval_round(hyq_owned_circuit_get(oc), 1, &Z, g_ref, 0, 1, 1, 0, 1, &v);
+        if (*rcp == HYQ_OK) r = v.energy;
+    }
+    hyq_owned_circuit_destroy(oc); hyq_owned_circuit_destroy(one);
+    return r;
+}
+
+static void t_polemos(void) {
+    static const hyq_pauli Z0[] = {{0, 1, 1.0}};
+    static const double alphas[] = {1e6, 1e12, 1e13, 1e14, 1e100, 1e156, 1e-6, 1e-100};
+    hyq_observable H = obs_of(Z0, 1);
+    hyq_dqe_lindblad_options o;
+    hyq_dqe_round_value v;
+    hyq_owned_circuit *oc = NULL;
+    hyq_backend spb, bad;
+    spy_t sp;
+    hyq_alg *a;
+    hyq_report rep;
+    int rc, m, kind;
+    size_t i;
+    /* MEDIUM-01 (1): backend ABI (Trap #22) */
+    hyq_dqe_lindblad_options_init(&o);
+    o.rounds = 1;
+    CHECK(hyq_dqe_lindblad_circuit_new(1, NULL, NULL, &H, NULL, 0, &o, 1, &oc) == HYQ_OK, "polemos circuit");
+    memset(&sp, 0, sizeof(sp)); sp.inner = g_ref; sp.n_sys = 1; spb = spy_backend(&sp);
+    bad = spb; bad.abi = HYQ_ABI - 1;
+    rc = hyq_dqe_eval_round(hyq_owned_circuit_get(oc), 1, &H, &bad, 0, 1, 1, 0, 7, &v);
+    CHECK(rc == HYQ_E_ARG && sp.nreq == 0, "MEDIUM-01 backend abi %d -> rc %d, %zu requests", HYQ_ABI - 1, rc, sp.nreq);
+    bad.abi = HYQ_ABI + 1;
+    rc = hyq_dqe_eval_round(hyq_owned_circuit_get(oc), 1, &H, &bad, 0, 1, 1, 0, 7, &v);
+    CHECK(rc == HYQ_E_ARG && sp.nreq == 0, "MEDIUM-01 backend abi %d -> rc %d", HYQ_ABI + 1, rc);
+    /* MEDIUM-01 (2): a caller-built cooled circuit is validated before any request (Trap #48 / #19) */
+    {
+        hyq_op op[2];
+        hyq_circuit c;
+        int t;
+        for (t = 0; t < 8; ++t) {
+            const int want[8] = {HYQ_OK, HYQ_E_NUMERIC, HYQ_E_NUMERIC, HYQ_E_ARG, HYQ_E_ARG, HYQ_E_ARG, HYQ_E_ARG, HYQ_E_ARG};
+            const size_t before = sp.nreq;
+            memset(op, 0, sizeof(op));
+            for (m = 0; m < 2; ++m) { op[m].a[0].param = op[m].a[1].param = op[m].a[2].param = -1; op[m].q[1] = -1; }
+            op[0].gate = HYQ_RY; op[0].q[0] = 0; op[0].a[0].shift = 0.3;
+            op[1].gate = HYQ_CX; op[1].q[0] = 0; op[1].q[1] = 2;
+            c.id = 77; c.nqubits = 3; c.nparams = 0; c.nops = 2; c.ops = op;
+            if (t == 1) op[0].a[0].shift = NAN;
+            if (t == 2) op[0].a[0].shift = -INFINITY;
+            if (t == 3) op[0].q[0] = 99;
+            if (t == 4) { op[0].a[0].param = 0; op[0].a[0].scale = 1.0; }
+            if (t == 5) { op[0].gate = HYQ_PAULI_ROT; op[0].x = 1ULL << 5; }
+            if (t == 6) op[1].q[1] = 0;
+            if (t == 7) op[0].gate = 99;
+            rc = hyq_dqe_eval_round(&c, 1, &H, &spb, 0, 1, 1, 0, 7, &v);
+            CHECK(rc == want[t] && sp.nreq == before + (t == 0), "MEDIUM-01 cooled-circuit case %d -> rc %d (want %d), %zu requests",
+                  t, rc, want[t], sp.nreq - before);
+        }
+    }
+    /* MEDIUM-01 (3): cost.seconds NaN / negative -> HYQ_E_BACKEND, from eval_round and from a direct feed */
+    for (m = 5; m <= 6; ++m) {
+        memset(&sp, 0, sizeof(sp)); sp.inner = g_ref; sp.n_sys = 1; sp.mode = m; spb = spy_backend(&sp);
+        rc = hyq_dqe_eval_round(hyq_owned_circuit_get(oc), 1, &H, &spb, 0, 1, 1, 0, 7, &v);
+        CHECK(rc == HYQ_E_BACKEND, "MEDIUM-01 eval_round cost.seconds mode %d -> rc %d", m, rc);
+        a = hyq_dqe_lindblad_new(1, NULL, NULL, &H, NULL, 0, &o);
+        rc = a ? hyq_run(a, &spb, NULL, NULL) : -99;
+        CHECK(rc == HYQ_E_BACKEND, "MEDIUM-01 hyq_run cost.seconds mode %d -> rc %d", m, rc);
+        if (a) {
+            const hyq_request *rq = NULL;
+            CHECK(a->feed(a->self, &sp.fake) == HYQ_E_BACKEND && a->next(a->self, &rq) == HYQ_E_BACKEND && rq == NULL,
+                  "MEDIUM-01 direct feed cost.seconds mode %d is a sticky HYQ_E_BACKEND", m);
+            a->destroy(a->self);
+        }
+    }
+    hyq_owned_circuit_destroy(oc); oc = NULL;
+    /* MEDIUM-02: energy-unit rescaling H -> alpha H leaves the cooled state unchanged (coherent_drift 0 and 1) */
+    for (kind = HYQ_DQE_FILTER_ERF; kind <= HYQ_DQE_FILTER_GAUSSIAN; ++kind) {
+        int r0, d;
+        for (d = 0; d <= 1; ++d) {
+            const double z1 = z_after(kind, 1.0, d, &r0);
+            double worst = 0.0;
+            int allok = r0 == HYQ_OK && z1 > -0.95;
+            for (i = 0; i < sizeof(alphas) / sizeof(alphas[0]); ++i) {
+                int ra;
+                const double za = z_after(kind, alphas[i], d, &ra);
+                /* drift 1 with tau fixed needs ceil(tau / ds) ~ alpha drift Trotter steps: past 2^31 that is a loud
+                   HYQ_E_MEMORY, never a silent result */
+                if (d && alphas[i] > 1e9) { if (ra != HYQ_E_MEMORY) { allok = 0; NOTE("alpha %.0e kind %d drift 1: rc %d", alphas[i], kind, ra); } }
+                else if (ra != HYQ_OK || !isfinite(za)) { allok = 0; NOTE("alpha %.0e kind %d drift %d: rc %d", alphas[i], kind, d, ra); }
+                else worst = fmax(worst, fabs(za - z1));
+            }
+            /* drift 0: every phase is alpha-free, so only rounding differs. drift 1 adds exp(-i alpha H tau) with tau
+               fixed (alpha-dependent by definition): checked where it fits, at a looser 1e-10 */
+            CHECK(allok && worst <= (d ? 1e-10 : 1e-13), "MEDIUM-02 %s drift %d scale invariance: <Z>(1) %.15f, worst |diff| %.2e over alpha 1e-100..1e156",
+                  kind == HYQ_DQE_FILTER_ERF ? "ERF" : "GAUSSIAN", d, z1, worst);
+            NOTE("MEDIUM-02 %s drift %d: <Z> %.12f at alpha 1, max |diff| %.1e over alpha in %s",
+                 kind == HYQ_DQE_FILTER_ERF ? "ERF" : "GAUSSIAN", d, z1, worst,
+                 d ? "{1e-100, 1e-6, 1e6} (alpha >= 1e12: HYQ_E_MEMORY, > 2^31 drift steps)" : "{1e-100 .. 1e156}");
+        }
+    }
+    /* MEDIUM-02: the drift-length guard only applies when drift gates are emitted */
+    {
+        static const hyq_pauli X0[] = {{1, 0, 1.0}};
+        hyq_observable A = obs_of(X0, 1);
+        hyq_dqe_lindblad_options_init(&o);
+        o.rounds = 1; o.quad_order = 4; o.quad_s_max = 1e-10; o.tau = 1.0; o.coherent_drift = 0;
+        rc = hyq_dqe_lindblad_circuit_new(1, NULL, NULL, &H, &A, 1, &o, 1, &oc);
+        CHECK(rc == HYQ_OK && oc && hyq_owned_circuit_get(oc)->nops < 200, "MEDIUM-02 drift 0, tau / ds = 4e10: rc %d", rc);
+        hyq_owned_circuit_destroy(oc); oc = NULL;
+        o.coherent_drift = 1;
+        rc = hyq_dqe_lindblad_circuit_new(1, NULL, NULL, &H, &A, 1, &o, 1, &oc);
+        CHECK(rc == HYQ_E_MEMORY && !oc, "MEDIUM-02 drift 1, tau / ds = 4e10 still guarded: rc %d", rc);
+        hyq_owned_circuit_destroy(oc); oc = NULL;
+    }
+    /* NIT-01: BATCH_ALL converged follows the plateau run that ends at the reported checkpoint */
+    {
+        static const double broken[5] = {1.0, -1.0, -1.0005, -1.0004, 0.5}, held[5] = {1.0, -0.2, -1.0, -1.0005, -1.0004};
+        int sc;
+        for (sc = 0; sc < 2; ++sc) {
+            const double *scr = sc ? held : broken;
+            size_t np = 0;
+            const int32_t *anc = NULL;
+            const double *E = NULL, *V = NULL, *J = NULL;
+            memset(&sp, 0, sizeof(sp)); sp.inner = g_ref; sp.n_sys = 1; sp.mode = 7; sp.script = scr; spb = spy_backend(&sp);
+            hyq_dqe_lindblad_options_init(&o);
+            o.rounds = 4; o.eval_schedule = HYQ_DQE_EVAL_BATCH_ALL; o.energy_tol = 0.01; o.stall_rounds = 2;
+            a = hyq_dqe_lindblad_new(1, NULL, NULL, &H, NULL, 0, &o);
+            rc = a ? hyq_run(a, &spb, NULL, NULL) : -99;
+            if (rc == HYQ_OK && hyq_dqe_history(a, &np, &anc, &E, &V, &J) == HYQ_OK && np == 5 &&
+                a->report(a->self, &rep) == HYQ_OK) {
+                int same = 1;
+                for (i = 0; i < 5; ++i) same &= E[i] == scr[i];
+                CHECK(same && rep.converged == sc && rep.values[0] == scr[4],
+                      "NIT-01 BATCH_ALL %s: converged %d (want %d), E_final %.4f", sc ? "tail plateau" : "plateau then uphill",
+                      rep.converged, sc, rep.values[0]);
+            } else {
+                CHECK(0, "NIT-01 BATCH_ALL run rc %d np %zu", rc, np);
+            }
+            if (a) a->destroy(a->self);
+        }
+    }
+    /* NIT-02: a bound or constant -0.0 angle becomes +0.0 in the built ops */
+    {
+        hyq_op op[2];
+        hyq_circuit c;
+        const double th[1] = {-0.0};
+        const hyq_circuit *g;
+        memset(op, 0, sizeof(op));
+        op[0].gate = HYQ_RY; op[0].q[0] = 0; op[0].q[1] = -1; op[0].a[0].param = 0; op[0].a[0].scale = 1.0;
+        op[0].a[0].shift = -0.0; op[0].a[1].param = op[0].a[2].param = -1;
+        op[1].gate = HYQ_RZ; op[1].q[0] = 0; op[1].q[1] = -1; op[1].a[0].param = -1; op[1].a[0].shift = -0.0;
+        op[1].a[1].param = op[1].a[2].param = -1;
+        c.id = 5; c.nqubits = 1; c.nparams = 1; c.nops = 2; c.ops = op;
+        hyq_dqe_lindblad_options_init(&o);
+        rc = hyq_dqe_lindblad_circuit_new(1, &c, th, &H, NULL, 0, &o, 0, &oc);
+        g = oc ? hyq_owned_circuit_get(oc) : NULL;
+        CHECK(rc == HYQ_OK && g && g->nops == 2 && !signbit(g->ops[0].a[0].shift) && !signbit(g->ops[1].a[0].shift) &&
+              g->ops[0].a[0].param < 0, "NIT-02 -0.0 canonicalized: rc %d nops %zu", rc, g ? g->nops : (size_t)0);
+        hyq_owned_circuit_destroy(oc);
+    }
+}
+
 int main(void) {
     g_ref = hyq_ref_statevector_new(2026);
     t_layout();
@@ -1052,6 +1230,7 @@ int main(void) {
     t_args();
     t_redteam();
     t_wide_build();
+    t_polemos();
     g_ref->destroy(g_ref->self);
     printf("test_dqe: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
