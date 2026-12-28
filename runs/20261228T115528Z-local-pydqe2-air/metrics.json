@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T115528Z-local-pydqe2-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r026b-py-dqe",
+  "commit": "5461261",
+  "exit_code": 0,
+  "elapsed_seconds": 210.572,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r026b_run.sh /Users/odanaci/Dropbox/SURF/qiskit_scaluq_c 0"
+}

@@ -1,0 +1,16 @@
+pass: r026b Python DQE bindings, test and demo gates met on all three hosts, CUDA included.
+- Code: `py/hyq/dqe.py` (stdlib ctypes, no numpy, `_layout_check` 128 / 88 B, Traps #38 / #47 / #48), re-exported from `py/hyq/__init__.py`.
+- `py/tests/test_dqe.py`: 190/0 on CPU hosts, 194/0 on laptop-01 with CUDA.
+  - C == Python bitwise across 32 Mode A / Mode B configurations, and builder ids and `dqe_eval_round` == history.
+  - CPU engines ≤ 5.9e-13 vs the reference; GPU SV / PTM / SO ≤ 2.2e-13 vs CPU; GPU noisy 3.3e-16.
+  - Wide Mode B: triangle precool 72.3 % at N 23; ferro 4Q exact at N 18.
+  - Ourense: cools 1.12 → 0.16; trajectories 0.88σ; ZNE and `ReadoutFix(n_sys)` work; jumps with ReadoutFix refused.
+  - `CircuitTap`, `hyq.draw` text / SVG, `QSE`, and the providers mock cloud adapter (≤ 1.68σ) all work with DQE.
+  - Error, bool and closed-handle validation.
+- `examples/dqe_cooling_demo.py` passes with `HYQ_USE_GPU=0` on all hosts and `=1` on laptop-01.
+  - Zero-overlap TFIM fidelity 0.956 vs 0.272 for the unfiltered control; triangle 0.969 vs 0.004.
+  - Mode A vs Mode B on frustration-free vs frustrated models; ASCII draw; noisy PTM / SO / TRAJ curve; CPU vs GPU parity ≤ 1.4e-12.
+- Every existing `py/tests` suite, qising py, `test-examples` and acceptance (124/0) show 0 regressions on Air, laptop-01 and laptop-02.
+- Disclosed: `"text"` is the ASCII draw mode; `HYQ_USE_GPU` is read by the demo itself; the demo is not yet wired into `examples/Makefile` / `CONTEXT.md` (r026c Wave 2). See strike-report "Deviations".
+- `HYQ_ABI = 3` untouched; boundaries clean; 0 banned words.
+- Runs: `20261228T115805Z-laptop-01-pydqe2-laptop01`, `20261228T115453Z-laptop-02-pydqe2-laptop02`, `20261228T115528Z-local-pydqe2-air`.

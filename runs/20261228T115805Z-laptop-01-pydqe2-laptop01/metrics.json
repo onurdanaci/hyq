@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T115805Z-laptop-01-pydqe2-laptop01",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r026b-py-dqe",
+  "commit": "5461261",
+  "exit_code": 0,
+  "elapsed_seconds": 441.077,
+  "command": "sh ~/hyq_work/r026b_run.sh ~/hyq_work/qiskit_scaluq_c 1"
+}

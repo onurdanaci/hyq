@@ -36,6 +36,8 @@ from .adaptive import QNG, ShadowAdapt, VarQITE
 from . import optimizers  # r025a / r025b classical, gradient and circuit-aware optimizers (also re-exported below)
 from .optimizers import (AMSGrad, FDGradOpt, GradOpt, GradVQE, LBFGS, PSROpt, QNSPSA, SGD, SPSA2, Adam, NelderMead,
                          Powell, RotosolveOpt, eval_fubini_study, eval_psr_gradient, inspect_param_spectrum)
+from . import dqe  # r026b Dissipative Quantum Eigensolver (r026a dqe.h; also re-exported below)
+from .dqe import DQELindblad, DQELocal, dqe_eval_round, dqe_lindblad_circuit, dqe_local_circuit
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
@@ -61,4 +63,6 @@ __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapsh
            # r025c optimizer bindings (opt_ext.h / grad.h)
            "AMSGrad", "Adam", "FDGradOpt", "GradOpt", "GradVQE", "LBFGS", "NelderMead", "PSROpt", "Powell", "QNSPSA",
            "RotosolveOpt", "SGD", "SPSA2", "eval_fubini_study", "eval_psr_gradient", "inspect_param_spectrum",
-           "optimizers"]
+           "optimizers",
+           # r026b Dissipative Quantum Eigensolver (dqe.h)
+           "DQELindblad", "DQELocal", "dqe", "dqe_eval_round", "dqe_lindblad_circuit", "dqe_local_circuit"]
