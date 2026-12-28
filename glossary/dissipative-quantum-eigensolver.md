@@ -90,5 +90,5 @@ Fields: `double energy`, `double energy_var`, `double anc_jump_rate` (`[0, 1]` i
 ## Safety Notes
 
 - **`ReadoutFix(n_sys)` compatibility:** `measure_ancilla_jumps=True` (`1`) is refused (`HYQ_E_ARG`) by `ReadoutFix(n_sys)` because the jump observable reads bath ancilla wire `N - 1 >= n_sys`, outside the `n_sys` system qubits that `ReadoutFix` corrects.
-- **Dimensionless quadrature weights:** `dq_wval` in `alg/src/dqe.c` uses dimensionless `z = sigma * s` and `u = 0.5 * (a - b) * s` (`|u| < 1e-8` Taylor guard), preserving energy-scale invariance over `1e-300 .. 1e300` when `coherent_drift = 0`.
+- **Dimensionless quadrature weights:** `dq_wval` in `alg/src/dqe.c` uses dimensionless `z = sigma * s` and `u = 0.5 * (a - b) * s` (`|u| < 1e-8` Taylor guard), preserving energy-scale invariance over `1e-300 .. 1e300` when `coherent_drift = 0` and explicit `gap_est`/`spec_bound`/`filter_sigma`/`quad_s_max`/`tau` are scaled with `H`; under auto defaults, invariance holds only for `||H_nid||_1 >= 0.4` because auto `gap_est = max(0.1, 0.25 * ||H_nid||_1)` has an absolute `0.1` floor.
 - **Python wrapper (`py/hyq/dqe.py`):** exports `DQELindblad`, `DQELocal`, `dqe_lindblad_circuit`, `dqe_local_circuit`, `dqe_eval_round`, `HAVE_DQE_SYMBOLS`, and enforces Trap `#38`/`#47`/`#48` guards with import-time `128 B` / `88 B` `_layout_check()`.
