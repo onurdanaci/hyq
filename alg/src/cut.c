@@ -660,6 +660,17 @@ static int phased_pauli(int32_t gate, int32_t ra, int32_t rb, int32_t role, int3
 static double op_angle(const hyq_angle *a, const double *theta) {
     return (a->param >= 0 ? a->scale * theta[a->param] : 0.0) + a->shift;
 }
+/* Trap #48: theta finite AND every bound angle scale * theta[param] + shift finite (binary64 overflow -> E_NUMERIC) */
+int hyq__cu_angles_ok(const hyq_circuit *c, const double *theta) {
+    size_t i;
+    int r;
+    if (!c) return HYQ_OK;
+    if (c->nparams > 0 && !theta) return HYQ_E_ARG;
+    for (i = 0; i < (size_t)c->nparams; ++i) if (!isfinite(theta[i])) return HYQ_E_NUMERIC;
+    for (i = 0; i < c->nops; ++i)
+        for (r = 0; r < 3; ++r) if (!isfinite(op_angle(&c->ops[i].a[r], theta))) return HYQ_E_NUMERIC;
+    return HYQ_OK;
+}
 static cplx cut_coef(const hyq_op *o, int32_t r, const double *theta) {
     cplx c = {0.0, 0.0};
     switch (o->gate) {
@@ -820,15 +831,8 @@ static int cut_opts_ok(const hyq_cut_options *o) {
     return 1;
 }
 
-static int theta_ok(const hyq_cut_plan *p, const double *theta) {
-    const hyq_circuit *sc = hyq_owned_circuit_get(p->src);
-    size_t i;
-    int r;
-    if (p->nparams > 0 && !theta) return HYQ_E_ARG;
-    for (i = 0; i < (size_t)p->nparams; ++i) if (!isfinite(theta[i])) return HYQ_E_NUMERIC;
-    for (i = 0; i < sc->nops; ++i) /* Trap #48: every bound angle, cut weights included */
-        for (r = 0; r < 3; ++r) if (!isfinite(op_angle(&sc->ops[i].a[r], theta))) return HYQ_E_NUMERIC;
-    return HYQ_OK;
+static int theta_ok(const hyq_cut_plan *p, const double *theta) { /* Trap #48: every bound angle, cut weights included */
+    return hyq__cu_angles_ok(hyq_owned_circuit_get(p->src), theta);
 }
 
 /* =============================================================== evaluation engine */
@@ -1393,6 +1397,10 @@ int hyq_cut_check_trace_psd(const hyq_cut_plan *plan, const double *theta, hyq_b
             }
             ev_grad(&e, NULL, NULL, wr, wi);
             sig = sqrt(ev_variance(&e));
+            /* BLOCKER-03: on ker(Atil) (e.g. rank-1 CPM) lambda_min is structurally 0 and its first-order shot
+               sensitivity vanishes, so sig ~ |lambda_min| cancels; floor sig by the exact mode's 1e-12 relative
+               Jacobi tolerance so roundoff (~1e-16 mx) reads as the PSD boundary (-1), never as a violation (0). */
+            if (!(sig >= 1e-12 * mx)) sig = 1e-12 * mx;
             out->is_psd = sp.min_eig > z * sig ? 1 : (sp.min_eig < -z * sig ? 0 : -1);
         }
     }
@@ -1501,8 +1509,91 @@ typedef struct {
     hyq_result *res;
     size_t cap;
     hyq_reply rep;
+    /* BLOCKER-01: inner payloads are borrowed only until that backend's next run(); two slots may share one
+       simulator (aliased or wrapped), so every result is deep-copied into these mux-owned arenas right after its
+       inner run() returns. Offsets (SIZE_MAX: NULL) survive arena growth; pointers are set once all runs are done. */
+    size_t *off;                 /* [cap * 5]: mean, var, keys, counts, state */
+    double *dbuf;
+    size_t dlen, dcap;
+    uint64_t *ubuf;
+    size_t ulen, ucap;
     char err[768];
 } mux_t;
+
+static const double mux_empty_d = 0.0;
+static const uint64_t mux_empty_u = 0;
+
+static size_t mux_push_d(mux_t *m, const double *src, size_t n, int *rc) {
+    size_t o;
+    if (!src) return SIZE_MAX;
+    if (n > m->dcap - m->dlen) {
+        size_t nc = m->dcap ? m->dcap : 256;
+        double *d;
+        while (nc - m->dlen < n) { if (nc > (SIZE_MAX / sizeof(double)) / 2) { *rc = HYQ_E_MEMORY; return SIZE_MAX; } nc *= 2; }
+        if (!(d = (double *)realloc(m->dbuf, nc * sizeof(double)))) { *rc = HYQ_E_MEMORY; return SIZE_MAX; }
+        m->dbuf = d; m->dcap = nc;
+    }
+    o = m->dlen;
+    if (n) memcpy(m->dbuf + o, src, n * sizeof(double));
+    m->dlen += n;
+    return o;
+}
+static size_t mux_push_u(mux_t *m, const uint64_t *src, size_t n, int *rc) {
+    size_t o;
+    if (!src) return SIZE_MAX;
+    if (n > m->ucap - m->ulen) {
+        size_t nc = m->ucap ? m->ucap : 256;
+        uint64_t *d;
+        while (nc - m->ulen < n) { if (nc > (SIZE_MAX / sizeof(uint64_t)) / 2) { *rc = HYQ_E_MEMORY; return SIZE_MAX; } nc *= 2; }
+        if (!(d = (uint64_t *)realloc(m->ubuf, nc * sizeof(uint64_t)))) { *rc = HYQ_E_MEMORY; return SIZE_MAX; }
+        m->ubuf = d; m->ucap = nc;
+    }
+    o = m->ulen;
+    if (n) memcpy(m->ubuf + o, src, n * sizeof(uint64_t));
+    m->ulen += n;
+    return o;
+}
+/* copy result r (answering item it) into slot i: payload sizes follow core.h (AVERAGES nobs, COUNTS nkeys,
+   EXACT_STATE 2 * 2^n); a failed item (status < 0, Trap #20) keeps no payload */
+static int mux_keep(mux_t *m, size_t i, const hyq_item *it, const hyq_result *r) {
+    size_t *o = m->off + 5 * i;
+    int rc = HYQ_OK;
+    o[0] = o[1] = o[2] = o[3] = o[4] = SIZE_MAX;
+    m->res[i] = *r;
+    if (r->status < 0) { m->res[i].nkeys = 0; return HYQ_OK; }
+    if (it->kind == HYQ_EXACT_STATE) {
+        const int32_t n = it->circuit->nqubits;
+        if (r->state) {
+            if (n > 40) return HYQ_E_MEMORY;
+            o[4] = mux_push_d(m, r->state, (size_t)2 << n, &rc);
+        }
+    } else {
+        o[0] = mux_push_d(m, r->mean, it->nobs, &rc);
+        o[1] = mux_push_d(m, r->var, it->nobs, &rc);
+        o[2] = mux_push_u(m, r->keys, r->nkeys, &rc);
+        o[3] = mux_push_u(m, r->counts, r->nkeys, &rc);
+    }
+    return rc;
+}
+static void mux_point(mux_t *m, size_t nitems) {
+    size_t i;
+    for (i = 0; i < nitems; ++i) {
+        const size_t *o = m->off + 5 * i;
+        hyq_result *r = &m->res[i];
+        r->mean = o[0] == SIZE_MAX ? NULL : (m->dbuf ? m->dbuf + o[0] : &mux_empty_d);
+        r->var = o[1] == SIZE_MAX ? NULL : (m->dbuf ? m->dbuf + o[1] : &mux_empty_d);
+        r->keys = o[2] == SIZE_MAX ? NULL : (m->ubuf ? m->ubuf + o[2] : &mux_empty_u);
+        r->counts = o[3] == SIZE_MAX ? NULL : (m->ubuf ? m->ubuf + o[3] : &mux_empty_u);
+        r->state = o[4] == SIZE_MAX ? NULL : (m->dbuf ? m->dbuf + o[4] : &mux_empty_d);
+    }
+}
+/* MEDIUM-02: checked (never saturating) cost sums */
+static int mux_cost_add(hyq_cost *acc, const hyq_cost *c) {
+    if (c->circuits > UINT64_MAX - acc->circuits || c->shots > UINT64_MAX - acc->shots ||
+        c->two_qubit_gates > UINT64_MAX - acc->two_qubit_gates || !isfinite(acc->seconds + c->seconds)) return 0;
+    acc->circuits += c->circuits; acc->shots += c->shots; acc->two_qubit_gates += c->two_qubit_gates; acc->seconds += c->seconds;
+    return 1;
+}
 
 static int mux_same_body(const hyq_item *x, const hyq_item *y) {
     int32_t i;
@@ -1528,6 +1619,10 @@ static int mux_route(mux_t *m, const hyq_request *req) {
         re = (hyq_result *)realloc(m->res, nc * sizeof(hyq_result));
         if (!re) return HYQ_E_MEMORY;
         m->res = re;
+        if (nc > SIZE_MAX / (5 * sizeof(size_t))) return HYQ_E_MEMORY;
+        r = (size_t *)realloc(m->off, 5 * nc * sizeof(size_t));
+        if (!r) return HYQ_E_MEMORY;
+        m->off = r;
         m->cap = nc;
     }
     for (b = 0; b < m->nb; ++b) m->cnt[b] = 0;
@@ -1553,7 +1648,7 @@ static int mux_route(mux_t *m, const hyq_request *req) {
                 if (!m->maxq || m->maxq[c] >= w) { pick = c; break; }
             }
         }
-        if (pick == SIZE_MAX) { snprintf(m->err, sizeof(m->err), "mux: no inner backend is wide enough for a %d-qubit item", (int)w); return HYQ_E_ARG; }
+        if (pick == SIZE_MAX) { snprintf(m->err, sizeof(m->err), "mux: no inner backend is wide enough for a %d-qubit item", (int)w); return HYQ_E_UNSUPPORTED; }
         rr = (pick + 1) % m->nb;
         m->route[i] = pick; m->cnt[pick]++;
     }
@@ -1586,11 +1681,18 @@ static int mux_quote(void *self, const hyq_request *req, hyq_cost *out) {
                 snprintf(m->err, sizeof(m->err), "mux: inner backend %lu quote failed: %.300s", (unsigned long)b, m->b[b]->error(m->b[b]->self));
                 return rc;
             }
+            if (!isfinite(c.seconds) || c.seconds < 0.0) {
+                snprintf(m->err, sizeof(m->err), "mux: inner backend %lu quoted invalid seconds %g", (unsigned long)b, c.seconds);
+                return HYQ_E_BACKEND;
+            }
         } else {
             c.circuits = sr.nitems;
-            for (i = 0; i < sr.nitems; ++i) c.shots = hyq__cu_add64(c.shots, sr.items[i].shots);
+            for (i = 0; i < sr.nitems; ++i) {
+                if (sr.items[i].shots > UINT64_MAX - c.shots) { snprintf(m->err, sizeof(m->err), "mux: shot total overflows uint64"); return HYQ_E_ARG; }
+                c.shots += sr.items[i].shots;
+            }
         }
-        hyq__cu_cost_add(&acc, &c);
+        if (!mux_cost_add(&acc, &c)) { snprintf(m->err, sizeof(m->err), "mux: summed quote overflows uint64 (or seconds overflow)"); return HYQ_E_ARG; }
     }
     *out = acc;
     return HYQ_OK;
@@ -1605,6 +1707,7 @@ static int mux_run(void *self, const hyq_request *req, const hyq_reply **out) {
     *out = NULL;
     memset(&spent, 0, sizeof(spent));
     if ((rc = mux_route(m, req)) < 0) return rc;
+    m->dlen = m->ulen = 0;
     for (b = 0; b < m->nb; ++b) {
         hyq_request sr;
         const hyq_reply *r = NULL;
@@ -1625,10 +1728,18 @@ static int mux_run(void *self, const hyq_request *req, const hyq_reply **out) {
             else snprintf(m->err, sizeof(m->err), "mux: inner backend %lu failed (%d): %.300s", (unsigned long)b, rc, ie ? ie : "");
             return rc < 0 ? rc : HYQ_E_BACKEND;
         }
-        hyq__cu_cost_add(&spent, &r->cost);
+        if (!mux_cost_add(&spent, &r->cost)) {
+            snprintf(m->err, sizeof(m->err), "mux: summed inner cost overflows uint64 after %lu inner backend(s) ran", (unsigned long)(nrun + 1));
+            return HYQ_E_BACKEND;
+        }
         ++nrun;
-        for (i = 0, k = 0; i < req->nitems; ++i) if (m->route[i] == b) m->res[i] = r->results[k++];
+        for (i = 0, k = 0; i < req->nitems; ++i)
+            if (m->route[i] == b && (rc = mux_keep(m, i, &req->items[i], &r->results[k++])) < 0) {
+                snprintf(m->err, sizeof(m->err), "mux: out of memory copying inner backend %lu results", (unsigned long)b);
+                return rc;
+            }
     }
+    mux_point(m, req->nitems);
     m->rep.request_id = req->id; m->rep.nitems = req->nitems; m->rep.results = m->res; m->rep.cost = spent;
     *out = &m->rep;
     m->err[0] = 0;
@@ -1640,6 +1751,7 @@ static void mux_destroy(void *self) {
     mux_t *m = (mux_t *)self;
     if (!m) return;
     free(m->b); free(m->maxq); free(m->route); free(m->cnt); free(m->pos); free(m->sub); free(m->res);
+    free(m->off); free(m->dbuf); free(m->ubuf);
     free(m);
 }
 
@@ -1941,6 +2053,7 @@ typedef struct {
     double *vals;
     hyq_report rep;
     uint64_t quantum_requests;
+    int nonfinite;               /* sticky Trap #48 flag: a theta or bound angle left binary64 (checked before any request) */
 } bvqe_t;
 
 static int bv_fail(bvqe_t *s, int rc, const char *m) {
@@ -1949,7 +2062,11 @@ static int bv_fail(bvqe_t *s, int rc, const char *m) {
     return s->status;
 }
 
-static void bv_lower_theta(bvqe_t *s) { hyq__gr_thu(&s->low, s->theta, s->thu); }
+static void bv_lower_theta(bvqe_t *s) {
+    int32_t p;
+    if (hyq__gr_thu(&s->low, s->theta, s->thu) < 0) s->nonfinite = 1;
+    for (p = 0; p < s->P; ++p) if (!isfinite(s->theta[p])) s->nonfinite = 1;
+}
 
 static void bv_validity(bvqe_t *s) {
     int32_t k;
@@ -2143,11 +2260,13 @@ static double bv_min1d(bvqe_t *s, int32_t p, double x0, double period, bv_fn f) 
 static double bv_coef_fn(bvqe_t *s, int32_t p, double x) {
     const double keep = s->theta[p];
     double E;
+    int rc;
     s->theta[p] = x;
-    hyq__gr_thu(&s->low, s->theta, s->fval); /* fval doubles as a [U] scratch row here */
+    rc = hyq__gr_thu(&s->low, s->theta, s->fval); /* fval doubles as a [U] scratch row here */
     s->theta[p] = keep;
+    if (rc < 0) return HUGE_VAL; /* an overflowing probe is never accepted */
     E = bv_energy_coef(s, s->fval);
-    return E;
+    return isfinite(E) ? E : HUGE_VAL;
 }
 /* trigonometric model through Rotosolve samples (stored in s->fval[0 .. 2R]) */
 static double bv_trig_fn(bvqe_t *s, int32_t p, double x) {
@@ -2216,7 +2335,7 @@ static int bv_inner_jobs(bvqe_t *s) {
         if (bv_build(s, 1) < 0) return HYQ_E_MEMORY; /* allocate rows, then fill */
         for (t = 0; t < n; ++t) {
             s->theta[p] = keep + 2.0 * HYQ__CU_PI * (double)t / ((double)n * s->rbase[p]);
-            hyq__gr_thu(&s->low, s->theta, s->thbuf + t * (s->U + 1));
+            if (hyq__gr_thu(&s->low, s->theta, s->thbuf + t * (s->U + 1)) < 0) s->nonfinite = 1;
         }
         s->theta[p] = keep;
         s->kind = BJ_INNER;
@@ -2233,7 +2352,7 @@ static int bv_inner_jobs(bvqe_t *s) {
         const int32_t p = s->jobs[t].p;
         double keep = 0.0;
         if (p >= 0) { keep = s->theta[p]; s->theta[p] += s->jobs[t].d * s->rho; }
-        hyq__gr_thu(&s->low, s->theta, s->thbuf + t * (s->U + 1));
+        if (hyq__gr_thu(&s->low, s->theta, s->thbuf + t * (s->U + 1)) < 0) s->nonfinite = 1;
         if (p >= 0) s->theta[p] = keep;
     }
     s->kind = BJ_INNER;
@@ -2280,6 +2399,7 @@ static int bv_next(void *self, const hyq_request **out) {
     *out = NULL;
     for (;;) {
         if (s->phase == BV_FAILED) return s->status;
+        if (s->nonfinite) return bv_fail(s, HYQ_E_NUMERIC, "hyq_cut_block_vqe: a parameter or bound angle overflowed binary64 (Trap #48)");
         if (s->phase == BV_DONE) return HYQ_DONE;
         if (s->awaiting) { *out = &s->req; return HYQ_NEED_DATA; }
         switch (s->phase) {

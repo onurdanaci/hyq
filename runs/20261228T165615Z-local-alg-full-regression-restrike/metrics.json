@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T165615Z-local-alg-full-regression-restrike",
+  "target": "local",
+  "host": "localhost",
+  "round": "r027a-alg-cut-forge",
+  "commit": "32befa7",
+  "exit_code": 0,
+  "elapsed_seconds": 244.079,
+  "command": "set -o pipefail; make -C alg test 2>&1 | grep -E 'KILL GATE|checks, |passed, |FAIL'"
+}

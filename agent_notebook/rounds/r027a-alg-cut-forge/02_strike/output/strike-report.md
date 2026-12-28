@@ -106,3 +106,44 @@ The full run trail, including the superseded and failed runs and why, is in `run
 - **`fold > 1`:** threaded through but never compared against the folded native simulation.
 - **ALICE / DelftBlue:** not used; the three fleet hosts covered every sanitizer the brief names.
 - **CMake:** wired, but no CMake build was run (Make is the tested path).
+
+## 8. Re-strike 1: answers to the 03_polemos fail (3 blockers, 3 medium, 3 nits)
+
+Carbon's audit (`../../03_polemos/output/audit.md`, commit `32befa7`) found real defects. I reproduced all of them: the new regression block fails **17** checks on the audited `6e498d4` sources and **0** after the fixes. `include/hyq/cut.h` is unchanged, and so are `HYQ_ABI = 3` and the 22 exports. The fixes touch `alg/src/cut.c`, `alg/src/forge.c`, `alg/src/cut_internal.h` (one new private prototype) and `alg/tests/test_cut.c`.
+
+| Finding | Fix | Regression gate (`test_cut.c`, `test_audit_*`) |
+|---|---|---|
+| BLOCKER-01: mux shallow-copies borrowed results; aliased / shared inner backends clobber or use after free | `mux_t` owns growable `double` / `uint64_t` arenas. Each inner reply is deep-copied right after that backend's `run()`: `mean`/`var` take `nobs` values, `keys`/`counts` take `nkeys`, and `state` takes `2 * 2^n`. A failed item (Trap #20) keeps no payload. Offsets survive arena growth, and pointers are set only after the last inner run. | `{b0, b0}`: item 0 `<Z>` stays `+1` (the old code gave `-1`). A 9-qubit `EXACT_STATE` in slot 1 forces the shared simulator to reallocate, with no use-after-free (gcc ASan) and both payloads intact. |
+| BLOCKER-02: Trap #48 bound-angle overflow in forging and block VQE returned `HYQ_OK` | New shared `hyq__cu_angles_ok(circuit, theta)` checks θ and every `scale * theta + shift`; `theta_ok` now uses it. Forging: `fg_thetas` (exact and shot, both pictures) and `fv_build`, which checks every optimizer point and the best point before any item is filled. Block VQE: a sticky `nonfinite` flag is set by `bv_lower_theta` and by every job-row `hyq__gr_thu` (its return value is no longer discarded). `bv_next` fails with `HYQ_E_NUMERIC` before it issues any request or reports `DONE`. Coefficient probes that overflow score `+inf` and are never accepted. | `RY(2 * 9e307)` gives `E_NUMERIC` in exact, Schrödinger-shot and Heisenberg-shot modes (the old code returned `0` in shot mode). The forge VQE asking `9e307` gives `E_NUMERIC`. Carbon's block-VQE reproducer (CX cut, `H = -1e308 Z0 Z1`, θ0 = (0.7, 0.7), 200 shots, defaults) gives `E_NUMERIC`; the old code returned `rc 0` with θ = `[nan, -inf]`. A 12-variant sweep (CZ/CX × default/SUB × 3 Hamiltonians) has 0 cases of `OK` with a non-finite report. The old code had 3. |
+| BLOCKER-03: shot-mode PSD check flags a violation on rank-1 CPM patterns | On ker(Ã), λ_min is structurally 0 and its first-order sensitivity vanishes, so the propagated σ shrinks with \|λ_min\| and the z test collapses. σ is now floored at `1e-12 * mx`, the exact mode's own relative tolerance. Jacobi roundoff (~1e-16·mx) therefore reads as the PSD boundary (`-1`), never as a violation (`0`). The rank-1 `SPM_DIAG` gate G4.2 (`is_psd == -1`) is unchanged. | CPM with k_cuts = 1, 2, 3 × 32 shot seeds (4096 shots): 0 false violations. The old code had 16, 32 and 31 of 32. Exact mode gives `is_psd = 1` and `algebraic_psd = 1`. |
+| MEDIUM-01: over-width mux item returned `E_ARG` | `mux_route` now returns `HYQ_E_UNSUPPORTED`, matching the native backends. | Both `run` and `quote` return `E_UNSUPPORTED`. |
+| MEDIUM-02: `mux_quote` saturated at `UINT64_MAX` and let negative seconds cancel out | Checked sums with no saturation: overflow of the summed quote or of the no-quote fallback shot total gives `HYQ_E_ARG`. A non-finite or negative inner `seconds` gives `HYQ_E_BACKEND`. The run-time spend sum is also checked and gives `HYQ_E_BACKEND`, as `hyq_run` does. | Overflow, `-5 s` and `NaN s` quotes are refused, the fallback overflow is refused, and a valid sum is exact (110 shots, 13 s). |
+| MEDIUM-03: forge VQE froze the step-0 `copysamples` strata | Circuits and measurement sets are now built for every stratum. The SM.6 draw and item layout move to `fg_draw(f, step)`, keyed on `(seed, step, 0x534d36, d)`. Step 0 uses the previous key bit for bit, so `hyq_forge_eval_energy` is unchanged. `hyq_forge_vqe_new` re-draws at every request counter, and buffers resize to that step's item count. H7 holds: a stratum drawn 0 shots has no item, and `fg_read` skips it. | Carbon's case (k = 3, fixed λ = (0.6, 0.6, √0.28), 64 shots / 64 copysamples, so D = 1): 21 requests drew 3 distinct strata. The old code drew 1. |
+| NIT-01: Schrödinger silently ignored `copysamples` | `fg_init` returns `HYQ_E_UNSUPPORTED` for `SCHRODINGER && copysamples > 0`, matching cut.h:163's Heisenberg-only scope. | gate |
+| NIT-02: COBYLA inner kind is a compass trust-region search | Documented in `py/hyq/cut.py` (`CutBlockVQE` docstring) and in section 4, D2. | n/a |
+| NIT-03: add tests for the paths section 7 listed as untested | Added. | `HYQ_PRIM_IMAG` on equal branches gives `E_ARG`. `group_commuting` 0 vs 1 agree to ≤ 1e-12. `fold = 3` gives the same value and bills exactly 3× the two-qubit gates. Shot unbiasedness with fixed λ over 40 seeds × 2000 shots: Schrödinger+entangling 0.22σ, Schrödinger+product 0.05σ, Heisenberg+copysamples 0.67σ. |
+
+Carbon also showed that a genuine SIGN fixed-point bias exists on a fractional `RZZ(0.9)` cut with a multi-term H (+0.0366 above SUB/HOMOTOPY at 200 sweeps). That fits section 3: the G5 plateau circuit with equal-weight Clifford CZ cuts cannot exhibit it, but the Murris Ch. 4 effect is real.
+
+Re-strike verification (`test_cut`: 887 checks, 28 of them new):
+
+| Run | Toolchain | Result |
+|---|---|---|
+| [laptop-01](../../../../../runs/20261228T165404Z-laptop-01-cut-gcc-asan-lsan-restrike/summary.md) | gcc 11.4, -O2 + ASan/UBSan/LSan | 887/887 twice, 0 leaks |
+| [laptop-02](../../../../../runs/20261228T165404Z-laptop-02-cut-clang-asan-restrike/summary.md) | Apple clang 21, ASan | 887/887 |
+| [Air](../../../../../runs/20261228T165513Z-local-cut-ubsan-gmalloc-restrike/summary.md) | Apple clang, UBSan + GuardMalloc | 887/887, 0 runtime errors |
+| [Air: full `make -C alg test`](../../../../../runs/20261228T165615Z-local-alg-full-regression-restrike/summary.md) | Apple clang -O2 | R005–R009 kill gates PASS; qaoa, shadows, primitives, ansatz, excited, adaptive, grad, dqe all 0 failures; test_cut 887/887 |
+
+Disclosures for the re-audit:
+
+1. **Behaviour changes.**
+   - Schrödinger plus `copysamples > 0` now gives `E_UNSUPPORTED` (NIT-01).
+   - An over-width mux item gives `E_UNSUPPORTED` instead of `E_ARG` (MEDIUM-01).
+   - In shot mode, `hyq_cut_check_trace_psd` can now return `-1` where it used to return `0`, for structurally zero eigenvalues.
+   - A real violation still reads `0`: G4.1's |λ| ~ 0.4 at 4096 shots is unaffected.
+2. **Bits unchanged.**
+   - `hyq_forge_eval_energy` and the first forge-VQE request draw are bit-identical to `6e498d4`, because step 0 keeps the old key.
+   - Later forge-VQE requests with Heisenberg `copysamples` now differ, by design.
+   - Every other cut and forge path is unchanged. The `6e498d4` checks still pass unmodified: 859 + 28 = 887.
+3. **Still allowed.** Block-VQE θ values that are huge but finite, with finite bound angles (for example 1e300 on a unit-scale gate), are legal inputs. Trap #48 concerns overflow only.
+4. **Python mirror.** `py/hyq/cut.py`'s `MuxBackend` wraps this C mux. `ParallelMultiQpuBackend` (r027b scope) serializes inner backends whose dependency closures overlap. The r027b report covers it.

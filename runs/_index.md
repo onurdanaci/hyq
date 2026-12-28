@@ -403,3 +403,7 @@
 - [20261228T161113Z-laptop-01-cut-gcc-asan-lsan-final2](20261228T161113Z-laptop-01-cut-gcc-asan-lsan-final2/CONTEXT.md) - laptop-01 (r027a-alg-cut-forge): cut-gcc-asan-lsan-final2 [41.446s] (pass)
 - [20261228T161113Z-laptop-02-cut-clang-asan-final2](20261228T161113Z-laptop-02-cut-clang-asan-final2/CONTEXT.md) - laptop-02 (r027a-alg-cut-forge): cut-clang-asan-final2 [13.484s] (pass)
 - [20261228T161113Z-local-cut-ubsan-gmalloc-final2](20261228T161113Z-local-cut-ubsan-gmalloc-final2/CONTEXT.md) - local (r027a-alg-cut-forge): cut-ubsan-gmalloc-final2 [49.354s] (pass)
+- [20261228T165404Z-laptop-01-cut-gcc-asan-lsan-restrike](20261228T165404Z-laptop-01-cut-gcc-asan-lsan-restrike/CONTEXT.md) - laptop-01 (r027a-alg-cut-forge): cut-gcc-asan-lsan-restrike [57.163s] (pass)
+- [20261228T165404Z-laptop-02-cut-clang-asan-restrike](20261228T165404Z-laptop-02-cut-clang-asan-restrike/CONTEXT.md) - laptop-02 (r027a-alg-cut-forge): cut-clang-asan-restrike [19.599s] (pass)
+- [20261228T165513Z-local-cut-ubsan-gmalloc-restrike](20261228T165513Z-local-cut-ubsan-gmalloc-restrike/CONTEXT.md) - local (r027a-alg-cut-forge): cut-ubsan-gmalloc-restrike [61.129s] (pass)
+- [20261228T165615Z-local-alg-full-regression-restrike](20261228T165615Z-local-alg-full-regression-restrike/CONTEXT.md) - local (r027a-alg-cut-forge): alg-full-regression-restrike [244.079s] (pass)

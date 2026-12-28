@@ -1585,6 +1585,307 @@ static void test_g8_cut_vqe(void) {
     ref->destroy(ref->self);
 }
 
+/* ================================================================== r027a 03_polemos regressions (Carbon BLOCKER-01..03,
+   MEDIUM-01..03, NIT-01, NIT-03) */
+typedef struct { hyq_backend base; hyq_backend *inner; hyq_cost q; } qb_t;
+static int qb_run(void *self, const hyq_request *req, const hyq_reply **out) { qb_t *b = (qb_t *)self; return b->inner->run(b->inner->self, req, out); }
+static const char *qb_error(void *self) { qb_t *b = (qb_t *)self; return b->inner->error(b->inner->self); }
+static void qb_destroy(void *self) { (void)self; }
+static int qb_quote(void *self, const hyq_request *req, hyq_cost *out) { (void)req; *out = ((qb_t *)self)->q; return HYQ_OK; }
+static void qb_init(qb_t *b, hyq_backend *inner, int with_quote) {
+    memset(b, 0, sizeof(*b));
+    b->inner = inner;
+    b->base.abi = HYQ_ABI; b->base.self = b; b->base.run = qb_run; b->base.error = qb_error; b->base.destroy = qb_destroy;
+    b->base.quote = with_quote ? qb_quote : NULL;
+}
+typedef struct { hyq_backend base; hyq_backend *inner; uint64_t first[256]; size_t n; } idrec_t;
+static int idrec_run(void *self, const hyq_request *req, const hyq_reply **out) {
+    idrec_t *r = (idrec_t *)self;
+    if (req->nitems && r->n < 256) r->first[r->n++] = req->items[0].circuit->id;
+    return r->inner->run(r->inner->self, req, out);
+}
+static const char *idrec_error(void *self) { idrec_t *r = (idrec_t *)self; return r->inner->error(r->inner->self); }
+
+static void test_audit_mux(void) {
+    hyq_backend *b0 = hyq_ref_statevector_new(3), *same[2], *mux, *nar;
+    hyq_op ox, x9[9];
+    hyq_circuit c0, c1, c9;
+    hyq_pauli zt = {0, 1, 1.0};
+    hyq_observable Z = {1, &zt};
+    hyq_item it[2];
+    hyq_request rq;
+    hyq_cost qc;
+    const hyq_reply *rp = NULL;
+    int32_t mq[2] = {1, 1}, q, r;
+    qb_t qa, qbb;
+    hyq_backend *pair[2];
+    int rc;
+    memset(&ox, 0, sizeof(ox)); ox.gate = HYQ_X; ox.q[0] = 0; ox.q[1] = -1;
+    for (r = 0; r < 3; ++r) ox.a[r].param = -1;
+    for (q = 0; q < 9; ++q) { x9[q] = ox; x9[q].q[0] = q; }
+    c0.id = 1001; c0.nqubits = 1; c0.nparams = 0; c0.nops = 0; c0.ops = &ox;
+    c1 = c0; c1.id = 1002; c1.nops = 1;
+    c9.id = 1009; c9.nqubits = 9; c9.nparams = 0; c9.nops = 9; c9.ops = x9;
+    same[0] = same[1] = b0;
+    mux = hyq_cut_mux_backend_new(same, 2, NULL, HYQ_CUT_MUX_BODY_ROUND_ROBIN);
+    memset(it, 0, sizeof(it));
+    it[0].circuit = &c0; it[0].kind = HYQ_AVERAGES; it[0].fold = 1; it[0].nobs = 1; it[0].obs = &Z;
+    it[1] = it[0]; it[1].circuit = &c1;
+    rq.id = 5; rq.nitems = 2; rq.items = it;
+    rc = mux->run(mux->self, &rq, &rp);
+    CHECK(rc == HYQ_OK && rp && rp->results[0].mean[0] == 1.0 && rp->results[1].mean[0] == -1.0,
+          "BLOCKER-01: aliased {b0, b0} keeps item 0 <Z> = +1 (rc %d, got %g / %g)", rc, rc == 0 ? rp->results[0].mean[0] : 0.0,
+          rc == 0 ? rp->results[1].mean[0] : 0.0);
+    /* slot 1 asks a 9-qubit EXACT_STATE: the shared simulator grows (reallocs) its scratch after slot 0 ran */
+    it[1].circuit = &c9; it[1].kind = HYQ_EXACT_STATE; it[1].nobs = 0; it[1].obs = NULL;
+    rq.id = 6;
+    rc = mux->run(mux->self, &rq, &rp);
+    CHECK(rc == HYQ_OK && rp->results[0].mean[0] == 1.0 && rp->results[1].state && rp->results[1].state[2 * 511] == 1.0,
+          "BLOCKER-01: no use-after-free across a shared-simulator realloc (rc %d)", rc);
+    mux->destroy(mux->self);
+    /* MEDIUM-01: over-width item -> HYQ_E_UNSUPPORTED from run and quote, 0 inner runs */
+    nar = hyq_cut_mux_backend_new(same, 2, mq, HYQ_CUT_MUX_BODY_TIGHTEST_FIT);
+    it[1].kind = HYQ_AVERAGES; it[1].nobs = 1; it[1].obs = &Z;
+    rq.id = 7;
+    CHECK(nar->run(nar->self, &rq, &rp) == HYQ_E_UNSUPPORTED && nar->quote(nar->self, &rq, &qc) == HYQ_E_UNSUPPORTED,
+          "MEDIUM-01: mux over-width item -> HYQ_E_UNSUPPORTED");
+    nar->destroy(nar->self);
+    /* MEDIUM-02: checked quote sums, negative / non-finite inner seconds */
+    it[1].circuit = &c1; it[0].shots = 10; it[1].shots = 10;
+    qb_init(&qa, b0, 1); qb_init(&qbb, b0, 1);
+    pair[0] = &qa.base; pair[1] = &qbb.base;
+    mux = hyq_cut_mux_backend_new(pair, 2, NULL, HYQ_CUT_MUX_BODY_ROUND_ROBIN);
+    qa.q.circuits = 1; qa.q.shots = UINT64_MAX - 10; qbb.q.circuits = 1; qbb.q.shots = 100;
+    CHECK(mux->quote(mux->self, &rq, &qc) == HYQ_E_ARG, "MEDIUM-02: summed quote overflow refused (not saturated)");
+    qa.q.shots = 10; qa.q.seconds = -5.0; qbb.q.seconds = 12.0;
+    CHECK(mux->quote(mux->self, &rq, &qc) == HYQ_E_BACKEND, "MEDIUM-02: negative inner quote seconds refused");
+    qa.q.seconds = NAN;
+    CHECK(mux->quote(mux->self, &rq, &qc) == HYQ_E_BACKEND, "MEDIUM-02: NaN inner quote seconds refused");
+    qa.q.seconds = 1.0;
+    CHECK(mux->quote(mux->self, &rq, &qc) == HYQ_OK && qc.shots == 110 && qc.seconds == 13.0, "MEDIUM-02: valid quote sum");
+    mux->destroy(mux->self);
+    qb_init(&qa, b0, 0);
+    pair[0] = &qa.base;
+    mux = hyq_cut_mux_backend_new(pair, 1, NULL, HYQ_CUT_MUX_BODY_ROUND_ROBIN);
+    it[0].shots = UINT64_MAX - 1; it[1].shots = 5;
+    CHECK(mux->quote(mux->self, &rq, &qc) == HYQ_E_ARG, "MEDIUM-02: no-quote fallback shot overflow refused");
+    mux->destroy(mux->self);
+    b0->destroy(b0->self);
+    printf("audit mux: aliased / shared-simulator slots deep-copied, over-width E_UNSUPPORTED, checked quotes\n");
+}
+
+static void test_audit_trap48(void) {
+    hyq_backend *ref = hyq_ref_statevector_new(48);
+    cb_t cb;
+    hyq_circuit U, c;
+    hyq_pauli ht[2] = {{0, 1, 1.0}, {0, 3, 0.5}};
+    hyq_observable H = {2, ht};
+    hyq_forge_options fo;
+    hyq_forge_eval_result fr;
+    hyq_spsa_options so;
+    hyq_opt *opt;
+    hyq_alg *alg;
+    hyq_cost tot;
+    hyq_report rep;
+    hyq_cut_plan *plan = NULL;
+    hyq_cut_options co;
+    hyq_cut_block_opt_options bo;
+    static const uint64_t b1[1] = {0};
+    int32_t qb2[2] = {0, 1};
+    double th = 9e307, th2[2] = {0.7, 0.7};
+    size_t i;
+    int rc, ok, pic;
+    cb.n = 0; cb.np = 0;
+    cb_rot(&cb, HYQ_RY, 0, -1); cb.o[0].a[0].scale = 2.0; /* RY(2 theta): 2 * 9e307 -> +Inf */
+    U = cb_circ(&cb, 1);
+    for (pic = 0; pic < 3; ++pic) {
+        hyq_forge_options_init(&fo);
+        if (pic > 0) fo.shots_per_group = 1000;
+        if (pic == 2) fo.picture = HYQ_FORGE_PICTURE_HEISENBERG;
+        rc = hyq_forge_eval_energy(&U, NULL, &th, NULL, b1, NULL, 1, &H, ref, &fo, &fr, NULL, NULL);
+        CHECK(rc == HYQ_E_NUMERIC, "BLOCKER-02: forge_eval_energy RY(2 * 9e307) %s -> E_NUMERIC (rc %d)",
+              pic == 0 ? "exact" : (pic == 1 ? "SCHRODINGER shots" : "HEISENBERG shots"), rc);
+    }
+    hyq_forge_options_init(&fo); fo.shots_per_group = 1000;
+    hyq_spsa_options_init(&so); so.max_evals = 6;
+    opt = hyq_spsa_new(1, &th, &so);
+    alg = hyq_forge_vqe_new(&U, NULL, b1, NULL, 1, &H, opt, &fo);
+    rc = alg ? hyq_run(alg, ref, NULL, &tot) : HYQ_E_MEMORY;
+    CHECK(rc == HYQ_E_NUMERIC, "BLOCKER-02: forge VQE asking 9e307 -> E_NUMERIC (rc %d)", rc);
+    if (alg) alg->destroy(alg->self);
+    opt->destroy(opt->self);
+    /* block VQE on ||H|| = 1e308 in shot mode, default options (Carbon's reproducer: CX cut, H = -1e308 Z0 Z1,
+       theta0 = {0.7, 0.7}, shots 200 -> was rc 0, theta = [nan, -inf]); sweep CZ / CX x SUB / default x 3 Hamiltonians */
+    {
+        int v, w, strict_rc = 0, bad = 0;
+        for (v = 0; v < 4; ++v)
+            for (w = 0; w < 3; ++w) {
+                hyq_pauli bt[2] = {{0, 3, -1e308}, {0, 1, -1e308}};
+                hyq_observable BH = {(size_t)(w == 2 ? 2 : 1), bt};
+                if (w == 1) bt[0].z = 1;
+                cb.n = 0; cb.np = 0;
+                cb_rot(&cb, HYQ_RY, 0, -1); cb_rot(&cb, HYQ_RY, 1, -1); cb_push(&cb, v & 1 ? HYQ_CX : HYQ_CZ, 0, 1);
+                c = cb_circ(&cb, 2);
+                plan = NULL;
+                rc = hyq_cut_plan_new(&c, 2, qb2, &plan);
+                hyq_cut_options_init(&co); co.shots_per_group = 200;
+                hyq_cut_block_opt_options_init(&bo);
+                if (v & 2) bo.surrogate_kind = HYQ_CUT_SURROGATE_SUB;
+                alg = rc == HYQ_OK ? hyq_cut_block_vqe_new(plan, &BH, th2, &co, &bo) : NULL;
+                rc = alg ? hyq_run(alg, ref, NULL, &tot) : HYQ_E_MEMORY;
+                ok = 1;
+                if (rc == HYQ_OK && alg->report(alg->self, &rep) == HYQ_OK) for (i = 0; i < rep.nvalues; ++i) if (!isfinite(rep.values[i])) ok = 0;
+                if (!((rc == HYQ_E_NUMERIC) || (rc == HYQ_OK && ok))) ++bad;
+                if (v == 1 && w == 0) strict_rc = rc;
+                if (alg) alg->destroy(alg->self);
+                hyq_cut_plan_destroy(plan);
+            }
+        CHECK(strict_rc == HYQ_E_NUMERIC, "BLOCKER-02: Carbon's block VQE reproducer -> E_NUMERIC (rc %d)", strict_rc);
+        CHECK(bad == 0, "BLOCKER-02: block VQE ||H|| = 1e308 sweep: %d of 12 returned OK with a non-finite report", bad);
+    }
+    ref->destroy(ref->self);
+    printf("audit Trap #48: bound-angle overflow -> HYQ_E_NUMERIC in forging (exact / shots / Heisenberg / VQE) and block VQE\n");
+}
+
+static void test_audit_psd(void) {
+    hyq_backend *ref = hyq_ref_statevector_new(77);
+    static const int32_t qb[4] = {0, 0, 1, 1};
+    cb_t cb;
+    hyq_circuit c;
+    hyq_cut_plan *plan = NULL;
+    hyq_cut_options o;
+    hyq_cut_psd_report pr;
+    double th[256];
+    int k, s, viol, rc, bad = 0;
+    for (k = 1; k <= 3; ++k) {
+        rand_cut_circuit(&cb, 4, qb, 2, HYQ_CX, k);
+        c = cb_circ(&cb, 4);
+        rand_theta(th, cb.np);
+        if (hyq_cut_plan_new(&c, 2, qb, &plan) != HYQ_OK) { CHECK(0, "psd plan"); continue; }
+        hyq_cut_options_init(&o);
+        rc = hyq_cut_check_trace_psd(plan, th, ref, &o, 0.0, &pr);
+        CHECK(rc == HYQ_OK && pr.is_psd == 1 && pr.algebraic_psd == 1, "CPM exact mode is_psd 1 (k_cuts %d, rc %d)", k, rc);
+        viol = 0;
+        for (s = 0; s < 32; ++s) {
+            hyq_cut_options_init(&o); o.shots_per_group = 4096; o.seed = (uint64_t)(1000 + s);
+            rc = hyq_cut_check_trace_psd(plan, th, ref, &o, 0.0, &pr);
+            if (rc != HYQ_OK) ++bad;
+            else if (pr.is_psd == 0) ++viol;
+        }
+        CHECK(viol == 0 && bad == 0, "BLOCKER-03: CPM shot mode never reports a violation on a rank-1 pattern (k_cuts %d: %d/32 false, %d errors)", k, viol, bad);
+        hyq_cut_plan_destroy(plan);
+        plan = NULL;
+    }
+    ref->destroy(ref->self);
+    printf("audit PSD: CPM k_cuts 1/2/3 x 32 shot seeds: 0 false is_psd = 0 (Jacobi roundoff floored at 1e-12 mx)\n");
+}
+
+static void test_audit_copysamples(void) {
+    hyq_backend *ref = hyq_ref_statevector_new(36);
+    idrec_t rec;
+    cb_t cb;
+    hyq_circuit U;
+    static const uint64_t bits[3] = {0x0, 0x1, 0x2};
+    const double lam[3] = {0.6, 0.6, 0.5291502622129181};
+    hyq_pauli ht[2] = {{0, 0, -100.0}, {0, 1, 50.0}};
+    hyq_observable H = {2, ht};
+    hyq_forge_options fo;
+    hyq_forge_eval_result fr;
+    hyq_spsa_options so;
+    hyq_opt *opt;
+    hyq_alg *alg;
+    hyq_cost tot;
+    double th0[2] = {0.3, -0.2};
+    size_t i, j, distinct = 0;
+    int rc;
+    cb.n = 0; cb.np = 0;
+    cb_rot(&cb, HYQ_RY, 0, -1); cb_rot(&cb, HYQ_RY, 1, -1); cb_push(&cb, HYQ_CZ, 0, 1);
+    U = cb_circ(&cb, 2);
+    hyq_forge_options_init(&fo);
+    fo.picture = HYQ_FORGE_PICTURE_HEISENBERG; fo.lambda_mode = HYQ_FORGE_LAMBDA_FIXED; fo.fixed_lambdas = lam;
+    fo.shots_per_group = 64; fo.copysamples = 64; /* D = 1 importance draw per step */
+    memset(&rec, 0, sizeof(rec));
+    rec.inner = ref; rec.base.abi = HYQ_ABI; rec.base.self = &rec; rec.base.run = idrec_run; rec.base.error = idrec_error;
+    rec.base.destroy = qb_destroy;
+    hyq_spsa_options_init(&so); so.max_evals = 40;
+    opt = hyq_spsa_new(2, th0, &so);
+    alg = hyq_forge_vqe_new(&U, NULL, bits, NULL, 3, &H, opt, &fo);
+    rc = alg ? hyq_run(alg, &rec.base, NULL, &tot) : HYQ_E_MEMORY;
+    for (i = 0; i < rec.n; ++i) { for (j = 0; j < i; ++j) if (rec.first[j] == rec.first[i]) break; if (j == i) ++distinct; }
+    CHECK(rc == HYQ_OK && rec.n >= 10 && distinct >= 2, "MEDIUM-03: forge VQE re-draws copysamples strata per step (%lu requests, %lu distinct strata, rc %d)",
+          (unsigned long)rec.n, (unsigned long)distinct, rc);
+    if (alg) alg->destroy(alg->self);
+    opt->destroy(opt->self);
+    /* NIT-01: SCHRODINGER + copysamples is refused instead of silently ignored */
+    hyq_forge_options_init(&fo); fo.shots_per_group = 100; fo.copysamples = 5;
+    rc = hyq_forge_eval_energy(&U, NULL, th0, NULL, bits, NULL, 3, &H, ref, &fo, &fr, NULL, NULL);
+    CHECK(rc == HYQ_E_UNSUPPORTED, "NIT-01: SCHRODINGER copysamples > 0 -> HYQ_E_UNSUPPORTED (rc %d)", rc);
+    ref->destroy(ref->self);
+    printf("audit copysamples: %lu forge-VQE requests drew %lu distinct strata (step-keyed SM.6 draws)\n", (unsigned long)rec.n, (unsigned long)distinct);
+}
+
+static void test_audit_gaps(void) {
+    hyq_backend *ref = hyq_ref_statevector_new(91);
+    static const int32_t qb[4] = {0, 0, 1, 1};
+    static const uint64_t bits[3] = {0x3, 0x5, 0xA};
+    const double lam[3] = {0.8, -0.5, 0.33};
+    cb_t cb;
+    hyq_circuit c, U;
+    hyq_cut_plan *plan = NULL;
+    hyq_owned_circuit *sub = NULL;
+    hyq_cut_options o;
+    hyq_cut_eval_result r1, r0, r3;
+    hyq_pauli t[8], ft[12];
+    hyq_observable O = {8, t}, FH = {12, ft};
+    hyq_forge_options fo;
+    hyq_forge_eval_result fr;
+    double th[256], tu[64], ex, mean, mvar;
+    int mode, s, rc;
+    rand_cut_circuit(&cb, 4, qb, 2, HYQ_CZ, 2);
+    c = cb_circ(&cb, 4);
+    rand_theta(th, cb.np);
+    rand_obs(t, 8, 4);
+    hyq_cut_plan_new(&c, 2, qb, &plan);
+    rc = hyq_cut_plan_subcircuit_new(plan, 0, 0, 0, HYQ_PRIM_IMAG, &sub);
+    CHECK(rc == HYQ_E_ARG && !sub, "NIT-03: subcircuit IMAG on equal local branches -> E_ARG");
+    hyq_cut_options_init(&o);
+    hyq_cut_eval_observable(plan, &O, th, ref, &o, &r1);
+    o.group_commuting = 0;
+    rc = hyq_cut_eval_observable(plan, &O, th, ref, &o, &r0);
+    CHECK(rc == HYQ_OK && fabs(r0.value - r1.value) <= 1e-12, "NIT-03: group_commuting 0 == 1 (%.2e)", fabs(r0.value - r1.value));
+    hyq_cut_options_init(&o); o.fold = 3;
+    rc = hyq_cut_eval_observable(plan, &O, th, ref, &o, &r3);
+    CHECK(rc == HYQ_OK && fabs(r3.value - r1.value) <= 1e-12 && r3.cost.two_qubit_gates == 3 * r1.cost.two_qubit_gates,
+          "NIT-03: fold 3 value %.2e, 2Q billed %llu vs 3 x %llu", fabs(r3.value - r1.value),
+          (unsigned long long)r3.cost.two_qubit_gates, (unsigned long long)r1.cost.two_qubit_gates);
+    hyq_cut_plan_destroy(plan);
+    /* shot unbiasedness (FIXED lambdas: the estimator is linear in h) for SCHRODINGER ENT / PRODUCT and HEISENBERG copysamples */
+    real_u(&cb);
+    U = cb_circ(&cb, 4);
+    rand_theta(tu, cb.np);
+    forge_obs(ft, 12);
+    for (mode = 0; mode < 3; ++mode) {
+        hyq_forge_options_init(&fo); fo.lambda_mode = HYQ_FORGE_LAMBDA_FIXED; fo.fixed_lambdas = lam;
+        if (mode == 1) fo.prep_kind = HYQ_FORGE_PREP_PRODUCT;
+        if (mode == 2) fo.picture = HYQ_FORGE_PICTURE_HEISENBERG;
+        rc = hyq_forge_eval_energy(&U, NULL, tu, NULL, bits, NULL, 3, &FH, ref, &fo, &fr, NULL, NULL);
+        ex = fr.energy;
+        mean = mvar = 0.0;
+        for (s = 0; s < 40 && rc == HYQ_OK; ++s) {
+            fo.shots_per_group = 2000; fo.seed = (uint64_t)(500 + s);
+            if (mode == 2) fo.copysamples = 20;
+            rc = hyq_forge_eval_energy(&U, NULL, tu, NULL, bits, NULL, 3, &FH, ref, &fo, &fr, NULL, NULL);
+            mean += fr.energy / 40.0; mvar += fr.energy_var / 40.0;
+        }
+        CHECK(rc == HYQ_OK && mvar > 0.0 && fabs(mean - ex) <= 4.5 * sqrt(mvar / 40.0),
+              "NIT-03: %s shots unbiased: mean %.5f exact %.5f (%.2f sigma)", mode == 0 ? "SCHRODINGER+ENT" : (mode == 1 ? "SCHRODINGER+PRODUCT" : "HEISENBERG+copysamples"),
+              mean, ex, mvar > 0.0 ? fabs(mean - ex) / sqrt(mvar / 40.0) : -1.0);
+        NOTE("%s 40 seeds x 2000 shots: mean %.5f vs exact %.5f (%.2f sigma)", mode == 0 ? "SCHRODINGER+ENT" : (mode == 1 ? "SCHRODINGER+PRODUCT" : "HEISENBERG+copysamples 20"),
+             mean, ex, mvar > 0.0 ? fabs(mean - ex) / sqrt(mvar / 40.0) : -1.0);
+    }
+    ref->destroy(ref->self);
+}
+
 int main(void) {
     test_g1_parity();
     test_g1_mux();
@@ -1601,6 +1902,11 @@ int main(void) {
     test_g8_traps();
     test_g8_partition();
     test_g8_cut_vqe();
+    test_audit_mux();
+    test_audit_trap48();
+    test_audit_psd();
+    test_audit_copysamples();
+    test_audit_gaps();
     printf("test_cut: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

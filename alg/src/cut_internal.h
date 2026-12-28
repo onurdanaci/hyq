@@ -65,6 +65,7 @@ void hyq__cu_mset_fill(const hyq__cu_mset *m, hyq_item *items, const hyq_circuit
 int  hyq__cu_mset_read(const hyq__cu_mset *m, const hyq_result *res, double *mean, double *cov, uint32_t *flags);
 
 /* ---- backend hygiene (Traps #20, #31) ---- */
+int  hyq__cu_angles_ok(const hyq_circuit *c, const double *theta); /* Trap #48 incl. bound angles; NULL c: OK */
 int  hyq__cu_backend_ok(const hyq_backend *b);
 int  hyq__cu_reply_ok(const hyq_reply *rep, const hyq_request *req);
 /* run + full reply validation; err receives a message on failure */

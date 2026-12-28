@@ -212,6 +212,7 @@ typedef struct {
     /* Heisenberg */
     double *lam_alloc;               /* allocation weights (normalized) */
     double *omega;                   /* per (W state, stratum) reweight; stored in state */
+    uint64_t *nsdraw;                /* [k] per-step stratum shot counts (fg_draw) */
     size_t *dsidx;                   /* [k] D state per stratum */
     double *dcoef;                   /* [k * nP[0]] diagonal coefficients h_nn += c D_n(P) */
     double hconst;
@@ -229,7 +230,7 @@ static void fg_free(fg_plan *f) {
     hyq_owned_circuit_destroy(f->UAo); hyq_owned_circuit_destroy(f->UBo); hyq_owned_circuit_destroy(f->UAdag);
     free(f->bA); free(f->bB); free(f->w); free(f->tax); free(f->taz); free(f->tbx); free(f->tbz); free(f->ia); free(f->ib);
     free(f->Px[0]); free(f->Pz[0]); free(f->Px[1]); free(f->Pz[1]); free(f->sidx); free(f->poff); free(f->plist);
-    free(f->pcr); free(f->pci); free(f->lam_alloc); free(f->omega); free(f->dsidx); free(f->dcoef);
+    free(f->pcr); free(f->pci); free(f->lam_alloc); free(f->omega); free(f->nsdraw); free(f->dsidx); free(f->dcoef);
     memset(f, 0, sizeof(*f));
 }
 
@@ -565,6 +566,48 @@ static void fg_alloc(const double *p, size_t k, uint64_t S, uint64_t *nshots) {
     free(fr);
 }
 
+/* Per-step shot allocation (HEISENBERG strata) and item layout. copysamples >= 1: SM.6 importance draws keyed
+   (seed, step, stream tag 0x534d36, draw) (Trap #8; step 0 is the single-evaluation stream of hyq_forge_eval_energy,
+   hyq_forge_vqe_new re-draws at every request counter). H7: a stratum with 0 shots gets no item. */
+static int fg_draw_active(const fg_plan *f) {
+    return f->o.picture == HYQ_FORGE_PICTURE_HEISENBERG && f->o.shots_per_group > 0 && f->o.copysamples > 0;
+}
+static void fg_draw(fg_plan *f, uint64_t step) {
+    const hyq_forge_options *o = &f->o;
+    const size_t k = f->k;
+    uint64_t *ns = f->nsdraw;
+    size_t n, i;
+    for (n = 0; n < k; ++n) { f->omega[n] = 1.0; ns[n] = 0; }
+    if (o->shots_per_group > 0 && o->copysamples == 0) fg_alloc(f->lam_alloc, k, o->shots_per_group, ns);
+    else if (o->shots_per_group > 0) {
+        const uint64_t base = step == 0 ? hyq__cu_mix(o->seed) : hyq__cu_mix(hyq__cu_mix(o->seed) ^ hyq__cu_mix(step));
+        uint64_t D = o->shots_per_group / o->copysamples, d;
+        if (D == 0) D = 1;
+        for (d = 0; d < D; ++d) {
+            const double u = (double)(hyq__cu_mix(hyq__cu_mix(base ^ 0x534d36ULL) ^ d) >> 11) * (1.0 / 9007199254740992.0);
+            double acc = 0.0;
+            size_t pick = k;
+            for (n = 0; n < k; ++n) { if (!(f->lam_alloc[n] > 0.0)) continue; acc += f->lam_alloc[n]; pick = n; if (u < acc) break; }
+            if (pick < k) ns[pick]++;
+        }
+        for (n = 0; n < k; ++n) {
+            f->omega[n] = f->lam_alloc[n] > 0.0 ? ((double)ns[n] / (double)D) / f->lam_alloc[n] : 0.0;
+            ns[n] = hyq__cu_mul64(ns[n], o->copysamples);
+        }
+    }
+    f->nitems = 0;
+    for (i = 0; i < f->ns; ++i) {
+        fg_state *s = &f->st[i];
+        if (o->picture == HYQ_FORGE_PICTURE_HEISENBERG) s->shots = o->shots_per_group == 0 ? 0 : ns[s->stratum];
+        else s->shots = o->shots_per_group;
+        s->item0 = f->nitems;
+        if (o->shots_per_group > 0 && s->shots == 0) { s->nit = 0; continue; } /* H7: no item */
+        if (s->kind == 3) s->nit = 1;
+        else { s->ms.shots = s->shots; s->nit = s->ms.C; }
+        f->nitems += s->nit;
+    }
+}
+
 static int fg_init(fg_plan *f, const hyq_circuit *UA, const hyq_circuit *UB, const double *thB_given, const uint64_t *bA, const uint64_t *bB,
                    size_t k, const hyq_observable *H, const hyq_forge_options *o) {
     int32_t N;
@@ -574,6 +617,7 @@ static int fg_init(fg_plan *f, const hyq_circuit *UA, const hyq_circuit *UB, con
     memset(f, 0, sizeof(*f));
     f->o = *o;
     if (!UA || !bA || !H || k < 1 || k > HYQ_CUT_MAX_SCHMIDT_K || !H->terms || H->nterms == 0) return HYQ_E_ARG;
+    if (o->picture == HYQ_FORGE_PICTURE_SCHRODINGER && o->copysamples > 0) return HYQ_E_UNSUPPORTED; /* SM.6 draws: HEISENBERG only */
     N = UA->nqubits;
     if (N < 1 || N > 31) return HYQ_E_ARG;
     if ((rc = hyq_owned_circuit_new(UA, &f->UAo)) < 0) return rc;
@@ -651,58 +695,29 @@ static int fg_init(fg_plan *f, const hyq_circuit *UA, const hyq_circuit *UB, con
                     if ((rc = fg_require_amp(f, 0, n, m, f->ia[j])) < 0 || (rc = fg_require_amp(f, f->pb, n, m, f->ib[j])) < 0) { fg_free(f); return rc; }
                 }
     }
-    /* circuits & measurement sets */
-    {
-        uint64_t *ns = (uint64_t *)calloc(k, sizeof(uint64_t));
-        if (!ns) { fg_free(f); return HYQ_E_MEMORY; }
-        f->omega = (double *)calloc(k, sizeof(double));
-        if (!f->omega) { free(ns); fg_free(f); return HYQ_E_MEMORY; }
-        for (n = 0; n < k; ++n) f->omega[n] = 1.0;
-        if (o->shots_per_group > 0 && o->copysamples == 0) fg_alloc(f->lam_alloc, k, o->shots_per_group, ns);
-        else if (o->shots_per_group > 0) { /* SM.6 random importance draws, keyed (seed, step 0, stream tag, draw) */
-            uint64_t D = o->shots_per_group / o->copysamples, d;
-            if (D == 0) D = 1;
-            for (d = 0; d < D; ++d) {
-                const double u = (double)(hyq__cu_mix(hyq__cu_mix(hyq__cu_mix(o->seed) ^ 0x534d36ULL) ^ d) >> 11) * (1.0 / 9007199254740992.0);
-                double acc = 0.0;
-                size_t pick = k;
-                for (n = 0; n < k; ++n) { if (!(f->lam_alloc[n] > 0.0)) continue; acc += f->lam_alloc[n]; pick = n; if (u < acc) break; }
-                if (pick < k) ns[pick]++;
-            }
-            for (n = 0; n < k; ++n) {
-                f->omega[n] = f->lam_alloc[n] > 0.0 ? ((double)ns[n] / (double)D) / f->lam_alloc[n] : 0.0;
-                ns[n] = hyq__cu_mul64(ns[n], o->copysamples);
-            }
+    /* circuits & measurement sets for every state (every stratum: copysamples re-draws per step, fg_draw) */
+    f->omega = (double *)calloc(k, sizeof(double)); f->nsdraw = (uint64_t *)calloc(k, sizeof(uint64_t));
+    if (!f->omega || !f->nsdraw) { fg_free(f); return HYQ_E_MEMORY; }
+    for (i = 0; i < f->ns; ++i) {
+        fg_state *s = &f->st[i];
+        const hyq_circuit *U = s->phys ? f->UB : f->UA;
+        const uint64_t *b = fg_bits(f, s->phys);
+        if (s->kind == 0) rc = hyq_forge_prep_phi_circuit_new(N, b[s->k0], b[s->k1], (int32_t)s->k2, U, &s->circ);
+        else if (s->kind == 1) rc = product_circuit(N, s->k0, s->k1, s->k2, U, &s->circ);
+        else if (s->kind == 2) rc = hyq_forge_prep_phi_circuit_new(N, f->bA[s->k0], f->bA[s->k0], 0, U, &s->circ);
+        else rc = HYQ_OK;
+        if (rc < 0) { fg_free(f); return rc; }
+        if (s->kind == 3) {
+            s->row = (double *)calloc(k, sizeof(double));
+            if (!s->row) { fg_free(f); return HYQ_E_MEMORY; }
+        } else {
+            if ((rc = hyq__cu_mset_init(&s->ms, N, s->px, s->pz, s->np, o->group_commuting, o->shots_per_group, o->fold)) < 0) { fg_free(f); return rc; }
+            s->mean = (double *)calloc(s->np + 1, sizeof(double)); s->g = (double *)calloc(s->np + 1, sizeof(double));
+            if (o->shots_per_group > 0) s->cov = (double *)calloc((s->np + 1) * (s->np + 1), sizeof(double));
+            if (!s->mean || !s->g || (o->shots_per_group > 0 && !s->cov)) { fg_free(f); return HYQ_E_MEMORY; }
         }
-        for (i = 0; i < f->ns; ++i) {
-            fg_state *s = &f->st[i];
-            const hyq_circuit *U = s->phys ? f->UB : f->UA;
-            const uint64_t *b = fg_bits(f, s->phys);
-            if (s->kind == 0) rc = hyq_forge_prep_phi_circuit_new(N, b[s->k0], b[s->k1], (int32_t)s->k2, U, &s->circ);
-            else if (s->kind == 1) rc = product_circuit(N, s->k0, s->k1, s->k2, U, &s->circ);
-            else if (s->kind == 2) rc = hyq_forge_prep_phi_circuit_new(N, f->bA[s->k0], f->bA[s->k0], 0, U, &s->circ);
-            else rc = HYQ_OK;
-            if (rc < 0) { free(ns); fg_free(f); return rc; }
-            if (o->picture == HYQ_FORGE_PICTURE_HEISENBERG) {
-                s->shots = o->shots_per_group == 0 ? 0 : ns[s->stratum];
-                if (o->shots_per_group > 0 && s->shots == 0) { s->nit = 0; s->item0 = f->nitems; continue; } /* H7: no item */
-            } else s->shots = o->shots_per_group;
-            if (s->kind == 3) {
-                s->nit = 1;
-                s->row = (double *)calloc(k, sizeof(double));
-                if (!s->row) { free(ns); fg_free(f); return HYQ_E_MEMORY; }
-            } else {
-                if ((rc = hyq__cu_mset_init(&s->ms, N, s->px, s->pz, s->np, o->group_commuting, s->shots, o->fold)) < 0) { free(ns); fg_free(f); return rc; }
-                s->nit = s->ms.C;
-                s->mean = (double *)calloc(s->np + 1, sizeof(double)); s->g = (double *)calloc(s->np + 1, sizeof(double));
-                if (s->shots > 0) s->cov = (double *)calloc((s->np + 1) * (s->np + 1), sizeof(double));
-                if (!s->mean || !s->g || (s->shots > 0 && !s->cov)) { free(ns); fg_free(f); return HYQ_E_MEMORY; }
-            }
-            s->item0 = f->nitems;
-            f->nitems += s->nit;
-        }
-        free(ns);
     }
+    fg_draw(f, 0);
     return HYQ_OK;
 }
 
@@ -756,7 +771,7 @@ static int fg_read(fg_plan *f, const hyq_result *res, uint32_t *flags) {
             }
             continue;
         }
-        if (!s->mean) continue;
+        if (!s->mean || (s->nit == 0 && s->ms.C > 0)) continue; /* H7: a stratum drawn 0 shots this step has no item */
         if ((rc = hyq__cu_mset_read(&s->ms, s->nit ? res + s->item0 : NULL, s->mean, s->cov, flags)) < 0) return rc;
     }
     return HYQ_OK;
@@ -881,14 +896,15 @@ static int fg_finish(fg_plan *f, double *h, double *lam, hyq_forge_eval_result *
 }
 
 static int fg_thetas(const fg_plan *f, const double *thA, const double *thB, const double **tb) {
-    int32_t i;
+    int32_t i = 0;
+    int rc;
     if (f->npA > 0 && !thA) return HYQ_E_ARG;
     *tb = thB ? thB : (f->UBo ? NULL : thA);
     if (f->sym) *tb = thA;
     if (f->npB > 0 && !*tb) return HYQ_E_ARG;
-    for (i = 0; i < f->npA; ++i) if (!isfinite(thA[i])) return HYQ_E_NUMERIC;
-    for (i = 0; i < f->npB; ++i) if (!isfinite((*tb)[i])) return HYQ_E_NUMERIC;
-    return HYQ_OK;
+    (void)i;
+    if ((rc = hyq__cu_angles_ok(f->UA, thA)) < 0) return rc; /* Trap #48: bound angles too (2 * 9e307 -> +Inf) */
+    return hyq__cu_angles_ok(f->UB, *tb);
 }
 
 int hyq_forge_eval_energy(const hyq_circuit *UA, const hyq_circuit *UB, const double *thA, const double *thB,
@@ -987,14 +1003,23 @@ static int fv_ensure(fvqe_t *s, size_t npts) {
 
 static const double *fv_thB(const fvqe_t *s, const double *th) { return s->split ? th + s->npA : th; }
 
-static void fv_build(fvqe_t *s) {
+/* re-draw the step's strata (copysamples), size the buffers, check every point's bound angles (Trap #48), fill */
+static int fv_build(fvqe_t *s, size_t npts) {
     size_t p;
-    for (p = 0; p < s->npts; ++p) {
+    int rc;
+    if (fg_draw_active(&s->f)) fg_draw(&s->f, s->counter + 1);
+    if ((rc = fv_ensure(s, npts)) < 0) return rc;
+    for (p = 0; p < npts; ++p) {
+        const double *th = s->pts + p * (size_t)s->np;
+        if ((rc = hyq__cu_angles_ok(s->f.UA, th)) < 0 || (rc = hyq__cu_angles_ok(s->f.UB, fv_thB(s, th))) < 0) return rc;
+    }
+    for (p = 0; p < npts; ++p) {
         const double *th = s->pts + p * (size_t)s->np;
         fg_fill(&s->f, s->items + p * s->f.nitems, th, fv_thB(s, th));
     }
-    s->req.id = hyq__cu_req_id(s->o.seed, ++s->counter); s->req.nitems = s->npts * s->f.nitems; s->req.items = s->items;
+    s->req.id = hyq__cu_req_id(s->o.seed, ++s->counter); s->req.nitems = npts * s->f.nitems; s->req.items = s->items;
     s->awaiting = 1;
+    return HYQ_OK;
 }
 
 static int fv_next(void *self, const hyq_request **out) {
@@ -1026,7 +1051,8 @@ static int fv_next(void *self, const hyq_request **out) {
                 if ((rc = fv_ensure(s, 1)) < 0) return fv_fail(s, rc, "hyq_forge_vqe: out of memory");
                 if (s->np) memcpy(s->pts, s->th_best, (size_t)s->np * sizeof(double));
                 s->npts = 1; s->phase = FV_FINAL;
-                fv_build(s);
+                if ((rc = fv_build(s, 1)) < 0)
+                    return fv_fail(s, rc, rc == HYQ_E_NUMERIC ? "hyq_forge_vqe: non-finite bound angle at the best point (Trap #48)" : "hyq_forge_vqe: out of memory");
                 continue;
             }
             if (!pts) return fv_fail(s, HYQ_E_ARG, "hyq_forge_vqe: optimizer returned NULL points");
@@ -1034,7 +1060,8 @@ static int fv_next(void *self, const hyq_request **out) {
             for (i = 0; i < npts * (size_t)s->np; ++i) if (!isfinite(pts[i])) return fv_fail(s, HYQ_E_NUMERIC, "hyq_forge_vqe: optimizer asked a non-finite point");
             if (s->np) memcpy(s->pts, pts, npts * (size_t)s->np * sizeof(double));
             s->npts = npts; s->batch_ok = 0;
-            fv_build(s);
+            if ((rc = fv_build(s, npts)) < 0)
+                return fv_fail(s, rc, rc == HYQ_E_NUMERIC ? "hyq_forge_vqe: optimizer point overflows a bound angle (Trap #48)" : "hyq_forge_vqe: out of memory");
         }
     }
 }
