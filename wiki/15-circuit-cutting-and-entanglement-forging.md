@@ -108,7 +108,7 @@ When $U$ is real orthogonal ($U^\dagger = U^\top$), $V = U$ (`spin_symmetric == 
 3. **Anti-commuting ($\{O_1, O_2\} = 0$, same $Y$-parity, Lemma 1):** With $P_{12} = -i O_1 O_2$ and $V_\pm = \mathrm{PAULI\_ROT}(\pm\frac{\pi}{2}, P_{12})\,O_1$, $\mathcal{S}(O_1, O_2) = \frac{(-1)^{n_Y(O_1)}}{2}(\mathcal{B}(V_+) - \mathcal{B}(V_-))$.
 4. **Commuting distinct ($[O_1, O_2] = 0, O_1 \neq O_2$, same $Y$-parity, Lemma 2):** With $O_3 = O_1 O_2$ and $\tilde{W}_{a,b} = \mathrm{PAULI\_ROT}(-a\frac{\pi}{2}, O_1)\,\mathrm{PAULI\_ROT}(-b\frac{\pi}{2}, O_2)\,\mathrm{PAULI\_ROT}(+ab\frac{\pi}{2}, O_3)$ for $(a, b) \in \{\pm 1\}^2$, $\mathcal{S}(O_1, O_2) = (-1)^{n_Y(O_1)}\bigl[\frac{1}{2}\sum_{a,b} ab\,\mathcal{B}(\tilde{W}_{a,b}) + \sum_{n=0}^{k-1} \lambda_n^2 \langle b_n | U^\dagger O_3 U | b_n \rangle\bigr]$.
 
-The payoff is dramatic: Heisenberg forging eliminates the $\|\lambda\|_1^4$ shot overhead, achieving $O(\|w\|_1^2 / \epsilon^2)$ variance **independent of $N$ and $\|\lambda\|_1$**, at the cost of roughly double circuit depth ($U^\dagger W U$).
+The payoff is dramatic: Heisenberg forging eliminates the $\|\lambda\|_1^4$ shot overhead, achieving $O(\|w\|_1^2 / \epsilon^2)$ shots **independent of $N$ and $\|\lambda\|_1$**, at the cost of roughly double circuit depth ($U^\dagger W U$).
 
 **Stratified allocation & the zero-shot prohibition (`H7`):** In `core.h`, `HYQ_AVERAGES` with `shots == 0` means **exact oracle evaluation** (`HYQ_FLAG_EXACT`), while `HYQ_COUNTS` with `shots == 0` is invalid (`HYQ_E_ARG`). Rounding a tiny-weight stratum ($\lambda_i = 0.01$) down to `0` shots would silently leak an exact oracle call into a sampled run! Therefore, when `shots_per_group > 0`, `alg/src/forge.c` **never emits any `HYQ_AVERAGES` or `HYQ_COUNTS` item with `shots == 0`**.
 - **Default (`copysamples == 0`):** Over active strata $\mathcal{A} = \{i : \lambda_i \neq 0\}$ ($k_{\text{act}} = |\mathcal{A}|$, $p_i = \lambda_i^2 / \sum_{j \in \mathcal{A}} \lambda_j^2$, budget $S = \max(\text{shots\_per\_group}, k_{\text{act}})$), **deterministic largest-remainder proportional stratified allocation** sets $n_i = 1 + \lfloor (S - k_{\text{act}}) p_i \rfloor$ and assigns remainders in descending fractional order (ascending $i$ ties). That guarantees $n_i \ge 1$ and $\sum_{i \in \mathcal{A}} n_i = S$ with **zero RNG**. Each stratum mean $\hat{r}_i$ is re-weighted by its exact probability $p_i$ (not $n_i / S$), giving stratified variance $\le$ i.i.d. importance sampling.
@@ -278,7 +278,7 @@ All live figures below are copied verbatim from the closed Polemos synthesis and
 | Metric / Arm | Plan `(k_cuts, T^2, dedup, max_w)` | Live Verified Result (`r027c` `0267915`) |
 |---|---|---|
 | `4 x 2Q` rational Rotosolve (`8` sweeps, `768` evals) | `(3, 64, 26, 3Q)` | Final cost `0.179468`, **fidelity `0.977535`** (`>= 0.97`) |
-| Equal-budget random control ([Trap #2](../_shared/traps.md), `768` draws) | — | Best-cost draw `0.1919` (**`5.10x`** margin), median `0.0004` |
+| Equal-budget random control ([Trap #2](../_shared/traps.md), `768` draws) | — | fidelity of the best-cost random draw (`0.1919`), **`5.09x`** margin, median `0.0004` |
 | Uncut `8Q` & stdlib statevector parity | `(3, 64, 26, 3Q)` | `|cut - 8Q| <= 2.5e-15` (`2.0e-15` CPU); vs stdlib `8.3e-15` |
 | `4Q + 4Q` cut companion | `(1, 4, 6, 5Q)` | Matches cost to `1.1e-14` (`<= 1.2e-14` audit) |
 

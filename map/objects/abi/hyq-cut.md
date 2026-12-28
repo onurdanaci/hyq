@@ -16,23 +16,23 @@ Additive `core.h`/`opt.h`/`primitives.h`-based C99 library (`r027a` `done`, `r02
 Frozen `HYQ_ABI = 3` (`core.h`) defines single-backend `hyq_backend` execution without multi-QPU variants or mixed-width cut contracts. Routing multi-QPU execution solely through `hyq_cut_mux_backend_new` (`H1`) with contiguous whole-body-group routing (`H2`) and exact-width basis tails lets unmodified `hyq_run`, `ref_sim`, CPU/CUDA `hyq_sim`, `ZNE`, `ReadoutFix(max_exec_qubits)`, and cloud QPU adapters execute cut/forged workloads with zero ABI drift.
 
 ## Shape
-- Constants (`include/hyq/cut.h:58`..`include/hyq/cut.h:69`): `HYQ_CUT_MAX_QUBITS = 62`, `HYQ_CUT_MAX_BLOCKS = 32`, `HYQ_CUT_MAX_SCHMIDT_K = 64`, `HYQ_CUT_DEFAULT_MAX_TERMS = 1024`, `HYQ_FORGE_FLAG_NOISY_JACOBI_BIAS = 1u << 16`.
+- Constants (`include/hyq/cut.h:56`..`include/hyq/cut.h:67`): `HYQ_CUT_MAX_QUBITS = 62`, `HYQ_CUT_MAX_BLOCKS = 32`, `HYQ_CUT_MAX_SCHMIDT_K = 64`, `HYQ_CUT_DEFAULT_MAX_TERMS = 1024`, `HYQ_FORGE_FLAG_NOISY_JACOBI_BIAS = 1u << 16`.
 - Enums:
-  - Forging (`include/hyq/cut.h:72`..`include/hyq/cut.h:91`): `HYQ_FORGE_PICTURE_{SCHRODINGER,HEISENBERG}`, `HYQ_FORGE_PREP_{ENTANGLING,PRODUCT}`, `HYQ_FORGE_LAMBDA_{JACOBI,FIXED}`, `HYQ_FORGE_HOP_{EDDINS_CZ,GIVENS}`.
-  - Cutting & mux (`include/hyq/cut.h:94`..`include/hyq/cut.h:121`): `HYQ_CUT_MODEL_{CPM,SPM_DIAG,SPM_CROSS,SPM_CUSTOM}`, `HYQ_CUT_NORM_{NONE,TRACE}`, `HYQ_CUT_SURROGATE_{SUB,SIGN,HOMOTOPY}`, `HYQ_CUT_INNER_OPT_{ROTOSOLVE,PSR_GD,COBYLA}`, `HYQ_CUT_MUX_BODY_{ROUND_ROBIN,TIGHTEST_FIT}`.
+  - Forging (`include/hyq/cut.h:70`..`include/hyq/cut.h:88`): `HYQ_FORGE_PICTURE_{SCHRODINGER,HEISENBERG}`, `HYQ_FORGE_PREP_{ENTANGLING,PRODUCT}`, `HYQ_FORGE_LAMBDA_{JACOBI,FIXED}`, `HYQ_FORGE_HOP_{EDDINS_CZ,GIVENS}`.
+  - Cutting & mux (`include/hyq/cut.h:91`..`include/hyq/cut.h:118`): `HYQ_CUT_MODEL_{CPM,SPM_DIAG,SPM_CROSS,SPM_CUSTOM}`, `HYQ_CUT_NORM_{NONE,TRACE}`, `HYQ_CUT_SURROGATE_{SUB,SIGN,HOMOTOPY}`, `HYQ_CUT_INNER_OPT_{ROTOSOLVE,PSR_GD,COBYLA}`, `HYQ_CUT_MUX_BODY_{ROUND_ROBIN,TIGHTEST_FIT}`.
 - Structs (`7` zero-pad LP64 structs):
-  - `hyq_forge_options` (`72 B`, `include/hyq/cut.h:128`..`include/hyq/cut.h:142`)
-  - `hyq_forge_eval_result` (`80 B`, `include/hyq/cut.h:145`..`include/hyq/cut.h:154`)
-  - `hyq_cut_plan_info` (`48 B`, `include/hyq/cut.h:160`..`include/hyq/cut.h:169`)
-  - `hyq_cut_options` (`80 B`, `include/hyq/cut.h:172`..`include/hyq/cut.h:186`)
-  - `hyq_cut_eval_result` (`88 B`, `include/hyq/cut.h:190`..`include/hyq/cut.h:200`)
-  - `hyq_cut_psd_report` (`104 B`, `include/hyq/cut.h:203`..`include/hyq/cut.h:216`)
-  - `hyq_cut_block_opt_options` (`72 B`, `include/hyq/cut.h:219`..`include/hyq/cut.h:232`)
+  - `hyq_forge_options` (`72 B`, `include/hyq/cut.h:125`..`include/hyq/cut.h:139`)
+  - `hyq_forge_eval_result` (`80 B`, `include/hyq/cut.h:142`..`include/hyq/cut.h:151`)
+  - `hyq_cut_plan_info` (`48 B`, `include/hyq/cut.h:157`..`include/hyq/cut.h:166`)
+  - `hyq_cut_options` (`80 B`, `include/hyq/cut.h:169`..`include/hyq/cut.h:183`)
+  - `hyq_cut_eval_result` (`88 B`, `include/hyq/cut.h:187`..`include/hyq/cut.h:197`)
+  - `hyq_cut_psd_report` (`104 B`, `include/hyq/cut.h:200`..`include/hyq/cut.h:213`)
+  - `hyq_cut_block_opt_options` (`72 B`, `include/hyq/cut.h:216`..`include/hyq/cut.h:229`)
 - Exports (`22` `hyq_forge_*` / `hyq_cut_*` symbols):
-  - Option initializers (`3`): `hyq_forge_options_init` (`include/hyq/cut.h:235`, `alg/src/forge.c:24`), `hyq_cut_options_init` (`include/hyq/cut.h:236`, `alg/src/cut.c:816`), `hyq_cut_block_opt_options_init` (`include/hyq/cut.h:237`, `alg/src/cut.c:1979`).
-  - Track (a) forging (`7`): `hyq_forge_hop_ansatz_nparams` (`include/hyq/cut.h:241`, `alg/src/forge.c:33`), `hyq_forge_hop_ansatz_new` (`include/hyq/cut.h:242`, `alg/src/forge.c:39`), `hyq_forge_prep_phi_circuit_new` (`include/hyq/cut.h:247`, `alg/src/forge.c:73`), `hyq_forge_solve_lambdas_jacobi` (`include/hyq/cut.h:251`, `alg/src/forge.c:108`), `hyq_forge_eval_energy` (`include/hyq/cut.h:259`, `alg/src/forge.c:910`), `hyq_forge_vqe_new` (`include/hyq/cut.h:269`, `alg/src/forge.c:1132`), `hyq_forge_vqe_lambdas` (`include/hyq/cut.h:274`, `alg/src/forge.c:1162`).
-  - Track (b) cutting (`11`): `hyq_cut_auto_partition` (`include/hyq/cut.h:281`, `alg/src/cut.c:1457`), `hyq_cut_plan_new` (`include/hyq/cut.h:285`, `alg/src/cut.c:489`), `hyq_cut_plan_destroy` (`include/hyq/cut.h:286`, `alg/src/cut.c:481`), `hyq_cut_plan_inspect` (`include/hyq/cut.h:287`, `alg/src/cut.c:563`), `hyq_cut_plan_subcircuit_new` (`include/hyq/cut.h:294`, `alg/src/cut.c:785`), `hyq_cut_eval_observable` (`include/hyq/cut.h:299`, `alg/src/cut.c:1272`), `hyq_cut_eval_matrix_element` (`include/hyq/cut.h:306`, `alg/src/cut.c:1300`), `hyq_cut_check_trace_psd` (`include/hyq/cut.h:316`, `alg/src/cut.c:1338`), `hyq_cut_vqe_new` (`include/hyq/cut.h:322`, `alg/src/cut.c:1959`), `hyq_cut_block_vqe_new` (`include/hyq/cut.h:329`, `alg/src/cut.c:2608`), `hyq_cut_block_vqe_trajectory` (`include/hyq/cut.h:332`, `alg/src/cut.c:2598`).
-  - Multi-backend mux (`1`): `hyq_cut_mux_backend_new` (`include/hyq/cut.h:339`, `alg/src/cut.c:1758`).
+  - Option initializers (`3`): `hyq_forge_options_init` (`include/hyq/cut.h:232`, `alg/src/forge.c:24`), `hyq_cut_options_init` (`include/hyq/cut.h:233`, `alg/src/cut.c:816`), `hyq_cut_block_opt_options_init` (`include/hyq/cut.h:234`, `alg/src/cut.c:1979`).
+  - Track (a) forging (`7`): `hyq_forge_hop_ansatz_nparams` (`include/hyq/cut.h:238`, `alg/src/forge.c:33`), `hyq_forge_hop_ansatz_new` (`include/hyq/cut.h:239`, `alg/src/forge.c:39`), `hyq_forge_prep_phi_circuit_new` (`include/hyq/cut.h:244`, `alg/src/forge.c:73`), `hyq_forge_solve_lambdas_jacobi` (`include/hyq/cut.h:248`, `alg/src/forge.c:108`), `hyq_forge_eval_energy` (`include/hyq/cut.h:256`, `alg/src/forge.c:910`), `hyq_forge_vqe_new` (`include/hyq/cut.h:266`, `alg/src/forge.c:1132`), `hyq_forge_vqe_lambdas` (`include/hyq/cut.h:271`, `alg/src/forge.c:1162`).
+  - Track (b) cutting (`11`): `hyq_cut_auto_partition` (`include/hyq/cut.h:278`, `alg/src/cut.c:1457`), `hyq_cut_plan_new` (`include/hyq/cut.h:282`, `alg/src/cut.c:489`), `hyq_cut_plan_destroy` (`include/hyq/cut.h:283`, `alg/src/cut.c:481`), `hyq_cut_plan_inspect` (`include/hyq/cut.h:284`, `alg/src/cut.c:563`), `hyq_cut_plan_subcircuit_new` (`include/hyq/cut.h:291`, `alg/src/cut.c:785`), `hyq_cut_eval_observable` (`include/hyq/cut.h:296`, `alg/src/cut.c:1272`), `hyq_cut_eval_matrix_element` (`include/hyq/cut.h:303`, `alg/src/cut.c:1300`), `hyq_cut_check_trace_psd` (`include/hyq/cut.h:313`, `alg/src/cut.c:1338`), `hyq_cut_vqe_new` (`include/hyq/cut.h:319`, `alg/src/cut.c:1959`), `hyq_cut_block_vqe_new` (`include/hyq/cut.h:326`, `alg/src/cut.c:2608`), `hyq_cut_block_vqe_trajectory` (`include/hyq/cut.h:329`, `alg/src/cut.c:2598`).
+  - Multi-backend mux (`1`): `hyq_cut_mux_backend_new` (`include/hyq/cut.h:338`, `alg/src/cut.c:1758`).
 - Key implementation helpers (`alg/src/cut_internal.h`, `alg/src/cut.c`, `alg/src/forge.c`):
   - Shared private header (`alg/src/cut_internal.h:1`..`alg/src/cut_internal.h:88`): `HYQ__CU_MAX_OPS` (`alg/src/cut_internal.h:11`), `HYQ__CU_COV_MAX_GROUP` (`alg/src/cut_internal.h:12`), `hyq__cu_mset` (`alg/src/cut_internal.h:43`..`alg/src/cut_internal.h:57`), `hyq__cu_angles_ok` (`alg/src/cut_internal.h:68`, `alg/src/cut.c:664`), `hyq__cu_psd_spectrum` (`alg/src/cut_internal.h:85`, `alg/src/cut.c:378`).
   - PSD shot-mode floor (`BLOCKER-03` fix): `alg/src/cut.c:1403` floors `sig` by `1e-12 * mx` so Jacobi roundoff on `ker(Atil)` reads as `-1` (boundary), never false `0`.
