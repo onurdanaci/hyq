@@ -1,10 +1,11 @@
 # r026a Polemos Audit Report — Dissipative Quantum Eigensolver (`include/hyq/dqe.h`, `alg/src/dqe.c`)
 
 - **Round / Stage:** `r026a-alg-dqe` / `03_polemos`
-- **Audited Strike Commit:** `00aabc363086a2ee552524f8e569294cbef58d01` (`claude-opus`)
-- **Cross-Vendor Polemos Auditor:** Gemini Carbon (High), cold independent inspection + fresh dynamic C99 adversarial probes in `/tmp/r026a_polemos/`
-- **Verdict:** **`fail: 0 BLOCKER, 2 MEDIUM, 3 NIT`**
-- **ABI Impact of Required Rework:** **Zero.** `include/hyq/dqe.h` is byte-identical to `dqe_blueprint.md` §4.1 (`0` diff bytes, `128 B` & `88 B` LP64 layouts verified across `39/39` `sizeof`/`offsetof` assertions) and requires **no header changes** (`r026b` bindings remain unaffected). All fixes are localized to ~25 lines in `alg/src/dqe.c` (plus 1 dependency token in `Makefile` and regression checks in `alg/tests/test_dqe.c`).
+- **Initial Audited Strike Commit (`5461261`):** `00aabc363086a2ee552524f8e569294cbef58d01` (`claude-opus`) — `fail: 0 BLOCKER, 2 MEDIUM, 3 NIT`
+- **Re-Audited Strike Commit (Re-Audit #1):** `3585081` (`claude-opus` re-strike 1 answering `5461261`)
+- **Cross-Vendor Polemos Auditor:** Gemini Carbon (High), cold independent inspection + fresh dynamic C99 adversarial probes in `/tmp/r026a_polemos/` (Audit #1) and `/tmp/r026a_reaudit/` (Re-Audit #1)
+- **Current Verdict (Re-Audit #1 on `3585081`):** **`pass` (`0 BLOCKER, 0 MEDIUM, 0 NIT`)** — all `5/5` findings (`MEDIUM-01`, `MEDIUM-02`, `NIT-01`, `NIT-02`, `NIT-03`) resolved and independently verified across `Air` and `laptop-01` (see `## RE-AUDIT #1 (3585081)` below; initial audit record preserved verbatim in §1–§5).
+- **ABI Impact:** **Zero.** `include/hyq/dqe.h` (`154` lines) is byte-identical to `dqe_blueprint.md` §4.1 (`0` diff lines across `00aabc3..3585081`, `128 B` & `88 B` LP64 layouts verified across `39/39` `sizeof`/`offsetof` assertions) and frozen `HYQ_ABI = 3` headers (`core.h`, `device.h`, `opt.h`, `compile.h`, `sim.h`, `alg.h`, `py/hyq/_abi.py`) have `0` diff lines.
 
 ---
 
@@ -162,3 +163,72 @@ To prevent blueprint inconsistencies from propagating into `wiki/14-dissipative-
 7. **`E7` (§6.1 `G3` & §6.3 `#7` — Mode B frustrated limit-cycle ripple across sweep boundaries & Mode A `gap_est` sensitivity):** Document that on frustrated Hamiltonians (3Q XXZ triangle, $B = 12$), Mode B energies oscillate slightly even across sweep boundaries (sweeps `1..5`: `-0.342, -0.533, -0.527, -0.537, -0.527`; `cooling_decay > 0` damps the oscillation), and explain why Mode A requires a physical `gap_est = 0.4` (plus `tau = 2.0`, transverse `{X_q, Y_q}` pool -> $E_6 = -1.5642, F_{\text{gs}} = 0.9692$) when automatic `0.25 ||H_nid||_1 = 1.20` overestimates a frustrated gap by `3x`.
 8. **`E8` (§4.4 Trap `#30` row — Dimensionless `sinc` guard):** Replace the dimensional parenthetical `(|s| < 1e-12)` with the **dimensionless** phase check $|u| = |\frac{1}{2}(a - b)s| < 10^{-8}$ (and $z = \sigma s$ in $e^{-\frac{1}{2}z^2}$) so `HYQ_DQE_FILTER_ERF` preserves exact scale invariance across arbitrary energy units (`MEDIUM-02`).
 9. **`E9` (§2.8 Anchor 1 — Quadrature resolution for ideal-filter `1e-12` limit):** Note that realizing the ideal $\kappa_- = 1, \kappa_+ = 0$ limit to `<= 1e-12` with a narrow Gaussian ($\omega_0 = 1, \sigma = 0.2, S_{\max} = 50$) requires explicit `quad_order = 100` ($\kappa_+ \approx 10^{-17}$), because automatic `N_{q,\text{auto}} = 22` leaves an alias tail $\kappa_+ \approx 2 \times 10^{-3}$.
+
+---
+
+## RE-AUDIT #1 (`3585081`) — Cold Independent Verification (`PASS: 0 BLOCKER, 0 MEDIUM, 0 NIT`)
+
+- **Re-Audited Commit:** `3585081` (`alg/src/dqe.c`: `940` lines, `+39/-14`; `alg/tests/test_dqe.c`: `1,237` lines, `+181/-0`, `146 -> 172` checks; `Makefile`: `+1/-1` token)
+- **Re-Auditor:** Fresh cold Gemini Carbon (High) session (`a321642b`), zero shared state with `02_strike`, all scratch probes/binaries isolated strictly inside `/tmp/r026a_reaudit/` on `Air` and `laptop-01`
+- **Verdict:** **`pass` (`0 BLOCKER, 0 MEDIUM, 0 NIT`)**
+
+### R1. ABI, Header, Boundary & Firewall Gate Checks
+
+1. **Zero Header / ABI Drift (`PASS`):**
+   - `git diff 00aabc3..3585081 -- include/hyq/dqe.h include/hyq/core.h include/hyq/device.h include/hyq/opt.h include/hyq/compile.h include/hyq/sim.h include/hyq/alg.h py/hyq/_abi.py` -> **`0` lines**.
+   - Strict `-std=c99 -pedantic -Wall -Wextra -Werror -fsyntax-only` and `-std=c++17 -pedantic -Wall -Wextra -Werror -x c++-header -fsyntax-only` pass on `include/hyq/dqe.h` under both Apple clang (`Air`) and GCC/G++ 11.4.0 (`laptop-01`).
+   - `39/39` `sizeof` + `offsetof` assertions (`HYQ_ABI == 3`, `128 B` `hyq_dqe_lindblad_options`, `88 B` `hyq_dqe_local_options`) re-verified in `/tmp/r026a_reaudit/probe_reaudit.c` across `Air` (`arm64`) and `laptop-01` (`x86_64`).
+2. **Boundaries, Links & Banned-Word Firewall (`PASS`):**
+   - `python3 -B _tools/check_boundaries.py`: **`pass`**.
+   - `python3 -I _tools/links.py`: **`1829 files, 3508 links and inputs checked, 0 broken`**.
+   - Case-insensitive prohibited-domain-noun scan across all `r026a` code, tests, strike, and audit files: **`0` hits**.
+
+### R2. Independent Sanitizer Execution (`Air` & `laptop-01`)
+
+Source SHA-256 parity verified bit-identical across both hosts (`include/hyq/dqe.h`: `94c65a78...`, `alg/src/dqe.c`: `b0b6952a...`, `alg/tests/test_dqe.c`: `75638c4f...`, `/tmp/r026a_reaudit/probe_reaudit.c`: `dd6173ad...`):
+
+| Suite | `Air` (`arm64` Apple clang `-fsanitize=undefined` + `libgmalloc.dylib` `MALLOC_PROTECT_BEFORE=1`) | `laptop-01` (`x86_64` Ubuntu GCC 11.4.0 `-fsanitize=address,undefined` + LSan `detect_leaks=1`) | Result |
+|---|---|---|---|
+| `alg/tests/test_dqe.c` | **`172 passed, 0 failed`** (`UBSan` + `Guard Malloc`) | **`172 passed, 0 failed`** (`ASan+UBSan+LSan`, `0` bytes leaked) | **PASS** |
+| `/tmp/r026a_reaudit/probe_reaudit.c` | **`477 passed, 0 failed`** (`UBSan` + `Guard Malloc`) | **`477 passed, 0 failed`** (`ASan+UBSan+LSan`, `0` bytes leaked) | **PASS** |
+
+### R3. Finding-by-Finding Closure Verification
+
+1. **`MEDIUM-01` (`hyq_dqe_eval_round` `backend->abi`, `cooled_circuit` op/angle validation, and `rep->cost.seconds` check) — `RESOLVED`:**
+   - **Code inspection (`alg/src/dqe.c:514-536, 560-566`):**
+     - `hyq_dqe_eval_round` enforces `backend->abi == HYQ_ABI` (`Trap #22`) before any work.
+     - `dq_cooled_ok` validates gate range `HYQ_H..HYQ_PAULI_ROT`, checks `op->a[k].param < 0 && !isfinite(op->a[k].shift)` -> `HYQ_E_NUMERIC` (`Trap #48`) across all `hyq__ex_nangles(op->gate)` active angle slots, and delegates full structural/qubit/mask/parameter-slot validation to `hyq_owned_circuit_new` -> `HYQ_E_ARG` (`Trap #19`), destroying the temporary owned circuit cleanly before returning.
+     - `dq_reply_ok` checks `isfinite(rep->cost.seconds) && rep->cost.seconds >= 0.0`, protecting both `hyq_dqe_eval_round` and `alg->feed` (`HYQ_E_BACKEND`).
+   - **Adversarial verification (`probe_medium01`):**
+     - `backend->abi` in `{0, 2, 4, 99, UINT32_MAX}` -> `HYQ_E_ARG`, `0` backend requests, `out->anc_jump_rate == -1.0`.
+     - Invalid `cooled_circuit` gates (`-1, 18, 99, INT32_MIN, INT32_MAX`), out-of-range 1Q/2Q qubits (`q[0] = -1, 3, 99`; `q[1] = -1, 3, 99, q[0]` across `CX, CZ, ECR, SWAP, RZZ`), bad `HYQ_PAULI_ROT` masks (`(x|z) == 0`, bit `3` on `3Q`, bits `62` & `63` on `62Q`), and `param >= 0` (`nparams = 1, -1`, or `nparams = 0` on `RX a[0]`, `PRX a[1]`, `U3 a[2]`) -> `HYQ_E_ARG`, `0` backend requests.
+     - Valid `HYQ_PAULI_ROT` with arbitrary `q[0] = 99` and unused `a[1..2]` garbage (`r002 P12` / `Trap #35`), and `param = -1` with unused `scale = NaN` (`core.h:53`), succeed cleanly (`cos(0.7)` / `cos(0.5)` to `<= 1e-14`); `init_circuit` with `param = 0, scale = NaN` is rejected across all 4 constructors, while `param = -1, scale = NaN` is scrubbed to `scale = +0.0`.
+     - Non-finite `shift` (`NaN, +Inf, -Inf`) across `RX a[0]`, `PRX a[1]`, `U3 a[2]`, `PAULI_ROT a[0]` -> `HYQ_E_NUMERIC`, `0` backend requests.
+     - `rep->cost.seconds` in `{NaN, -Inf, +Inf, -1e-9, -DBL_MIN}` -> `HYQ_E_BACKEND` on both `hyq_dqe_eval_round` and `alg->feed` (sticky on subsequent `next()`/`feed()`), while `{-0.0, +0.0, +0.25}` succeed (`HYQ_OK`) on both paths.
+     - `120` multi-clique QWC partial-failure iterations (`backend->run < 0`, `Trap #20` `status < 0` with `NULL` payload pointers, `mean = NaN`) pass with `0` leaks under LSan & Guard Malloc.
+
+2. **`MEDIUM-02` (Mode A `dq_wval` energy-scale invariance & `coherent_drift` step guard) — `RESOLVED`:**
+   - **Code inspection (`alg/src/dqe.c:228-239, 299, 339-348`):**
+     - `dq_wval` computes $w_j = \Delta s\, f(s_j)$ exclusively from dimensionless products (`z = sig * s`, `hw = 0.5 * a - 0.5 * b`, `u = hw * s`, `fabs(u) < 1e-8 ? 1.0 - u*u/6.0 : sin(u)/u`, `(hw * ds)/DQ_PI`, `(0.5 * a + 0.5 * b) * s`, `(sig * ds)/sqrt(2*DQ_PI)`), eliminating dimensional `|s| < 1e-12` corruption, `sig * sig` intermediate overflow, and `a + b` intermediate overflow.
+     - `L->drift_steps` is computed only when `L->drift != 0` and guarded via `(L->drift && !(L->drift_steps <= 2147483647.0))` (catching both `> INT32_MAX` and `+Inf`/`NaN` before the `(int32_t)L->drift_steps` cast at `alg/src/dqe.c:404`).
+   - **Adversarial & numerical referee verification (`probe_medium02`):**
+     - **1Q scale invariance (`1e-300 .. 1e300`, `15` scales spanning `600` orders of magnitude, `coherent_drift = 0`):**
+       - `ERF`: `<Z_0> = -0.594014999703109` vs independent 2D Strang referee `-0.594014999703107` (`max_diff = 4.774e-15` on `Air`, `6.439e-15` on `laptop-01`; all op angles finite).
+       - `GAUSSIAN`: `<Z_0> = -0.999408072527684` vs independent 2D Strang referee `-0.999408072527681` (`max_diff = 9.659e-15` on `Air`, `1.099e-14` on `laptop-01`; all op angles finite).
+     - **2Q non-commuting TFIM + multi-term coupling (`X_0 + 0.4 Y_1`, `2` rounds, `1e-300 .. 1e200`, `coherent_drift = 0`):**
+       - `ERF`: `<H_unit> = -0.647089782985553`, `max_diff = 1.688e-14` (`Air`) / `1.033e-14` (`laptop-01`).
+       - `GAUSSIAN`: `<H_unit> = +0.748580521547131`, `max_diff = 2.909e-14` (`Air`) / `3.397e-14` (`laptop-01`).
+     - **Exact `s = 0` weight & `|u| = 1e-8` continuity:** `quad_order = 1` matches the analytical referee to `<= 1e-15` across `u in {1e-14, 0.5e-8, 0.999e-8, 1.001e-8, 2e-8}` (`|E(1.001e-8) - E(0.999e-8)| <= 1e-15`) and for `GAUSSIAN`.
+     - **Overflow / `drift_steps` guards:** subnormal `alpha = 1e-308` (`smax = +Inf`) fails cleanly with `HYQ_E_ARG` (`NULL` circuit); `tau / ds = 4e10` builds cleanly when `coherent_drift = 0` and fails cleanly with `HYQ_E_MEMORY` (`NULL` in `hyq_dqe_lindblad_new`) when `coherent_drift = 1` (both at `4e10` and `tau / ds = +Inf`), with zero UBSan traps.
+
+3. **`NIT-01` (`HYQ_DQE_EVAL_BATCH_ALL` sticky mid-batch `converged`) — `RESOLVED`:**
+   - `alg/src/dqe.c:799` sets `if (s->sched != HYQ_DQE_EVAL_PROGRESSIVE) s->converged = s->tol > 0.0 && s->hits >= s->stall;`.
+   - Verified in `probe_nits`: mid-batch plateau followed by uphill jump (`converged == 0`, `hyq_dqe_circuit(-1)` returns lowest-energy checkpoint `k = 2`) or steep downhill drop (`converged == 0`), plateau ending at final checkpoint (`converged == 1`), 1-hit tail at `stall_rounds = 2` (`converged == 0`), `FINAL_ONLY` (`converged == 0`), and `PROGRESSIVE` early-stop (`4` requests, `converged == 1`).
+
+4. **`NIT-02` (`dq_bind_init` `-0.0` signbit canonicalization) — `RESOLVED`:**
+   - `alg/src/dqe.c:182` canonicalizes `if (op.a[k].shift == 0.0) op.a[k].shift = 0.0;` alongside `hyq_owned_circuit_new`'s `scale = 0.0` scrub.
+   - Verified in `probe_nits` across `HYQ_RX`, `HYQ_PRX`, and `HYQ_U3` (constant and bound `-0.0` combinations) in both Mode A and Mode B: `signbit == 0` on all `shift` and `scale` slots `a[0..2]`, and content-hash `id` matches `+0.0` inputs identically.
+
+5. **`NIT-03` (`include/hyq/dqe.h` prerequisite on `build/header_check.stamp`) — `RESOLVED`:**
+   - `Makefile:199` includes `include/hyq/dqe.h`; dry-run `make -n -W include/hyq/dqe.h build/header_check.stamp` triggers the C99/C++17 header check loop cleanly.
+
