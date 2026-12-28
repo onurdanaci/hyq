@@ -35,20 +35,21 @@ ROOT = Path(__file__).resolve().parent.parent
 
 FORBIDDEN_INCLUDES = {
     "core": {"device.h", "opt.h", "compile.h", "sim.h", "alg.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h",
-             "opt_ext.h", "grad.h"},
+             "opt_ext.h", "grad.h", "dqe.h"},
     "opt": {"device.h", "compile.h", "sim.h", "alg.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h",
-            "grad.h", "qaoa.h", "shadows.h", "primitives.h", "ansatz.h", "excited.h", "adaptive.h", "cal.h"},
+            "grad.h", "qaoa.h", "shadows.h", "primitives.h", "ansatz.h", "excited.h", "adaptive.h", "dqe.h", "cal.h"},
     "alg": {"device.h", "compile.h", "sim.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h"},
-    "sim": {"alg.h", "compile.h", "Python.h", "qiskit.h", "opt_ext.h", "grad.h"},
-    "compile": {"alg.h", "sim.h", "Python.h", "gpu.h", "cuda_runtime.h", "opt_ext.h", "grad.h"},
-    "cal": {"alg.h", "opt.h", "compile.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h", "opt_ext.h", "grad.h"},
+    "sim": {"alg.h", "compile.h", "Python.h", "qiskit.h", "opt_ext.h", "grad.h", "dqe.h"},
+    "compile": {"alg.h", "sim.h", "Python.h", "gpu.h", "cuda_runtime.h", "opt_ext.h", "grad.h", "dqe.h"},
+    "cal": {"alg.h", "opt.h", "compile.h", "Python.h", "qiskit.h", "gpu.h", "cuda_runtime.h", "opt_ext.h", "grad.h",
+            "dqe.h"},
 }
 
 GATE_FORBIDDEN_QISING = {"solvers.h", "cusparse.h", "cublas_v2.h"}
 ISING_FORBIDDEN_HEADERS = {
     "device.h", "opt.h", "compile.h", "sim.h", "alg.h", "cal.h",
     "qaoa.h", "gpu.h", "shadows.h", "primitives.h", "ansatz.h",
-    "excited.h", "adaptive.h", "Python.h", "qiskit.h", "opt_ext.h", "grad.h",
+    "excited.h", "adaptive.h", "Python.h", "qiskit.h", "opt_ext.h", "grad.h", "dqe.h",
 }
 QISING_HDR_FORBIDDEN_CUDA = {"cuda_runtime.h", "cusparse.h", "cublas_v2.h"}
 
@@ -85,6 +86,13 @@ def scan():
         extra = [i for i in INCLUDE_RE.findall(grad_h.read_text(encoding="utf-8")) if i not in allowed]
         if extra:
             errors.append(f"include/hyq/grad.h includes headers beyond core.h / opt.h / opt_ext.h / primitives.h: {extra}")
+    # r026a: include/hyq/dqe.h is alg-layer additive: core.h and primitives.h only
+    dqe_h = ROOT / "include" / "hyq" / "dqe.h"
+    if dqe_h.is_file():
+        allowed = {"core.h", "primitives.h"}
+        extra = [i for i in INCLUDE_RE.findall(dqe_h.read_text(encoding="utf-8")) if i not in allowed]
+        if extra:
+            errors.append(f"include/hyq/dqe.h includes headers beyond core.h / primitives.h: {extra}")
 
     # No include/qising/*.h may include hyq/*, Python.h, qiskit.h, or CUDA headers
     qising_inc = ROOT / "include" / "qising"
