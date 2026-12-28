@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T181241Z-local-py-cut-air-ffsim-v3",
+  "target": "local",
+  "host": "localhost",
+  "round": "r027b-py-cut-ffsim",
+  "commit": "ad36a22",
+  "exit_code": 0,
+  "elapsed_seconds": 230.448,
+  "command": "set -o pipefail; LOGDIR=/private/tmp/claude-501/s/305095304063/scratchpad FFPY=/private/tmp/claude-501/s/305095304063/scratchpad/ffvenv/bin/python sh /private/tmp/claude-501/s/305095304063/scratchpad/r027b_run.sh /Users/odanaci/Dropbox/SURF/qiskit_scaluq_c 0"
+}

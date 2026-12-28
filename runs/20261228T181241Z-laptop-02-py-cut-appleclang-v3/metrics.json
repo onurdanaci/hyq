@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T181241Z-laptop-02-py-cut-appleclang-v3",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r027b-py-cut-ffsim",
+  "commit": "ad36a22",
+  "exit_code": 0,
+  "elapsed_seconds": 147.211,
+  "command": "set -o pipefail; LOGDIR=/tmp sh $HOME/hyq_work/r027b_run.sh $HOME/hyq_work/qiskit_scaluq_c 0"
+}

@@ -4,7 +4,7 @@
     from hyq import cut
     plan = cut.CutPlan(circ, 4, [0, 0, 1, 1, 2, 2, 3, 3])          # or CutPlan(circ, 4, max_block_qubits=2): auto partition
     r = cut.cut_eval_observable(plan, H, theta, backend)            # r.value == uncut <H> (CPM, exact mode)
-    sub = plan.subcircuit(1, 0, 3, "real")                          # an OwnedCircuit: hyq.draw(sub), any Backend
+    sub = plan.subcircuit(1, 0, 3, "real")                          # an OwnedCircuit: sub.draw("text"), any Backend
     mux = cut.MuxBackend([qpu_a, qpu_b], max_qubits=[3, 5])         # one hyq_backend over several small registers
     hyq.run(cut.CutBlockVQE(plan, H, theta0, surrogate="homotopy"), mux)
     f = cut.forge_eval_energy(U, theta, [0b0011, 0b0101, 0b1010], H8, backend)   # 2N-qubit <H> from N-qubit circuits
@@ -24,12 +24,13 @@ from __future__ import annotations
 import concurrent.futures
 import ctypes
 import math
+import os
 from ctypes import POINTER, Structure, byref, c_double, c_int, c_int32, c_size_t, c_uint32, c_uint64, c_void_p
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 from . import _abi
-from .algorithms import Algorithm, Observable
+from .algorithms import Algorithm, HyqOpt, Observable
 from .backends import _PCIRC, Backend, Handle, ItemResult, PythonQpuBackend, Request, copy_reply
 from .primitives import OwnedCircuit, _cp
 from .report import Cost, HyqError
@@ -213,7 +214,9 @@ def _enum(name: str, v, table: dict) -> int:
     if isinstance(v, bool) or not isinstance(v, int):
         raise TypeError("%s must be one of %s or an int constant (bool / float refused), got %r"
                         % (name, sorted(table), type(v).__name__))
-    return _abi.check_int(name, v, -2 ** 31, 2 ** 31 - 1)
+    if v not in table.values():  # exact header constants only (C refuses the rest; pure-Python paths must too)
+        raise ValueError("%s must be one of %s (%s), got %r" % (name, sorted(table.values()), sorted(table), v))
+    return int(v)
 
 
 def _switch(name: str, v) -> int:
@@ -259,6 +262,10 @@ def _cut_opts(options: dict, pins: list, model="cpm", norm="none", custom_pairs=
                                                          "custom_pair_i", "custom_pair_j"))
     o.model = _enum("model", model, _MODEL)
     o.norm_mode = _enum("norm", norm, _NORM)
+    if custom_pairs is not None and o.model != HYQ_CUT_MODEL_SPM_CUSTOM:
+        raise ValueError("custom_pairs requires model='spm_custom' (C ignores them under any other model)")
+    if custom_pairs is None and o.model == HYQ_CUT_MODEL_SPM_CUSTOM:
+        raise ValueError("model='spm_custom' requires custom_pairs")
     if custom_pairs is not None:
         prs = [tuple(p) for p in custom_pairs]
         if not prs or any(len(p) != 2 for p in prs):
@@ -295,9 +302,15 @@ def _backend(b) -> Backend:
     return b
 
 
-def _opt(opt) -> Handle:
-    if not isinstance(opt, Handle) or not hasattr(opt, "ptr"):
-        raise TypeError("opt must be a hyq optimizer (SPSA, CMAES, COBYLA, GradOpt, ...), got %r" % type(opt).__name__)
+def _opt(opt, nparams: int, what: str) -> HyqOpt:
+    """A hyq_opt (SPSA, CMAES, COBYLA) of exactly nparams dimensions. hyq_opt carries no dimension under HYQ_ABI = 3:
+    C reads ask() points and writes best() into nparams-sized buffers, so a mismatch is a heap over-read / overflow
+    (Trap #38). Gradient optimizers (GradOpt) drive GradVQE / PSROpt, not these algorithms."""
+    if not isinstance(opt, HyqOpt):
+        raise TypeError("opt must be a hyq_opt optimizer (SPSA, CMAES, COBYLA), got %r (GradOpt drives GradVQE / "
+                        "PSROpt)" % type(opt).__name__)
+    if opt.n != nparams:
+        raise ValueError("%s needs an optimizer over %d parameters, got one over %d (Trap #38)" % (what, nparams, opt.n))
     return opt
 
 
@@ -523,7 +536,7 @@ class CutVQE(Algorithm):
 
     def __init__(self, plan: CutPlan, H: Observable, opt, *, model="cpm", norm="none", custom_pairs=None, **options):
         _require()
-        _plan(plan), _obs("H", H), _opt(opt)
+        _plan(plan), _obs("H", H), _opt(opt, plan.nparams, "CutVQE")
         pins: list = []
         o = _cut_opts(options, pins, model, norm, custom_pairs)
         super().__init__(lib.hyq_cut_vqe_new(plan.ptr, H.ptr, opt.ptr, byref(o)), "hyq_cut_vqe_new", (plan, H, o, pins), (opt,))
@@ -544,7 +557,7 @@ class CutBlockVQE(Algorithm):
         co_kw = dict(cut_options or {})
         model, norm, cps = co_kw.pop("model", "cpm"), co_kw.pop("norm", "none"), co_kw.pop("custom_pairs", None)
         co = _cut_opts(co_kw, pins, model, norm, cps)
-        bo = _fill(HyqCutBlockOptOptions, "hyq_cut_block_opt_options_init", options, "CutBlockVQE", (),
+        bo = _fill(HyqCutBlockOptOptions, "hyq_cut_block_opt_options_init", options, "CutBlockVQE", ("polish_true_cost",),
                    ("surrogate_kind", "inner_opt_kind"))
         bo.surrogate_kind = _enum("surrogate", surrogate, _SURR)
         bo.inner_opt_kind = _enum("inner_opt", inner_opt, _INNER)
@@ -692,10 +705,13 @@ class ForgedVQE(Algorithm):
     def __init__(self, circuit_A, bitstrings_A, H: Observable, opt, *, circuit_B=None, bitstrings_B=None,
                  picture="schrodinger", prep="entangling", lambdas="jacobi", **options):
         _require()
-        _obs("H", H), _opt(opt)
+        _obs("H", H)
         pins: list = []
         ca, cb, ba, bb, k, _ = _sectors(circuit_A, circuit_B, bitstrings_A, bitstrings_B, pins)
         o = _forge_opts(options, pins, picture, prep, lambdas, k)
+        npA = int(ca.contents.nparams)
+        npB = int(cb.contents.nparams) if cb is not None else npA
+        _opt(opt, npA + (0 if o.spin_symmetric == 1 else npB), "ForgedVQE")  # forge.c: np = npA + (split ? npB : 0)
         self.k = k
         super().__init__(lib.hyq_forge_vqe_new(ca, cb, ba, bb, k, H.ptr, opt.ptr, byref(o)), "hyq_forge_vqe_new",
                          (circuit_A, circuit_B, H, o, pins), (opt,))
@@ -763,18 +779,46 @@ def _same_body(x: _abi.HyqItem, y: _abi.HyqItem) -> bool:
 
 
 def _closure(h) -> set:
-    """ids of h and every Handle it depends on (Handle._deps, and the inner backends of mux layers)."""
-    seen, stack = set(), [h]
+    """Keys of h and of everything whose state its run() touches: Handle._deps, the inner backends of mux layers, and
+    a cloud adapter's compiler, manifest (also keyed by its file, so two manifests on one file share a lane),
+    transport and the transport's simulator."""
+    seen, keys, stack = set(), set(), [h]
     while stack:
         x = stack.pop()
-        if id(x) in seen:
+        if x is None or id(x) in seen:
             continue
         seen.add(id(x))
+        keys.add(id(x))
         stack.extend(getattr(x, "_deps", ()) or ())
         inner = getattr(x, "inner", ())
         if isinstance(inner, tuple):
             stack.extend(inner)
-    return seen
+        for attr in ("compiler", "manifest", "transport", "sim"):
+            stack.append(getattr(x, attr, None))
+        path = getattr(x, "path", None) if hasattr(x, "_db") else None
+        if path is not None:
+            keys.add("manifest:" + os.path.realpath(str(path)))
+    return keys
+
+
+def _thread_bound(h) -> bool:
+    """True when h's run() uses an object tied to the thread that created it: an open sqlite3 JobManifest
+    (sqlite3 connections default to check_same_thread). Such lanes run on the calling thread."""
+    seen, stack = set(), [h]
+    while stack:
+        x = stack.pop()
+        if x is None or id(x) in seen:
+            continue
+        seen.add(id(x))
+        if getattr(x, "_db", None) is not None:
+            return True
+        stack.extend(getattr(x, "_deps", ()) or ())
+        inner = getattr(x, "inner", ())
+        if isinstance(inner, tuple):
+            stack.extend(inner)
+        for attr in ("compiler", "manifest", "transport", "sim"):
+            stack.append(getattr(x, attr, None))
+    return False
 
 
 def _lanes(bs: Sequence[Backend]) -> List[int]:
@@ -801,8 +845,12 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
     fit), the same summed quote(), and a partial-spend error when an inner backend fails after others completed.
     Concurrency is per lane: inner backends that share state (the same object twice, or wrappers over one simulator
     such as ZNE(sim) and sim, found through the Handle dependency graph) share a lane and run in order, each reply
-    deep-copied before the next run (the r027a BLOCKER-01 hazard). A backend captured only inside a Python executor
-    closure is invisible to that graph: give such backends their own simulators, or pass serialize=True.
+    deep-copied before the next run (the r027a BLOCKER-01 hazard). Cloud adapters sharing a Compiler, transport,
+    transport simulator or manifest file share a lane too. A lane whose adapter owns an open SQLite JobManifest runs on
+    the calling thread (sqlite3 connections are bound to the thread that opened them): it still overlaps the worker
+    lanes, but two SQLite-manifest adapters run one after the other. A backend captured only inside a Python executor
+    closure is invisible to the graph: give such backends their own simulators, or pass serialize=True.
+    The inner backends are dependencies (Handle._deps): closing one makes this backend unusable.
     Results are returned in item order."""
 
     def __init__(self, backends: Sequence[Backend], *, max_qubits: Optional[Sequence[int]] = None,
@@ -815,18 +863,18 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
         self._mq = _maxq(max_qubits, len(bs))
         self._policy = _enum("policy", policy, _POLICY)
         self._workers = _abi.check_int("max_workers", len(bs) if max_workers is None else max_workers, 1, 1024)
-        for b in bs:
-            b._retain()
-        self._retained = True
-        super().__init__(self._execute, quote=self._quote_split, name="ParallelMultiQpuBackend")
-
-    def _destroy_now(self) -> None:
-        super()._destroy_now()
-        if getattr(self, "_retained", False):
-            self._retained = False
-            for b in self.inner:
+        self._bound = [_thread_bound(b) for b in bs]
+        held = []
+        try:  # Trap #38: borrow every inner backend (validates each is usable); undo on any failure
+            for b in bs:
+                b._retain()
+                held.append(b)
+            super().__init__(self._execute, quote=self._quote_split, name="ParallelMultiQpuBackend")
+        except BaseException:
+            for b in held:
                 b._release()
-
+            raise
+        self._deps = tuple(bs)  # Handle._check_usable / _destroy_now now cover the inner backends
     def _route(self, req: Request) -> List[int]:
         nb, route, rr, g0 = len(self.inner), [], 0, 0
         for i in range(req.nitems):
@@ -909,15 +957,21 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
                     out.append((e, None))
             return out
 
+        for b in self.inner:  # a closed inner backend fails the whole request before anything runs
+            b._check_usable()
         groups = {}
-        for part in parts:
-            groups.setdefault(self.lanes[part[0]], []).append(part)
+        for part in parts:  # every thread-bound lane joins one group that runs on this (the calling) thread
+            key = ("caller",) if self._bound[part[0]] else ("lane", self.lanes[part[0]])
+            groups.setdefault(key, []).append(part)
         results: List[Optional[ItemResult]] = [None] * req.nitems
         spent, failures = Cost(), []
+        here = groups.pop(("caller",), None)
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(self._workers, max(1, len(groups)))) as ex:
             futs = [ex.submit(lane, g) for _, g in sorted(groups.items())]
-            for f in futs:
-                for err, got in f.result():
+            outs = [lane(here)] if here else []
+            outs += [f.result() for f in futs]
+            for out in outs:
+                for err, got in out:
                     if err is not None:
                         failures.append(err)
                         continue
@@ -930,9 +984,9 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
             e0 = failures[0]
             rc = e0.rc if isinstance(e0, HyqError) else _abi.HYQ_E_BACKEND
             done = len(parts) - len(failures)
-            msg = str(e0) if done == 0 else (
-                "%s after %d inner backend(s) completed; partial spend circuits=%d shots=%d two_qubit_gates=%d seconds=%.9g"
-                % (e0, done, spent.circuits, spent.shots, spent.two_qubit_gates, spent.seconds))
+            msg = str(e0) if done == 0 else (  # spend first (C mux_run order), so a long inner error cannot truncate it
+                "%d inner backend(s) completed; partial spend circuits=%d shots=%d two_qubit_gates=%d seconds=%.9g; "
+                "inner error: %s" % (done, spent.circuits, spent.shots, spent.two_qubit_gates, spent.seconds, e0))
             raise HyqError(rc, msg, spent)
         return results, spent
 

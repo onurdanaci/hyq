@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import operator
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -57,6 +58,46 @@ def _ladder(m: int, dagger: bool) -> Dict[_Pauli, complex]:
     return {(1 << m, zs): 0.5, (1 << m, zs | (1 << m)): s}
 
 
+def _int(name: str, v, lo: int, hi: int) -> int:
+    """An exact integer in [lo, hi] (Trap #47: bool, float and str refused, never truncated; numpy ints accepted)."""
+    if isinstance(v, bool):
+        raise TypeError("%s must be an int (bool rejected; Trap #47)" % name)
+    try:
+        i = operator.index(v)
+    except TypeError:
+        raise TypeError("%s must be an int (float / str refused, never truncated; Trap #47), got %r"
+                        % (name, type(v).__name__)) from None
+    return _abi.check_int(name, i, lo, hi)
+
+
+def _real(name: str, v, *, finite: bool = True) -> float:
+    """A real number (Trap #47: bool, str and bytes refused; numpy floats accepted); finite unless finite=False."""
+    if isinstance(v, (bool, str, bytes, bytearray)):
+        raise TypeError("%s must be a real number, got %r (Trap #47)" % (name, type(v).__name__))
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise TypeError("%s must be a real number, got %r" % (name, type(v).__name__)) from None
+    if finite and not math.isfinite(x):
+        raise ValueError("%s = %r is not finite (Trap #48)" % (name, x))
+    return x
+
+
+def _pairs(name: str, pairs, n: int) -> List[Tuple[int, int]]:
+    prs = []
+    for i, pq in enumerate(list(pairs)):
+        pq = tuple(pq)
+        if len(pq) != 2:
+            raise ValueError("%s[%d] must be a (p, q) pair" % (name, i))
+        p, q = (_int("%s[%d]" % (name, i), v, 0, n - 1) for v in pq)
+        if p == q:
+            raise ValueError("%s[%d] = (%d, %d) acts on one mode (p == q)" % (name, i, p, q))
+        prs.append((p, q))
+    if not prs:
+        raise ValueError("%s is empty" % name)
+    return prs
+
+
 def _real_matrix(name: str, t, shape: Tuple[int, ...]) -> list:
     def walk(v, depth, idx):
         if depth == len(shape):
@@ -82,8 +123,10 @@ def blocked_jw_from_fermion_tensors(one_body, two_body_chemist, core_energy: flo
         raise ValueError("N = %d spatial modes must be in 1..31 (2N <= 62 qubits)" % N)
     h = _real_matrix("one_body", one_body, (N, N))
     g = _real_matrix("two_body_chemist", two_body_chemist, (N, N, N, N))
-    core = _abi.check_float("core_energy", core_energy)
-    tol = _abi.check_float("tol", tol)
+    core = _real("core_energy", core_energy)
+    tol = _real("tol", tol)
+    if tol < 0:
+        raise ValueError("tol must be >= 0, got %r" % tol)
     a = {(p, s): _ladder(p + N * s, False) for p in range(N) for s in range(2)}
     ad = {(p, s): _ladder(p + N * s, True) for p in range(N) for s in range(2)}
     acc: Dict[_Pauli, complex] = {(0, 0): complex(core)}
@@ -139,27 +182,23 @@ def _hop_pairs(op) -> Tuple[int, List[Tuple[int, int]], List[float]]:
         if getattr(op, name, None) is not None:
             raise NotImplementedError("operator field %r is not translated (only norb, interaction_pairs, thetas; "
                                       "compose any extra basis rotation yourself)" % name)
-    n = _abi.check_int("norb", int(norb), 2, 31)
-    prs = []
-    for i, pq in enumerate(pairs):
-        p, q = (_abi.check_int("interaction_pairs[%d]" % i, int(v), 0, n - 1) for v in pq)
-        if p == q:
-            raise ValueError("interaction_pairs[%d] = (%d, %d) acts on one mode (p == q)" % (i, p, q))
-        prs.append((p, q))
-    if not prs:
-        raise ValueError("interaction_pairs is empty")
-    ths = [_abi.check_float("thetas[%d]" % i, float(t)) for i, t in enumerate(thetas)]
+    n = _int("norb", norb, 2, 31)
+    prs = _pairs("interaction_pairs", pairs, n)
+    ths = [_real("thetas[%d]" % i, t) for i, t in enumerate(thetas)]
     for i, t in enumerate(ths):  # Trap #48: the circuit angle is 2 * theta, so it must stay finite too
-        if not (math.isfinite(t) and math.isfinite(2.0 * t)):
-            raise ValueError("thetas[%d] = %r is not finite (or 2 * theta overflows binary64; Trap #48)" % (i, t))
+        if not math.isfinite(2.0 * t):
+            raise ValueError("thetas[%d] = %r: 2 * theta overflows binary64 (Trap #48)" % (i, t))
     return n, prs, ths
 
 
 def hop_circuit(norb: int, interaction_pairs: Sequence[Tuple[int, int]], nhops: int, *, cz: bool = True) -> Circuit:
     """Parametrized hop-gate sequence on norb qubits: hop r acts on interaction_pairs[r % len] with parameter r."""
-    n = _abi.check_int("norb", norb, 2, 31)
-    prs = [(int(p), int(q)) for p, q in interaction_pairs]
-    c = Circuit(n, _abi.check_int("nhops", nhops, 0, 1 << 20))
+    n = _int("norb", norb, 2, 31)
+    prs = _pairs("interaction_pairs", interaction_pairs, n)
+    nhops = _int("nhops", nhops, 0, 1 << 20)
+    if not isinstance(cz, bool):
+        raise TypeError("cz must be a bool, got %r" % type(cz).__name__)
+    c = Circuit(n, nhops)
     for r in range(nhops):
         p, q = prs[r % len(prs)]
         if cz:
@@ -186,7 +225,7 @@ def from_ffsim_hop_operator(hop_op, *, hop_variant: str = "hop") -> Tuple[Circui
 def _occ_mask(name: str, occ, n_modes: int) -> int:
     m = 0
     for i, p in enumerate(occ):
-        p = _abi.check_int("%s[%d]" % (name, i), int(p), 0, n_modes - 1)
+        p = _int("%s[%d]" % (name, i), p, 0, n_modes - 1)
         if m >> p & 1:
             raise ValueError("%s lists mode %d twice" % (name, p))
         m |= 1 << p
@@ -198,7 +237,7 @@ def occupations_to_bitstrings(reference_occupations, n_modes: int) -> Tuple[List
     closed-shell occupation list (both sectors) or an (occ_alpha, occ_beta) pair. bitstrings_B is None when every
     beta string equals its alpha string; otherwise pass it with spin_symmetric = 0 (H3). Absorbing the beta strings
     into circuit_B as V X^c is exact only for a constant XOR offset c (see xor_offset)."""
-    n = _abi.check_int("n_modes", n_modes, 1, 31)
+    n = _int("n_modes", n_modes, 1, 31)
     A, B = [], []
     for k, ref in enumerate(reference_occupations):
         ref = list(ref)
@@ -213,7 +252,11 @@ def occupations_to_bitstrings(reference_occupations, n_modes: int) -> Tuple[List
 
 def xor_offset(bitstrings_A: Sequence[int], bitstrings_B: Sequence[int]) -> Optional[int]:
     """The constant c with b_B = b_A ^ c for every n, or None when the offset depends on n (then V X^c is not exact)."""
-    offs = {int(a) ^ int(b) for a, b in zip(bitstrings_A, bitstrings_B)}
+    A, B = list(bitstrings_A), list(bitstrings_B)
+    if not A or len(A) != len(B):
+        raise ValueError("xor_offset needs two non-empty bitstring lists of equal length, got %d and %d" % (len(A), len(B)))
+    offs = {_int("bitstrings_A[%d]" % i, a, 0, (1 << 62) - 1) ^ _int("bitstrings_B[%d]" % i, b, 0, (1 << 62) - 1)
+            for i, (a, b) in enumerate(zip(A, B))}
     return offs.pop() if len(offs) == 1 else None
 
 
@@ -237,25 +280,37 @@ def compile_forged_subcircuits(circuit_A, bitstrings_A: Sequence[int], compiler_
     from . import cut  # deferred: keeps this module importable against a pre-r027a libhyq
     from .backends import Compiler
     from .hardware import Hardware
-    comp = None
+    comp, owned = None, False
     if isinstance(compiler_or_hw, Compiler):
         if compile_opts:
             raise ValueError("compile options apply only when a Hardware is given")
         comp = compiler_or_hw
     elif isinstance(compiler_or_hw, Hardware):
-        comp = Compiler(compiler_or_hw, **compile_opts)
+        comp, owned = Compiler(compiler_or_hw, **compile_opts), True
     elif compiler_or_hw is not None:
         raise TypeError("compiler_or_hw must be None, a hyq.Compiler or a hyq.Hardware")
-    N = int(getattr(circuit_A, "nqubits", 0) or circuit_A.ptr.contents.nqubits)
-    bits = [_abi.check_int("bitstrings_A[%d]" % i, b, 0, (1 << N) - 1) for i, b in enumerate(bitstrings_A)]
-    ph = [_abi.check_int("phases[%d]" % i, p, 0, 3) for i, p in enumerate(phases)]
-    jobs = [(b, b, 0) for b in bits] + [(bits[n], bits[m], p) for n in range(len(bits)) for m in range(n + 1, len(bits))
-                                         for p in ph]
     out = []
-    for bn, bm, p in jobs:
-        oc = cut.forge_prep_phi_circuit(N, bn, bm, p, circuit_A)
-        snap = comp.compile_snapshot(oc, theta=theta, include_qasm3=include_qasm3) if comp is not None else None
-        out.append(ForgedSubcircuit(bn, bm, p, oc, snap))
+    try:  # NIT-02: a compiler made here is closed here; on failure, the circuits made so far are closed too
+        N = int(getattr(circuit_A, "nqubits", 0) or circuit_A.ptr.contents.nqubits)
+        bits = [_int("bitstrings_A[%d]" % i, b, 0, (1 << N) - 1) for i, b in enumerate(bitstrings_A)]
+        ph = [_int("phases[%d]" % i, p, 0, 3) for i, p in enumerate(phases)]
+        jobs = [(b, b, 0) for b in bits] + [(bits[n], bits[m], p) for n in range(len(bits))
+                                             for m in range(n + 1, len(bits)) for p in ph]
+        for bn, bm, p in jobs:
+            oc = cut.forge_prep_phi_circuit(N, bn, bm, p, circuit_A)
+            try:
+                snap = comp.compile_snapshot(oc, theta=theta, include_qasm3=include_qasm3) if comp is not None else None
+            except BaseException:
+                oc.close()
+                raise
+            out.append(ForgedSubcircuit(bn, bm, p, oc, snap))
+    except BaseException:
+        for f in out:
+            f.circuit.close()
+        raise
+    finally:
+        if owned:
+            comp.close()
     return out
 
 

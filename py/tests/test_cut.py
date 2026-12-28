@@ -749,8 +749,10 @@ def gate_tools():
     widths = sorted({s.nqubits for s in tap.circuits})
     check(widths and max(widths) <= plan.max_exec_qubits, "CircuitTap widths %s <= max_exec_qubits %d" % (widths, plan.max_exec_qubits))
     sub = plan.subcircuit(0, 0, 1, "real")
-    txt, svg = sub.draw("text"), hyq.draw(tap.circuits[0], "svg")
-    check(isinstance(txt, str) and "q0" in txt and svg.lstrip().startswith("<"), "hyq.draw text / svg of plan.subcircuit")
+    txt, svg = sub.draw("text"), hyq.draw(sub.to_circuit().snapshot(), "svg")
+    svg2 = hyq.draw(tap.circuits[0], "svg")
+    check(isinstance(txt, str) and "q0" in txt and svg.lstrip().startswith("<") and svg2.lstrip().startswith("<"),
+          "sub.draw('text'), hyq.draw(sub.to_circuit().snapshot(), 'svg') and hyq.draw(tap snapshot)")
     print("  block 0 sub-circuit, branch pair (0, 1), REAL part:")
     print("\n".join("    " + ln for ln in txt.splitlines()))
     tap.close()
@@ -854,8 +856,8 @@ def gate_ffsim_mock():
     check(isinstance(raises(ValueError, cf.blocked_jw_from_fermion_tensors, [[1.0, 0.0], [0.0]], [[[[0.0]]]]), ValueError),
           "ragged tensors refused")
     check(isinstance(raises(ValueError, cf.blocked_jw_from_fermion_tensors, [[True]], [[[[0.0]]]]), ValueError), "bool entries refused")
-    check(isinstance(raises(ValueError, cf.blocked_jw_from_fermion_tensors, [[0.0, 1j], [-1j, 0.0]],
-                            [[[[0.0] * 2] * 2] * 2] * 2), (ValueError, TypeError)) or True, "complex input")
+    check(isinstance(raises((ValueError, TypeError), cf.blocked_jw_from_fermion_tensors, [[0.0, 1j], [-1j, 0.0]],
+                            [[[[0.0] * 2] * 2] * 2] * 2), (ValueError, TypeError)), "complex input refused")
     check(isinstance(raises(ValueError, cf.blocked_jw_from_fermion_tensors, [[0.0, 1.0], [0.0, 0.0]],
                             [[[[0.0] * 2] * 2] * 2] * 2), ValueError), "non-Hermitian h refused (imaginary Pauli weight)")
     check(isinstance(raises(ValueError, cf.occupations_to_bitstrings, [[0, 0]], 3), ValueError), "duplicate occupation refused")
@@ -1029,10 +1031,154 @@ def gate_validation():
     ref.close()
 
 
+def gate_audit():
+    """Regressions for the r027b 03_polemos findings (BLOCKER-01..03, MEDIUM-01..05, NIT-01..03)."""
+    import tempfile
+    import hyq.providers as hp
+    from hyq.optimizers import Adam
+    ref = RefStatevector(1)
+    c, qb, terms, th = rand_case(random.Random(5), 2, 2)
+    O = Observable(terms)
+    plan = cut.CutPlan(c, 2, qb)
+    n = plan.nparams
+    # BLOCKER-01: the optimizer dimension must equal the parameter count (C cannot see it)
+    for bad in (n - 1, n + 7):
+        check(isinstance(raises(ValueError, cut.CutVQE, plan, O, COBYLA([0.1] * bad)), ValueError),
+              "CutVQE opt.n %d != nparams %d refused" % (bad, n))
+    check(isinstance(raises(TypeError, cut.CutVQE, plan, O, Adam([0.1] * n)), TypeError), "CutVQE GradOpt -> TypeError")
+    r = hyq.run(cut.CutVQE(plan, O, COBYLA(list(th), max_evals=20)), ref)
+    check(math.isfinite(r.values[0]) and len(r.values) == 1 + n, "CutVQE with opt.n == nparams runs")
+    U = cut.forge_hop_ansatz(4, 3)
+    H8 = cf.blocked_jw_from_fermion_tensors(*tensors(), E_CORE)
+    for kw, need in (({}, 9), ({"spin_symmetric": 0}, 18), ({"circuit_B": cut.forge_hop_ansatz(4, 1), "spin_symmetric": 0}, 12)):
+        for bad in (need - 9 if need > 9 else 8, need + 5):
+            check(isinstance(raises(ValueError, cut.ForgedVQE, U, REFS, H8, COBYLA([0.1] * bad), **kw), ValueError),
+                  "ForgedVQE %s opt.n %d != %d refused" % (sorted(kw), bad, need))
+        a = cut.ForgedVQE(U, REFS, H8, COBYLA([0.1] * need, max_evals=5), **kw)
+        check(math.isfinite(hyq.run(a, ref).values[0]), "ForgedVQE %s opt.n %d runs" % (sorted(kw), need))
+    # BLOCKER-02: retain rollback, inner close propagates, shared cloud state shares a lane
+    live, dead = RefStatevector(2), RefStatevector(3)
+    dead.close()
+    check(isinstance(raises(ValueError, cut.ParallelMultiQpuBackend, [live, dead]), ValueError) and live._borrowers == 0,
+          "[live, closed] init fails and releases live (borrowers %d)" % live._borrowers)
+    live.close()
+    check(live._raw is None, "live backend actually destroyed after the failed init")
+    b0, b1 = RefStatevector(2), RefStatevector(3)
+    pm = cut.ParallelMultiQpuBackend([b0, b1], max_qubits=[2, 6])
+    b0.close()
+    e = raises(ValueError, cut.cut_eval_observable, plan, O, th, pm)
+    check(isinstance(e, ValueError) and "closed" in str(e), "closing an inner backend makes the parallel mux unusable")
+    pm.close()
+    check(b0._raw is None, "closed inner backend destroyed once the parallel mux is closed")
+    b1.close()
+    sim = RefStatevector(4)
+    g1 = hp.get_provider("mock", sim_backend=sim, mitigation_owner="hyq", sleep_fn=lambda s_: None)
+    g2 = hp.get_provider("mock", sim_backend=sim, mitigation_owner="hyq", sleep_fn=lambda s_: None)
+    g3 = hp.get_provider("mock", sim_backend=RefStatevector(5), mitigation_owner="hyq", sleep_fn=lambda s_: None)
+    pm = cut.ParallelMultiQpuBackend([g1, g2, g3])
+    check(pm.lanes[0] == pm.lanes[1] != pm.lanes[2], "adapters sharing a transport simulator share a lane %r" % pm.lanes)
+    pm.close()
+    hw = hyq.Hardware.from_json(OURENSE) if OURENSE.exists() else None
+    if hw is not None:
+        with hyq.Compiler(hw) as comp:
+            k1 = hp.get_provider("mock", sim_backend=RefStatevector(6), mitigation_owner="hyq", compiler=comp,
+                                 sleep_fn=lambda s_: None)
+            k2 = hp.get_provider("mock", sim_backend=RefStatevector(7), mitigation_owner="hyq", compiler=comp,
+                                 sleep_fn=lambda s_: None)
+            pm = cut.ParallelMultiQpuBackend([k1, k2])
+            check(pm.lanes[0] == pm.lanes[1], "adapters sharing a Compiler share a lane %r" % pm.lanes)
+            pm.close()
+            k1.close()
+            k2.close()
+    # BLOCKER-03: SQLite WAL JobManifest-backed adapters (thread-bound connections) and crash-safe resume
+    exact_v = cut.cut_eval_observable(plan, O, th, ref).value
+    with tempfile.TemporaryDirectory() as td:
+        def adapters():
+            m1, m2 = hp.JobManifest(os.path.join(td, "q1.sqlite")), hp.JobManifest(os.path.join(td, "q2.sqlite"))
+            a1 = hp.get_provider("mock", sim_backend=RefStatevector(8), mitigation_owner="hyq", manifest=m1,
+                                 sleep_fn=lambda s_: None)
+            a2 = hp.get_provider("mock", sim_backend=RefStatevector(9), mitigation_owner="hyq", manifest=m2,
+                                 sleep_fn=lambda s_: None)
+            return m1, m2, a1, a2
+        m1, m2, a1, a2 = adapters()
+        free = RefStatevector(10)
+        pm = cut.ParallelMultiQpuBackend([a1, a2, free])
+        r1 = cut.cut_eval_observable(plan, O, th, pm, shots_per_group=4000, seed=3)
+        sig = abs(r1.value - exact_v) / math.sqrt(r1.variance)
+        n1, n2 = len(m1), len(m2)
+        check(sig <= 4.5 and n1 > 0 and n2 > 0, "ParallelMultiQpuBackend over 2 SQLite-manifest adapters: %.2f sigma, "
+              "%d + %d jobs recorded" % (sig, n1, n2))
+        pm.close()
+        for x in (a1, a2, m1, m2):
+            x.close()
+        m1, m2, a1, a2 = adapters()  # a restarted process: same manifests, same request -> stored payloads
+        pm = cut.ParallelMultiQpuBackend([a1, a2, free])
+        r2 = cut.cut_eval_observable(plan, O, th, pm, shots_per_group=4000, seed=3)
+        check(r2.value == r1.value and (len(m1), len(m2)) == (n1, n2),
+              "resume from the SQLite manifests: identical value, 0 new jobs (%d + %d)" % (len(m1), len(m2)))
+        pm.close()
+        for x in (a1, a2, m1, m2, free):
+            x.close()
+    # MEDIUM-01: cut_ffsim Trap #47 / #48 validation
+    NS = types.SimpleNamespace
+    bad_ops = [NS(norb=3, interaction_pairs=[(False, True)], thetas=[0.1]), NS(norb=3, interaction_pairs=[(0, 1)], thetas=[True]),
+               NS(norb=2.9, interaction_pairs=[(0, 1)], thetas=[0.1]), NS(norb=3, interaction_pairs=[(0, 1.9)], thetas=[0.1]),
+               NS(norb=3, interaction_pairs=[(0, 1)], thetas=["0.25"])]
+    for op in bad_ops:
+        check(isinstance(raises((TypeError, ValueError), cf.from_ffsim_hop_operator, op), (TypeError, ValueError)),
+              "hop operator %r refused" % (op,))
+    for args, kw in ((([[False, True]], 3), {}), (([[0.9, 1.9]], 3), {})):
+        check(isinstance(raises((TypeError, ValueError), cf.occupations_to_bitstrings, *args, **kw), (TypeError, ValueError)),
+              "occupations %r refused" % (args,))
+    for args, kw in (((3, [(0, 0)], 1), {"cz": False}), ((3, [(False, True)], 1), {}), ((3, [], 1), {}),
+                     ((3, [(0, 1)], 1), {"cz": 1})):
+        check(isinstance(raises((TypeError, ValueError), cf.hop_circuit, *args, **kw), (TypeError, ValueError)),
+              "hop_circuit %r %r refused" % (args, kw))
+    for A, B in (([1], [3, 999]), ([False], [True]), ([], []), ([-1], [1])):
+        check(isinstance(raises((TypeError, ValueError), cf.xor_offset, A, B), (TypeError, ValueError)),
+              "xor_offset %r %r refused" % (A, B))
+    h1, g2 = tensors()
+    for kw in ({"core_energy": float("nan")}, {"core_energy": float("inf")}, {"tol": float("nan")}, {"tol": -1.0},
+               {"core_energy": True}):
+        check(isinstance(raises((TypeError, ValueError), cf.blocked_jw_from_fermion_tensors, h1, g2, **kw),
+                         (TypeError, ValueError)), "blocked JW %r refused" % kw)
+    # MEDIUM-02..04
+    for v in (False, True, 0, 1):
+        a = cut.CutBlockVQE(plan, O, list(th), polish_true_cost=v, max_sweeps=1)
+        check(math.isfinite(hyq.run(a, ref).values[0]), "CutBlockVQE polish_true_cost=%r" % (v,))
+    check(isinstance(raises(ValueError, cut.CutBlockVQE, plan, O, list(th), polish_true_cost=2), ValueError),
+          "polish_true_cost=2 refused")
+    check(isinstance(raises(ValueError, cut.cut_eval_observable, plan, O, th, ref, custom_pairs=[(0, 0)]), ValueError),
+          "custom_pairs without model='spm_custom' refused")
+    check(isinstance(raises(ValueError, cut.cut_eval_observable, plan, O, th, ref, model="spm_custom"), ValueError),
+          "model='spm_custom' without custom_pairs refused")
+    for pol in (999, -5, 0):
+        check(isinstance(raises(ValueError, cut.ParallelMultiQpuBackend, [ref], policy=pol), ValueError),
+              "ParallelMultiQpuBackend policy %d refused" % pol)
+        check(isinstance(raises(ValueError, cut.MuxBackend, [ref], policy=pol), ValueError), "MuxBackend policy %d refused" % pol)
+    # NIT-03: partial spend precedes a long inner error text
+    class Loud:
+        def __init__(self):
+            def ex(req):
+                raise HyqError(_abi.HYQ_E_BACKEND, "x" * 700)
+            self.be = PythonQpuBackend(ex, max_retries=0)
+    ok_be, loud = RefStatevector(11), Loud()
+    pm = cut.ParallelMultiQpuBackend([ok_be, loud.be])
+    e = raises(HyqError, cut.cut_eval_observable, plan, O, th, pm)
+    msg = str(e)
+    check(isinstance(e, HyqError) and msg.find("partial spend") >= 0 and msg.find("partial spend") < msg.find("xxx"),
+          "partial spend reported before the inner error text")
+    pm.close()
+    ok_be.close()
+    loud.be.close()
+    plan.close()
+    ref.close()
+
+
 def main() -> int:
     t0 = time.time()
     for g in (gate_layout, gate_track_b, gate_track_a, gate_bitwise, gate_mux, gate_tools, gate_ffsim_mock,
-              gate_ffsim_real, gate_validation):
+              gate_ffsim_real, gate_validation, gate_audit):
         t = time.time()
         g()
         print("[%s] %.1f s" % (g.__name__, time.time() - t))

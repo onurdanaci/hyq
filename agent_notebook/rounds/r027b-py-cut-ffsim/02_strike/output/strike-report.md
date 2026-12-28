@@ -6,10 +6,10 @@ Strike agent: `claude-opus-hitman`. C base: the r027a strike v2 (`619c345`, Carb
 
 | File | Lines | What |
 |---|---|---|
-| `py/hyq/cut.py` | 953 | Stdlib `ctypes` wrappers for all 22 `cut.h` exports. `HAVE_CUT_SYMBOLS` probe and `_layout_check()` (7 struct sizes 72/80/48/80/88/104/72 B plus every `offsetof`). `CutPlan` is a `Handle` with `close()`/`with`. Also `CutVQE`, `CutBlockVQE`, `ForgedVQE`, `cut_eval_*`, `cut_check_trace_psd`, `forge_*`, `MuxBackend` (wraps the C mux) and `ParallelMultiQpuBackend` (Python threads). |
-| `py/hyq/cut_ffsim.py` | 243 | Optional adapter with no import-time dependencies: `blocked_jw_from_fermion_tensors`, `hop_circuit`, `from_ffsim_hop_operator` (duck-typed, never imports ffsim), `occupations_to_bitstrings`, `xor_offset` (the H3 constant-XOR-offset caveat) and `compile_forged_subcircuits`. |
+| `py/hyq/cut.py` | 1007 (953 at `3acce0f`) | Stdlib `ctypes` wrappers for all 22 `cut.h` exports. `HAVE_CUT_SYMBOLS` probe and `_layout_check()` (7 struct sizes 72/80/48/80/88/104/72 B plus every `offsetof`). `CutPlan` is a `Handle` with `close()`/`with`. Also `CutVQE`, `CutBlockVQE`, `ForgedVQE`, `cut_eval_*`, `cut_check_trace_psd`, `forge_*`, `MuxBackend` (wraps the C mux) and `ParallelMultiQpuBackend` (Python threads). |
+| `py/hyq/cut_ffsim.py` | 318 (263 at `3acce0f`; the first report said 243, which was wrong) | Optional adapter with no import-time dependencies: `blocked_jw_from_fermion_tensors`, `hop_circuit`, `from_ffsim_hop_operator` (duck-typed, never imports ffsim), `occupations_to_bitstrings`, `xor_offset` (the H3 constant-XOR-offset caveat) and `compile_forged_subcircuits`. |
 | `py/hyq/__init__.py` | +20 | Re-exports the `cut` names. Module `__getattr__` loads `hyq.cut_ffsim` lazily; it is not in `__all__`, so `import hyq` stays stdlib-only. |
-| `py/tests/test_cut.py` | ~1045 | Nine gates (section 2): 292 checks without ffsim, 303 with it. |
+| `py/tests/test_cut.py` | 1190 (1044 at `3acce0f`) | Ten gates: the nine in section 2 plus `gate_audit` (section 7). 347 checks without ffsim, 358 with it (292 / 303 at `3acce0f`). |
 
 ## 2. Gates (measured on Air; the fleet repeats them in section 5)
 
@@ -68,3 +68,32 @@ The first fleet attempt (`runs/20261228T1701*-py-cut-*`, fail) broke at `polemos
 - ffsim builds other than 0.0.80 and 0.0.87.
 - `ParallelMultiQpuBackend` with backends hidden inside Python closures (the section 3 limit).
 - Sanitizers on the Python layer itself. The C library under it was ASan/LSan/UBSan-clean in r027a v2.
+
+## 7. Re-strike 1: answers to Carbon's 03_polemos fail (3 blockers, 5 medium, 3 nits)
+
+Every finding was reproduced. The new `gate_audit` (`py/tests/test_cut.py`) fails 14 checks on the audited `3acce0f` Python files, and its SQLite step crashes with the reported `ProgrammingError`. On the fixed files it fails none. The C library, `_abi.py` and the other frozen trees are unchanged.
+
+| Finding | Fix | Regression in `gate_audit` |
+|---|---|---|
+| BLOCKER-01: `CutVQE` / `ForgedVQE` did not check `opt.n`, so C over-read `ask()` and overflowed `best()` (Trap #38) | `_opt(opt, nparams, what)` requires a `HyqOpt` (SPSA, CMAES, COBYLA) and `opt.n == nparams`. A `GradOpt` gives TypeError. `CutVQE` needs `plan.nparams`. `ForgedVQE` needs `npA + (0 if spin_symmetric == 1 else npB)`, where npB is `circuit_B`'s count or npA, mirroring `forge.c:1151`. | Both mismatch directions refused for `CutVQE` and for the 3 forging layouts (9, 18, 12 parameters), with matched sizes running. `GradOpt` gives TypeError. On laptop-01 the whole suite also runs against a GCC ASan+UBSan `libhyq` ([run](../../../../../runs/20261228T181706Z-laptop-01-py-cut-gcc-asan-so/summary.md)): 347 / 358 checks, 0 failures, 0 sanitizer reports. |
+| BLOCKER-02: retain leak on a failed init; inner `close()` bypassed; cloud adapter state missing from the lanes | Inner backends are retained in `try/except` with rollback (the `CircuitTap` pattern), and then `self._deps = tuple(bs)`, so `Handle._check_usable` and `_destroy_now` cover them; the bespoke `_retained` path is gone. `_execute` checks every inner backend before anything runs. `_closure` also walks `compiler`, `manifest`, `transport` and `transport.sim`, and keys a manifest by `realpath` of its file. | `[live, closed]`: ValueError, live borrowers back to 0, and live is really destroyed on close. Closing `b0` makes the parallel mux raise "closed". Adapters sharing a transport simulator or a `Compiler` share a lane. |
+| BLOCKER-03: SQLite WAL `JobManifest` adapters crashed in worker threads | Any lane whose dependency graph holds an open `sqlite3` manifest (`_db`) runs on the calling thread, still overlapping the worker lanes. sqlite3 connections are bound to the thread that opened them. | Two adapters with separate SQLite manifests plus one free simulator: value within 4.5σ, jobs recorded in both. A restarted process (fresh adapters on the same files, same request) returns the identical value with 0 new jobs (crash-safe resume). |
+| MEDIUM-01: `cut_ffsim` coerced with `int()`/`float()` (Trap #47) and swallowed NaN | New `_int` (bool refused, `operator.index`, range), `_real` (bool/str/bytes refused, finite) and `_pairs` (pair shape, range, p ≠ q, non-empty). Used in `_hop_pairs`, `hop_circuit` (also `cz` must be bool), `_occ_mask`, `occupations_to_bitstrings` and `xor_offset` (non-empty, equal lengths, non-negative ints). `core_energy` must be finite; `tol` finite and ≥ 0. | All 10 of Carbon's reproducers, plus `tol < 0`, `core_energy=True`, `cz=1` and `xor_offset([-1], [1])`. |
+| MEDIUM-02: `polish_true_cost` rejected bools | Passed as a switch. | False/True/0/1 run; 2 refused. |
+| MEDIUM-03: `custom_pairs` silently ignored unless `model='spm_custom'` | Both mismatches give ValueError. | Both directions. |
+| MEDIUM-04: bogus integer `policy` accepted by the Python mux | `_enum` accepts only the header constants, for every enum. `policy=0`, which C maps to the default, is refused in Python too; use the name. | 999, −5 and 0 refused by both muxes. |
+| MEDIUM-05: `hyq.draw(OwnedCircuit)` advertised but `TypeError` | Docstring now says `sub.draw("text")`. `hyq.draw` takes `sub.to_circuit().snapshot()`; `py/hyq/draw.py` is outside this round's scope. | The test draws `plan.subcircuit` through both routes, renamed honestly. |
+| NIT-01: tautological `or True` | Removed; `raises((ValueError, TypeError), ...)`. | Itself. |
+| NIT-02: temporary `Compiler` and circuits left to GC | `compile_forged_subcircuits` closes the compiler it created in `finally`, and on failure closes every circuit made so far. | The existing compile gate still passes, including snapshots read after return. |
+| NIT-03: wrong line count; partial-spend text could be truncated | §1 counts corrected. The Python mux error now reads "N inner backend(s) completed; partial spend ...; inner error: ...", the C `mux_run` order. | A 700-byte inner error: "partial spend" appears before it. |
+
+**Scope disclosure (BLOCKER-03).** Running SQLite-manifest lanes on the calling thread removes the crash and keeps crash-safe resume. Two SQLite-manifest adapters then submit one after the other, not concurrently. Truly concurrent submission needs `JobManifest` to open with `check_same_thread=False` behind a per-manifest lock. That is in `py/hyq/providers/manifest.py`, outside r027b's writable scope (Carbon's note asks for the same scope decision). I did not touch it. If Neon or Carbon grant the scope in 04_aufhebung, the change is small and the lane rule here can then drop the calling-thread case.
+
+**Re-strike runs** (the fleet script is unchanged: all 14 existing py suites, qising-py, examples, acceptance, and test_cut with and without ffsim):
+
+| Run | Result |
+|---|---|
+| [laptop-02 v3](../../../../../runs/20261228T181241Z-laptop-02-py-cut-appleclang-v3/step-results.md) (Apple clang, no ffsim) | all steps pass; test_cut 347/0 |
+| [Air v3](../../../../../runs/20261228T181241Z-local-py-cut-air-ffsim-v3/step-results.md) (Apple clang, ffsim 0.0.87) | all steps pass; test_cut 347/0, under ffsim 358/0 |
+| [laptop-01 GCC ASan+UBSan libhyq](../../../../../runs/20261228T181706Z-laptop-01-py-cut-gcc-asan-so/summary.md) | test_cut 347/0, under ffsim 0.0.80 358/0, 0 sanitizer reports |
+| [laptop-01 v3](../../../../../runs/20261228T184512Z-laptop-01-py-cut-gcc-gpu-ffsim-v3/step-results.md) (gcc 11.4, RTX 3050 Ti, ffsim 0.0.80) | 22/22 steps pass: GPU suite 83/0, `gpu_available True`, examples (incl. r027c on the re-struck Python, GPU parity <= 4.3e-14), acceptance 124/0, test_cut 347/0, under ffsim 358/0 |
