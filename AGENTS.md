@@ -9,6 +9,7 @@ Standalone C/C++ quantum compilation, AOT channel-fused simulation, optimization
 | `include/hyq/` | [Frozen C99 ABI headers](include/hyq/CONTEXT.md) (`core.h`, `device.h`, `opt.h`, `compile.h`, `sim.h`, `alg.h`) |
 | `include/qising/` `ising/` `py/qising/` | Sibling Ising / QUBO / HUBO / D-Wave track (`QISING_ABI = 1`, zero `hyq` coupling; `r024a`–`r024e`) |
 | `core/` `compile/` `sim/` `opt/` `alg/` `cal/` `py/` | Linkable libraries; each has its own `CONTEXT.md`, `src/`, and `tests/` |
+| `INSTALL.md` `manual/` | [Cross-platform install](INSTALL.md) & [cozy onboarding manual](manual/TOC.md) (`00`–`08`, `stub` until `r028c`/`r028d`) |
 | `glossary/` `wiki/` | [ICM Glossary](glossary/CONTEXT.md) & [undergrad pedagogical Wiki](wiki/CONTEXT.md) (Ch. `01`–`15`, incl. verified `jupyter_tutorials/` `4.1`–`4.17`) |
 | `agent_notebook/` | [Polemos rounds & header proposals](agent_notebook/CONTEXT.md) (`01_brief` .. `04_aufhebung`) |
 | `map/` | [ICM System Map](map/AGENTS.md): C types (`objects/`), flows (`processes/`), blast radius (`effects/`) |
