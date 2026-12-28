@@ -1,4 +1,24 @@
-# r027d 03_polemos audit: wiki/15, glossary, hyq-cut map card and Tutorial 4.17
+# r027d 03_polemos re-audit 1: Helium re-strike `ae33e44`
+
+- **Auditor:** `claude-opus-hitman`. Cold re-check of the 5 changed files only. Scope: `map/objects/abi/hyq-cut.md`, the notebook, two lines of wiki/15, and the strike report and check.
+- **Verdict:** **pass, 0 blockers, 0 medium, 0 nits.** All 5 findings from the first audit (`0ab7519`, 0B/2M/3N) are closed, and no new finding was introduced.
+
+| Finding | Re-check | Status |
+|---|---|---|
+| MEDIUM-01: 42 wrong `cut.h` citations | Same mechanical checker, over all 133 citations. All 16 ranges now bracket exactly from `enum {` or `typedef struct {` to `};` or `} name;`; for example, `hyq_forge_options` is `cut.h:125..139`. 101 single citations: each cited line contains its symbol. The one exception is the PSD shot-mode floor, which points correctly at the `sig >= 1e-12 * mx` statement (`cut.c:1403`). | Closed |
+| MEDIUM-02: frozen G7 literal shown as live, and a check that cannot fail | <ul><li>The quick check now uses ⟨Z₀⟩ = cos(0.3), which depends on the amplitude; it is asserted against both the exact value and the CPU.</li><li>On a GPU host, Cell 19 also compares the W1 forged energy on `GpuNoiselessSim` against the CPU (≤ 1e-11).</li><li>The table is renamed `RECORDED_LAPTOP01_G7`, links its `runs/` source, and its figure and summary are labeled "Recorded". No assertion reads it any more; Cell 20 asserts only live quantities, plus `live_gpu_ok` under `USE_GPU`.</li><li>The markdown no longer says the cell re-runs the full parity automatically.</li></ul>Live on laptop-01 with `HYQ_USE_GPU=1` ([run record](../../../../../runs/20261228T210552Z-laptop-01-tutorial-4-17-gpu-exec-reaudit1/summary.md), 27.2 s): ⟨Z₀⟩ CPU = GPU = cos(0.3), \|cpu − gpu\| = 0.0; W1 forged −74.9941207707 on both, \|cpu − gpu\| = 0.0; 208/208 handles; all assertions pass. | Closed |
+| NIT-01: `decode_flags` unused | It now prints `EXACT\|NOISELESS \| circuits=9, shots=0` for the exact W1 forged result. For the G6 rows it prints `MITIGATED\|NOISY_JACOBI_BIAS` (forged ReadoutFix(4): Jacobi on a shot-sampled matrix, so the bias disclosure flag is set, as it should be) and `MITIGATED` (both cut rows), each with circuits, shots and seconds. | Closed |
+| NIT-02: W2 label and rounding | The notebook and wiki/15 both say "fidelity of the best-cost random draw (0.1919)" and 5.09× (0.977535 / 0.191902 = 5.0939). | Closed |
+| NIT-03: "variance" | wiki/15 §2.6 now says "shots". The "in progress" status lines stay until 04_aufhebung, which is the right time to change them. | Closed |
+
+**Re-execution.**
+- **Air:** `jupyter nbconvert --execute` of the committed notebook runs with 0 errors and 0 stderr, and 204/204 handles close. Text output is identical to the committed outputs apart from wall-clock seconds and the saved-figure count (`T417_FIG_DIR` unset).
+- **laptop-01** (`HYQ_USE_GPU=1`): as in the table above.
+- **Repo checks:** `check_boundaries.py` pass; `links.py` 0 broken.
+
+---
+
+# (history) r027d 03_polemos audit 1: wiki/15, glossary, hyq-cut map card and Tutorial 4.17
 
 - **Auditor:** `claude-opus-hitman` (reciprocal cross-vendor audit of Helium's strike). Cold context: no builder transcript, no `_shared/blueprint.md`.
 - **Audited commits:** `73dbd4b` (Wave 1) and `bb71a8c` (Wave 2).
