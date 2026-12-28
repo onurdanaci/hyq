@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T170504Z-laptop-01-py-cut-gcc-gpu-ffsim-v2",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r027b-py-cut-ffsim",
+  "commit": "619c345",
+  "exit_code": 0,
+  "elapsed_seconds": 387.907,
+  "command": "set -o pipefail; LOGDIR=/tmp FFPY=$HOME/hyq_work/ffvenv/bin/python sh $HOME/hyq_work/r027b_run.sh $HOME/hyq_work/qiskit_scaluq_c 1"
+}

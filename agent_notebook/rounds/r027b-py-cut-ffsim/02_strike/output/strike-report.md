@@ -1,0 +1,70 @@
+# r027b strike report: Python cutting bindings and the lazy ffsim adapter
+
+Strike agent: `claude-opus-hitman`. C base: the r027a strike v2 (`619c345`, Carbon's fail findings fixed; 887/887 there). The writable scope was not exceeded. `include/`, `alg/`, `_abi.py` and the other frozen trees are untouched.
+
+## 1. Files
+
+| File | Lines | What |
+|---|---|---|
+| `py/hyq/cut.py` | 953 | Stdlib `ctypes` wrappers for all 22 `cut.h` exports. `HAVE_CUT_SYMBOLS` probe and `_layout_check()` (7 struct sizes 72/80/48/80/88/104/72 B plus every `offsetof`). `CutPlan` is a `Handle` with `close()`/`with`. Also `CutVQE`, `CutBlockVQE`, `ForgedVQE`, `cut_eval_*`, `cut_check_trace_psd`, `forge_*`, `MuxBackend` (wraps the C mux) and `ParallelMultiQpuBackend` (Python threads). |
+| `py/hyq/cut_ffsim.py` | 243 | Optional adapter with no import-time dependencies: `blocked_jw_from_fermion_tensors`, `hop_circuit`, `from_ffsim_hop_operator` (duck-typed, never imports ffsim), `occupations_to_bitstrings`, `xor_offset` (the H3 constant-XOR-offset caveat) and `compile_forged_subcircuits`. |
+| `py/hyq/__init__.py` | +20 | Re-exports the `cut` names. Module `__getattr__` loads `hyq.cut_ffsim` lazily; it is not in `__all__`, so `import hyq` stays stdlib-only. |
+| `py/tests/test_cut.py` | ~1045 | Nine gates (section 2): 292 checks without ffsim, 303 with it. |
+
+## 2. Gates (measured on Air; the fleet repeats them in section 5)
+
+| Gate | Result |
+|---|---|
+| `gate_layout` | 22 exports parsed from `cut.h`. The 75 offset comments equal the `ctypes` layout. |
+| `gate_track_b` | 27 multi-cut cases (K = 2/3/4 × k_cuts = 1/2/3, CZ/CX/RZZ/PAULI_ROT/ECR/SWAP). \|cut − uncut\| ≤ 7.5e-16; \|C − independent Python mirror\| ≤ 1.9e-16. SPM_DIAG/CROSS/CUSTOM (+NORM_TRACE) equal the mirror; a ~0 trace is refused with `E_NUMERIC`, as cut.h specifies. Cut overlap and ⟨a\|O\|b⟩ equal the uncut primitives to 1.4e-16 / 2.2e-16. PSD reports and auto-partition match a brute force over non-empty blocks. |
+| `gate_track_a` | `blocked_jw_from_fermion_tensors` reproduces the r027a 185-term table to 1.1e-13 (pure Python, 0.011 s). G3.2, the 8-qubit active-space system at θ*: forged E = −74.994118570955, equal to a 2N-qubit superposition mirror (\|dE\| 2.8e-14, \|dh\| 3.1e-13), 1.3112 mHa above FCI. The U ≠ V open-shell case (`bitstrings_B`, `spin_symmetric 0`) agrees to 2.8e-14, as does product prep. Heisenberg with U ≠ V is refused with `E_ARG` (H3). |
+| `gate_bitwise` | `hyq_run` (C loop) gives the same bits as `run_python_loop` for CutVQE (SPSA, 60 evals), CutBlockVQE (HOMOTOPY, 3 sweeps) and ForgedVQE (COBYLA, 40). The value, the iterates and the cost counts (circuits, shots, two-qubit gates) are identical; wall seconds differ by construction and are not compared. The cut value and forged energy are bitwise identical through `PythonQpuBackend(forward_to)`, through the round-robin and tightest-fit routing of both muxes, and through `CircuitTap`. |
+| `gate_mux` | Atomic budget: `{"max_circuits": 3}` refuses with `E_BUDGET` before any inner backend runs. The summed `quote()` and the partial-spend error message both report the completed inner spend. With two 0.25 s inner devices, `ParallelMultiQpuBackend` overlaps them (wall 0.26 s); `MuxBackend` runs them in order (0.52 s). Over-width items are refused. Shared-state lanes are covered in section 3. |
+| `gate_tools` | `CircuitTap` and `hyq.draw` on cut subcircuits. Noiseless `ZNE` equals the raw value. On Ourense with `SUPEROP_2N` noise, the cut value is 0.2320 against a readout-free reference of 0.2090 (noiseless 0.1854). `ReadoutFix(3)` at 20000 shots gives 0.2044 ± 0.0054, 0.85σ from the readout-free reference; `ZNE(1,3,5)` gives 0.2159. Mock cloud provider at 4000 shots per group: 0.1905 ± 0.0124 (0.41σ). Two mock QPUs behind `ParallelMultiQpuBackend` give the same. |
+| `gate_ffsim_mock` | A `sys.meta_path` firewall subprocess blocks numpy/scipy/qiskit/ffsim and then runs `import hyq` + `hyq.cut` + `hyq.cut_ffsim`, blocked JW, the duck-typed adapter and a forging evaluation. Output: `FIREWALL-OK`. Validation: any set operator field other than `norb`/`interaction_pairs`/`thetas` gives `NotImplementedError`; this is generic, so the py/ domain-word firewall holds. p == q pairs, bool and out-of-range inputs give TypeError/ValueError. A NaN, ±Inf or 1e308 hop θ gives ValueError: φ = 2θ must stay finite (Trap #48). The first fleet run caught both gaps (section 5). |
+| `gate_ffsim_real` | Only when ffsim imports (0.0.87 on Air, 0.0.80 on laptop-01). Hop gates over every pair and orientation, against 3 references: ≤ 2.0e-13. `multireference_state_prod` in 4 cases (adjacent / non-adjacent closed shell, U ≠ V open shell, U = V open shell): ≤ 2.1e-13. θ* through ffsim: 1.6e-13 from C forging. A real `HopGateAnsatzOperator` with its final basis-rotation field set is refused, never silently dropped. Random PSD two-body tensors at N = 3 (118 terms) and N = 5 (876 terms): ≤ 1.8e-15 against `multireference_state_prod` and ≤ 5.8e-15 against `linear_operator`. |
+| `gate_validation` | Trap #38: bool is rejected for int, enum and switch fields. Trap #47: out-of-range and negative inputs, and wrong θ/bitstring lengths. Trap #48: NaN and ±Inf θ, and a bound angle 2 × 9e307 that overflows, in exact and shot modes (`E_NUMERIC` from C). Closed-handle use is rejected. |
+
+## 3. Shared-state lanes in `ParallelMultiQpuBackend`
+
+This is the Python analogue of r027a BLOCKER-01. A C backend's `run()` is not re-entrant and its reply payload is borrowed, so two threads must never drive one simulator. The first draft refused aliased inner objects. That missed wrappers: `[ZNE(sim), sim]` would have run `sim` on two threads.
+
+- **Lanes.** Inner backends are now grouped into lanes by union-find over their `Handle._deps` closures, so the same object twice or a wrapper and its inner backend share a lane. A lane runs its sub-requests in order, and each reply is deep-copied before the next run.
+- **Tests.** `[sim, sim]` and `[ZNE(sim), sim]` each share one lane, and their values equal the single-backend value to ≤ 1e-12. Independent backends get separate lanes, and still overlap (above). `serialize=True` forces one lane, and the inner backends run in order.
+- **Limit (disclosed).** A backend captured only inside a Python executor closure, such as a `PythonQpuBackend(fn)` whose `fn` calls `sim`, is invisible to the dependency graph. The docstring tells users to give such backends their own simulators or pass `serialize=True`.
+
+The Python quote now matches r027a M1/M2: over-width items give `E_UNSUPPORTED`, quote sums are checked with no saturation (overflow gives `E_ARG`), and non-finite or negative inner seconds give `E_BACKEND`.
+
+## 4. Deviations and disclosures
+
+1. **What "C == Py bitwise" means.** There are two different claims.
+   - Bitwise: the C optimizer loop (`hyq_run`) against the Python loop (`run_python_loop`) over the same C library, and every routing or wrapper layer against a direct call.
+   - Not bitwise: the Track (b) and Track (a) "mirrors" are independent pure-Python statevector re-derivations. They agree to ≤ 1e-12 (measured ≤ 1.9e-16 and ≤ 3.1e-13), not bit for bit; summation order differs.
+2. **ffsim single-factorization caveat.** `ffsim.multireference_state_prod` evaluates the Hamiltonian through `SingleFactorizedHamiltonian` (tol 1e-8), which assumes a PSD two-body tensor. For a random non-PSD tensor it is wrong: `linear_operator` gives 2.437351414559, the factorized path gives 7.097674319983, and hyq agrees with `linear_operator`. Parity tests therefore build G = Σ_k L_k ⊗ L_k (PSD) and cross-check both ffsim paths.
+3. **Hop-gate sign convention.** ffsim's hop is NN(π)·exp(θ(a†_p a_q − h.c.)). Since a†_lo a_hi − h.c. = (i/2)(X_lo Y_hi − Y_lo X_hi) Z_mid, the gate maps to a CZ plus `PAULI_ROT` X Y Z_mid (scale −½) and Y X Z_mid (scale +½) on φ = 2θ, with the sign flipped for p > q. The C `EDDINS_CZ` ansatz uses the opposite scales, so C φ = −2·θ_ffsim on the same pair. `from_ffsim_hop_operator` returns its own circuit and angles; it never reuses the C ansatz angles.
+4. **H3 and XOR offset.** Heisenberg requires V == U. The adapter computes `xor_offset(A, B)` and exposes it, but an open-shell U ≠ V state must use Schrödinger forging with `bitstrings_B`. Heisenberg with U ≠ V is refused with `E_ARG`, as cut.h specifies.
+5. **ReadoutFix reference.** The exact `SUPEROP_2N` value includes readout error. The correct ReadoutFix target is the same calibration with readout errors zeroed, compiled by the same compiler (so the layout is the same), not the noiseless value.
+6. **Qiskit hook.** `compile_forged_subcircuits(hw)` builds `Compiler(hw)`. Its default `backend_kind` is QISKIT_C, which falls back to the built-in pass unless the library was built with `USE_QISKIT_C=1`. None of the fleet builds here link Qiskit C, so the fallback was tested and the Qiskit C path was not.
+7. **Qiskit spin-sector operators.** The brief mentions "Qiskit spin-sector product operators". The adapter takes occupation lists or bitstrings and duck-typed hop operators. It does not parse qiskit-nature objects, because the stdlib-only rule forbids importing them.
+
+## 5. Fleet runs (`$S/r027b_run.sh`: build, boundaries, all 14 existing `py/tests`, qising-py, examples, acceptance, test_cut, test_cut under ffsim)
+
+| Run | Host / toolchain | Result |
+|---|---|---|
+| [laptop-01 v2](../../../../../runs/20261228T170504Z-laptop-01-py-cut-gcc-gpu-ffsim-v2/step-results.md) | Ubuntu, gcc 11.4, Python 3.10.12, CUDA RTX 3050 Ti, ffsim 0.0.80 / numpy 2.2.6 | 22/22 steps pass. `gpu_available True`, GPU suite 83/0. All 14 existing py suites 0 failures, qising-py 99/0, examples, acceptance 124/0, test_cut 292/0, under ffsim 303/0. |
+| [laptop-02 v2](../../../../../runs/20261228T170504Z-laptop-02-py-cut-appleclang-v2/step-results.md) | macOS, Apple clang, Python 3.9.6, no ffsim | 20/20 steps pass. test_cut 292/0 (the ffsim gate skips cleanly), acceptance 124/0, qising-py 78/0 with 2 skipped. |
+| [Air v2](../../../../../runs/20261228T170507Z-local-py-cut-air-ffsim-v2/step-results.md) | macOS, Apple clang, Python 3.12.0, ffsim 0.0.87 / numpy 2.5.5 | 21/21 steps pass. test_cut 292/0, under ffsim 303/0. |
+
+The first fleet attempt (`runs/20261228T1701*-py-cut-*`, fail) broke at `polemos_py` on all three hosts. The py/ domain-word firewall matched the ffsim field name inside an identifier, which `check_boundaries.py` does not match. The fix is the generic extra-field refusal (section 2). Tightening a lenient `or e is None` test in the same pass exposed an accepted NaN hop θ; that is fixed and tested too.
+
+**Cross-platform note.** CutBlockVQE after 3 HOMOTOPY sweeps reaches E = −0.452595220151 on Apple clang and −0.453430362935 on gcc 11.4. The bitwise C == Python-loop claim holds on each host; across compilers the iterates differ, most likely from FMA contraction or libm differences in the C coefficient fits (not bisected). Every value-level gate (≤ 1e-12 against the mirrors) passes on both.
+
+## 6. What was NOT tested
+
+- Real cloud QPUs: only the offline mock provider was used, and no credentials were touched.
+- The `USE_QISKIT_C=1` compile path (section 4.6).
+- ffsim on laptop-02 (there is no ffsim venv there; the ffsim gate skips cleanly).
+- Translating ffsim's final basis rotation: refused with `NotImplementedError`.
+- ffsim builds other than 0.0.80 and 0.0.87.
+- `ParallelMultiQpuBackend` with backends hidden inside Python closures (the section 3 limit).
+- Sanitizers on the Python layer itself. The C library under it was ASan/LSan/UBSan-clean in r027a v2.

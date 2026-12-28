@@ -38,6 +38,10 @@ from .optimizers import (AMSGrad, FDGradOpt, GradOpt, GradVQE, LBFGS, PSROpt, QN
                          Powell, RotosolveOpt, eval_fubini_study, eval_psr_gradient, inspect_param_spectrum)
 from . import dqe  # r026b Dissipative Quantum Eigensolver (r026a dqe.h; also re-exported below)
 from .dqe import DQELindblad, DQELocal, dqe_eval_round, dqe_lindblad_circuit, dqe_local_circuit
+from . import cut  # r027b circuit cutting & entanglement forging (r027a cut.h; also re-exported below)
+from .cut import (CutBlockVQE, CutPlan, CutVQE, ForgedVQE, MuxBackend, ParallelMultiQpuBackend, cut_auto_partition,
+                  cut_check_trace_psd, cut_eval_matrix_element, cut_eval_observable, forge_eval_energy, forge_hop_ansatz,
+                  forge_hop_ansatz_nparams, forge_prep_phi_circuit, forge_solve_lambdas)
 from .hardware import Hardware
 from .report import Cost, HyqError, Report
 
@@ -65,4 +69,17 @@ __all__ = ["ARITY", "HYQ_ABI", "lib", "AffineAngle", "AngleExpr", "CircuitSnapsh
            "RotosolveOpt", "SGD", "SPSA2", "eval_fubini_study", "eval_psr_gradient", "inspect_param_spectrum",
            "optimizers",
            # r026b Dissipative Quantum Eigensolver (dqe.h)
-           "DQELindblad", "DQELocal", "dqe", "dqe_eval_round", "dqe_lindblad_circuit", "dqe_local_circuit"]
+           "DQELindblad", "DQELocal", "dqe", "dqe_eval_round", "dqe_lindblad_circuit", "dqe_local_circuit",
+           # r027b circuit cutting & entanglement forging (cut.h); hyq.cut_ffsim is lazy (module __getattr__ below)
+           "CutBlockVQE", "CutPlan", "CutVQE", "ForgedVQE", "MuxBackend", "ParallelMultiQpuBackend", "cut",
+           "cut_auto_partition", "cut_check_trace_psd", "cut_eval_matrix_element", "cut_eval_observable",
+           "forge_eval_energy", "forge_hop_ansatz", "forge_hop_ansatz_nparams", "forge_prep_phi_circuit",
+           "forge_solve_lambdas"]
+
+
+def __getattr__(name: str):
+    """Lazy optional submodules: hyq.cut_ffsim (stdlib-only itself) is imported on first attribute access only."""
+    if name == "cut_ffsim":
+        import importlib
+        return importlib.import_module(".cut_ffsim", __name__)
+    raise AttributeError("module 'hyq' has no attribute %r" % name)

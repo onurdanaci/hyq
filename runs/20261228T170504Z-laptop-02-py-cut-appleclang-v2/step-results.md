@@ -1,0 +1,24 @@
+# Per-step results (from the host's step logs)
+
+| step | last summary line |
+|---|---|
+| build | build passed |
+| bounds | All library #include boundaries and domain-word firewalls verified clean. |
+| py_bindings | py_bindings checks: 149, failures: 0 |
+| cal | test_cal.py: 67 checks, 0 failures |
+| qaoa | test_qaoa.py: 59 checks, 0 failures |
+| shadows | test_shadows.py: 151 checks, 0 failures (3.26 s) |
+| primitives | test_primitives.py: 141 checks, 0 failures (0.12 s) |
+| ansatz | test_ansatz.py: 105 checks, 0 failures (0.06 s) |
+| excited | test_excited.py: 155 checks, 0 failures (5.88 s) |
+| adaptive | test_adaptive.py: 88 checks, 0 failures (6.63 s) |
+| optimizers | test_optimizers.py: 153 checks, 0 failures (4.39 s) |
+| draw | test_draw.py: 184 checks, 0 failures |
+| providers | test_providers: 629 checks, 0 failures, 1.36 s (python 3.9.6) |
+| polemos_py | polemos py: 91 hold, 0 broken |
+| dqe | test_dqe.py: 190 checks, 0 failures (54.26 s) |
+| gpu | R021A G6 PY: PASS (12 checks, 0 failures) |
+| qising-py | test_qising (3.9.6, libqising.dylib): 78 passed, 0 failed, 2 skipped, 2.4 s |
+| examples | all demo checks passed in 6.2 s |
+| acceptance | acceptance: 124 passed, 0 failed in 37.8 s (87 arms) -> build/acceptance-M26FDJ73JND24.json |
+| cut | test_cut.py: 292 checks, 0 failures (1.91 s) |
