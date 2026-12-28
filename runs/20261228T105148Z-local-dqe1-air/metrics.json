@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T105148Z-local-dqe1-air",
+  "target": "local",
+  "host": "localhost",
+  "round": "r026a-alg-dqe",
+  "commit": "2ad6341",
+  "exit_code": 0,
+  "elapsed_seconds": 285.026,
+  "command": "sh /private/tmp/claude-501/s/305095304063/scratchpad/r026a_lo.sh"
+}

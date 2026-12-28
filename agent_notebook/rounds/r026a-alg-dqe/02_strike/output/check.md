@@ -1,0 +1,11 @@
+pass: r026a DQE strike gates met. The engine tier and three disclosed exceptions are listed below.
+- Code: `include/hyq/dqe.h` (blueprint 4.1 verbatim), `alg/src/dqe.c`, `alg/tests/test_dqe.c`.
+- Tests: `test_dqe` 146/0 on laptop-01 (gcc ASan+UBSan+LSan), laptop-02 (clang ASan+UBSan) and Air (UBSan + Guard Malloc).
+- CTest `alg_dqe_kill_gate` passes; the whole alg suite and root `make test` show 0 regressions.
+- `compute-sanitizer` memcheck: 0 errors, 0 bytes leaked.
+- G1, G4 and G7 pass.
+- G2 and G3 pass only with disclosed non-default pool / tau / gap_est. The blueprint defaults miss them; see strike-report "Deviations" 1.
+- G5: the engine tier is a scratch harness here, because the alg boundary forbids `sim.h`. Its committed regression is r026b `py/tests/test_dqe.py`.
+- Harness results: CPU and GPU parity <= 6e-13; Ourense cools 1.12 -> 0.16; trajectories within 0.88 sigma.
+- `HYQ_ABI = 3` untouched; boundaries clean; 0 broken links.
+- Runs: `20261228T105144Z-laptop-01-dqe1-laptop01`, `20261228T105931Z-laptop-02-dqe2-laptop02`, `20261228T105148Z-local-dqe1-air`.

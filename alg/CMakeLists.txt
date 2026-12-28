@@ -16,6 +16,7 @@ add_library(hyq_alg
     src/shadow_adapt.c
     src/psr_grad.c
     src/qnspsa_rotosolve.c
+    src/dqe.c
 )
 target_include_directories(hyq_alg PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(hyq_alg PUBLIC hyq_opt hyq_core m)
@@ -91,4 +92,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_grad.c")
     add_executable(test_grad tests/test_grad.c)
     target_link_libraries(test_grad PRIVATE hyq_alg hyq_opt hyq_core m)
     add_test(NAME alg_grad_kill_gate COMMAND test_grad)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dqe.c")
+    add_executable(test_dqe tests/test_dqe.c)
+    target_link_libraries(test_dqe PRIVATE hyq_alg hyq_opt hyq_core m)
+    add_test(NAME alg_dqe_kill_gate COMMAND test_dqe)
 endif()

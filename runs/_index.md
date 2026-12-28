@@ -376,3 +376,7 @@
 - [20261227T231529Z-laptop-01-py-opt3-laptop01](20261227T231529Z-laptop-01-py-opt3-laptop01/CONTEXT.md) - laptop-01 (r025c-py-optimizers-benchmarks): py-opt3-laptop01 [183.327s] (pass)
 - [20261227T231531Z-laptop-02-py-opt3-laptop02](20261227T231531Z-laptop-02-py-opt3-laptop02/CONTEXT.md) - laptop-02 (r025c-py-optimizers-benchmarks): py-opt3-laptop02 [48.964s] (pass)
 - [20261227T231533Z-local-py-opt3-air](20261227T231533Z-local-py-opt3-air/CONTEXT.md) - local (r025c-py-optimizers-benchmarks): py-opt3-air [58.289s] (pass)
+- [20261228T105144Z-laptop-01-dqe1-laptop01](20261228T105144Z-laptop-01-dqe1-laptop01/CONTEXT.md) - laptop-01 (r026a-alg-dqe): dqe1-laptop01 [455.095s] (pass)
+- [20261228T105146Z-laptop-02-dqe1-laptop02](20261228T105146Z-laptop-02-dqe1-laptop02/CONTEXT.md) - laptop-02 (r026a-alg-dqe): dqe1-laptop02 [15.962s] (fail)
+- [20261228T105148Z-local-dqe1-air](20261228T105148Z-local-dqe1-air/CONTEXT.md) - local (r026a-alg-dqe): dqe1-air [285.026s] (pass)
+- [20261228T105931Z-laptop-02-dqe2-laptop02](20261228T105931Z-laptop-02-dqe2-laptop02/CONTEXT.md) - laptop-02 (r026a-alg-dqe): dqe2-laptop02 [255.549s] (pass)
