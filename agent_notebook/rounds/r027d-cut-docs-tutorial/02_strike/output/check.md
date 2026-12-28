@@ -1,0 +1,3 @@
+pass
+
+r027d-cut-docs-tutorial Wave 1 + Wave 2 strike complete (ready for `claude-opus-hitman` reciprocal `03_polemos` audit): `wiki/15` finalized (`6/6` `WAVE2_LIVE_SLOT`s replaced, `0` stale filenames), `glossary/circuit-cutting-and-forging.md`, `map/objects/abi/hyq-cut.md` (`133` exact `path:line` citations, `0` bad), `14` updated index/context docs, and live executed Tutorial `4.17` (`22` cells, `0` errors / `0` stderr, `204/204` handles closed, `9/9` PNGs visually inspected, live `laptop-01` RTX 3050 Ti GPU parity embedded & Cell 19 `USE_GPU` branch patched with `abs(vc - vg) <= 1e-12`). `check_boundaries.py` pass, `links.py` `2023` files / `3948` links / `0` broken, banned-word scan `0` hits, frozen `HYQ_ABI = 3` and `cut.h` untouched.

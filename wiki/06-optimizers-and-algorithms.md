@@ -145,8 +145,15 @@ All seven algorithms construct a `hyq_alg` handle that talks exclusively through
 - **Safety:** `measure_ancilla_jumps` defaults to `0` because `ReadoutFix(n_sys)` refuses (`HYQ_E_ARG`) jump observables on bath wire `N - 1 >= n_sys` outside the `n_sys` system qubits it corrects.
 - **Links:** [14 — Dissipative Quantum Eigensolver](14-dissipative-quantum-eigensolver.md) · [dqe_cooling_demo.py](../examples/dqe_cooling_demo.py) · [glossary/dissipative-quantum-eigensolver.md](../glossary/dissipative-quantum-eigensolver.md)
 
+### 9. Circuit Cutting & Entanglement Forging (`cut.h`, `r027a`–`r027c` `done`)
+- **Goal:** Slice an $n$-qubit problem horizontally across wires so it executes on smaller QPUs or multiple coordinated backends (`MuxBackend` / `ParallelMultiQpuBackend`), leaving `HYQ_ABI = 3` frozen.
+- **Two tracks ([cut.h](../include/hyq/cut.h), [py/hyq/cut.py](../py/hyq/cut.py), [py/hyq/cut_ffsim.py](../py/hyq/cut_ffsim.py)):**
+  - **Track (a) IBM Entanglement Forging (`2N -> N + N`, `0` ancillas):** Schmidt-decomposed `SCHRODINGER` (`ENTANGLING` & `4^d` `PRODUCT`) and stratified `HEISENBERG` Born-transition forging with `SM.10` Jacobi optimization (`HYQ_FORGE_FLAG_NOISY_JACOBI_BIAS` warning on shot-sampled matrices).
+  - **Track (b) Leiden Multi-Block Gate Cutting (`2 <= K <= 32`, `max_k n_k + 1`):** pinned branch-0 operator-Schmidt decompositions (corrected `HYQ_CX`), `0`-Toffoli `App. A` cut-local Hadamard tests vs cross-circuit `CTRL_BOTH`, `104 B` `hyq_cut_psd_report` trace-operator violation detector, and `Sub`/`Sign`/`Homotopy` block-coordinate VQE (`HYQ_CUT_INNER_OPT_COBYLA` is a batched compass trust-region search).
+- **Links:** [15 — Horizontal Circuit Cutting & Entanglement Forging](15-circuit-cutting-and-entanglement-forging.md) · [cut_forge_workflows.py](../examples/cut_forge_workflows.py) · [glossary/circuit-cutting-and-forging.md](../glossary/circuit-cutting-and-forging.md)
+
 ## Further Reading
 
 - Previous: [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md)
-- Next: [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) · Phase 15 optimizers: [13 — Gradients & Quantum-Aware Optimizers](13-gradients-and-quantum-aware-optimizers.md) · Phase 16 DQE: [14 — Dissipative Quantum Eigensolver](14-dissipative-quantum-eigensolver.md)
-- Primary specs: [opt.h](../include/hyq/opt.h), [opt_ext.h](../include/hyq/opt_ext.h), [alg.h](../include/hyq/alg.h), [grad.h](../include/hyq/grad.h), [qaoa.h](../include/hyq/qaoa.h), [dqe.h](../include/hyq/dqe.h), [traps.md](../_shared/traps.md)
+- Next: [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) · Phase 15 optimizers: [13 — Gradients & Quantum-Aware Optimizers](13-gradients-and-quantum-aware-optimizers.md) · Phase 16 DQE: [14 — Dissipative Quantum Eigensolver](14-dissipative-quantum-eigensolver.md) · Phase 17 cutting/forging: [15 — Horizontal Circuit Cutting & Entanglement Forging](15-circuit-cutting-and-entanglement-forging.md)
+- Primary specs: [opt.h](../include/hyq/opt.h), [opt_ext.h](../include/hyq/opt_ext.h), [alg.h](../include/hyq/alg.h), [grad.h](../include/hyq/grad.h), [qaoa.h](../include/hyq/qaoa.h), [dqe.h](../include/hyq/dqe.h), [cut.h](../include/hyq/cut.h), [traps.md](../_shared/traps.md)

@@ -1,7 +1,7 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [dqe.py](../py/hyq/dqe.py), [draw.py](../py/hyq/draw.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [optimizers.py](../py/hyq/optimizers.py), [primitives.py](../py/hyq/primitives.py), [providers/__init__.py](../py/hyq/providers/__init__.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [cut.py](../py/hyq/cut.py), [cut_ffsim.py](../py/hyq/cut_ffsim.py), [dqe.py](../py/hyq/dqe.py), [draw.py](../py/hyq/draw.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [optimizers.py](../py/hyq/optimizers.py), [primitives.py](../py/hyq/primitives.py), [providers/__init__.py](../py/hyq/providers/__init__.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
@@ -233,3 +233,17 @@ Stdlib-only `ctypes` wrapper around [dqe.h](../include/hyq/dqe.h), re-exported f
 | `DQELocal` | Mode B `Algorithm` (`kick="cycle_support"|"first_qubit"`, `eval_schedule=...`, `.history()`, `.circuit(checkpoint=-1) -> OwnedCircuit`). |
 | `dqe_lindblad_circuit` / `dqe_local_circuit` | Standalone parameter-free `OwnedCircuit` builders at `round_upto` / `steps_upto`. |
 | `dqe_eval_round` | Single-request evaluator returning `{energy, energy_var, anc_jump_rate, total_qubits, flags, cost}`. |
+
+## 14. `cut.py` & `cut_ffsim.py` — Circuit Cutting & Entanglement Forging (`r027b`)
+
+Stdlib-only `ctypes` wrapper around [cut.h](../include/hyq/cut.h) (`py/hyq/cut.py`, `1,021` lines), re-exported from `py/hyq/__init__.py`, plus lazy optional `ffsim` adapter [py/hyq/cut_ffsim.py](../py/hyq/cut_ffsim.py) (`318` lines, `0` third-party imports at `import hyq`). Import-time `_layout_check()` asserts all `7` LP64 struct sizes (`72/80/48/80/88/104/72 B`) and field offsets.
+
+| Symbol | Module | Signature / Role |
+|---|---|---|
+| `HAVE_CUT_SYMBOLS` | `cut.py` | `bool` — `False` if loaded `libhyq` predates `r027a`. |
+| `CutPlan` / `PlanInfo` / `cut_auto_partition` | `cut.py` | Borrow-counted immutable `K`-block cut plan, metadata dataclass, and exact integer canonical partitioner. |
+| `cut_eval_observable` / `cut_eval_matrix_element` / `cut_check_trace_psd` | `cut.py` | Track (b) evaluators (`CutEvalResult`, `PsdReport`). |
+| `CutVQE` / `CutBlockVQE` | `cut.py` | `Algorithm` subclasses (`CutBlockVQE` `inner_opt="cobyla"` is a batched compass TR search, not Powell's simplex COBYLA; `polish_true_cost` validated as `bool`/`0`/`1`). |
+| `forge_hop_ansatz_nparams` / `forge_hop_ansatz` / `forge_prep_phi_circuit` / `forge_solve_lambdas` / `forge_eval_energy` / `ForgedVQE` | `cut.py` | Track (a) entanglement forging builders, `SM.10` Jacobi solver, evaluator (`ForgeEvalResult`), and `Algorithm` subclass. |
+| `MuxBackend` / `ParallelMultiQpuBackend` | `cut.py` | C `hyq_cut_mux_backend_new` wrapper and lane-aware Python `ThreadPoolExecutor` backend (`_bound_lanes` propagates calling-thread-bound status across shared-state lanes for SQLite `JobManifest` safety; `max_workers` counts calling thread). |
+| `blocked_jw_from_fermion_tensors` / `hop_circuit` / `from_ffsim_hop_operator` / `occupations_to_bitstrings` / `xor_offset` / `compile_forged_subcircuits` | `cut_ffsim.py` | Lazy optional blocked-JW mapper, `ffsim 0.0.80`/`0.0.87` hop-operator duck-typer, sector bitstring helper, and `ForgedSubcircuit` compiler wrapper. |

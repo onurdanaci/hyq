@@ -1,6 +1,6 @@
 # 15 — Horizontal Circuit Cutting & Entanglement Forging
 
-> **Phase 17 status (`r027d` Wave 1 draft — `r027a`–`r027c` in progress; `HYQ_ABI = 3` untouched).** This chapter is the undergraduate pedagogical guide to `hyq`'s **horizontal circuit partitioning** stack specified in [Proposal 027 (v2)](../agent_notebook/proposals/p027-circuit-cutting-forging-blueprint.md) and reconciled with [claude-opus-hitman's pre-flight review](../agent_notebook/proposals/p027-opus-redteam-review.md) (`H1`–`H8` accepted, `22` planned C99 exports, `7` zero-padding LP64 structs). Files referenced in plain backticks (`include/hyq/cut.h`, `alg/src/forge.c`, `alg/src/cut.c`, `py/hyq/cut.py`, `py/hyq/cut_ffsim.py`, `examples/circuit_cutting_forging_8q.py`, and Tutorial `4.17`) are **planned Phase 17 deliverables** not yet finalized here; all numerical values in this Wave 1 draft are explicitly tagged as **blueprint / independent dense-numpy probe targets**, and live `hyq` runtime measurements are reserved in `WAVE2_LIVE_SLOT` markers.
+> **Phase 17 status (`r027a`–`r027c` `done`, `r027d` Wave 2 in progress; `HYQ_ABI = 3` untouched).** This chapter is the undergraduate pedagogical guide to `hyq`'s **horizontal circuit partitioning** stack ([include/hyq/cut.h](../include/hyq/cut.h), [alg/src/cut.c](../alg/src/cut.c), [alg/src/forge.c](../alg/src/forge.c), [py/hyq/cut.py](../py/hyq/cut.py), [py/hyq/cut_ffsim.py](../py/hyq/cut_ffsim.py), [examples/cut_forge_workflows.py](../examples/cut_forge_workflows.py), and companion notebook [17_circuit_cutting_and_entanglement_forging.ipynb](jupyter_tutorials/17_circuit_cutting_and_entanglement_forging.ipynb)). All `22` C99 exports and `7` zero-padding LP64 structs (`72/80/48/80/88/104/72 B`) are verified under sanitizers across Air, `laptop-01`, and `laptop-02` (`r027a` `PASS 0B/0M/1N`, `r027b` `PASS 0B/0M/2N`, `r027c` `PASS 0B/0M/1N`). Live verified measurements appear in §5 below; pre-implementation targets from [p027 v2](../agent_notebook/proposals/p027-circuit-cutting-forging-blueprint.md) and [claude-opus-hitman's pre-flight review](../agent_notebook/proposals/p027-opus-redteam-review.md) are labeled explicitly where contrasted.
 
 Suppose you want to solve an **8-qubit** hybrid quantum algorithm—ground-state VQE, a $256 \times 256$ VQLS linear system, Real-Time Quantum Krylov diagonalization, or an 8-vertex QAOA Max-Cut graph—but your quantum processor only has **4 or 5 qubits** (like the legacy 5-qubit `ibmq_ourense` calibration), or you own several small QPUs / simulators you want to coordinate together.
 
@@ -72,7 +72,7 @@ $$\langle H \rangle = \sum_{m=0}^{M-1} w_m \left[ \sum_{n=0}^{k-1} \lambda_n^2 \
    $$\sum_{p=0}^{3} (-1)^p \mathcal{E}_A(\phi^p)\mathcal{E}_B(\phi^p) = \mathcal{E}_A(\phi^0)\mathcal{E}_B(\phi^0) + \mathcal{E}_A(\phi^2)\mathcal{E}_B(\phi^2) - 2 D_A D_B, \qquad D_A = \frac{\mathcal{E}_A(b_{n,A}) + \mathcal{E}_A(b_{m',A})}{2}.$$
    For symmetric $V = U, b_B = b_A$, this collapses unique $N$-qubit circuits to **$k^2$** (`9` circuits at $k = 3$), shrinking the channel $L_1$ overhead from $\|\mu_{\text{raw}}\|_1 = 2\|\lambda\|_1^2 - 1$ to $\|\mu_{\text{even}}\|_1 = \|\lambda\|_1^2$ and yielding shot scaling $S_{\text{total}} = O(\|w\|_1^2 \|\lambda\|_1^4 / \epsilon^2)$ (**Eq. 4**).
 
-When `copysamples == 0` (default), `hyq` evaluates every unique deduplicated $N$-qubit circuit deterministically in one batched request with `shots_per_group` shots per QWC clique (never emitting `shots == 0` when `shots_per_group > 0`). Setting `copysamples >= 1` activates **SM.6** random channel sampling keyed on [Trap #8](../_shared/traps.md) SplitMix64 streams.
+When `copysamples == 0` (default), `hyq` evaluates every unique deduplicated $N$-qubit circuit deterministically in one batched request with `shots_per_group` shots per QWC clique (never emitting `shots == 0` when `shots_per_group > 0`). In `HYQ_FORGE_PICTURE_SCHRODINGER`, setting `copysamples > 0` returns `HYQ_E_UNSUPPORTED` (`r027a` `NIT-01`). Setting `copysamples >= 1` in `HYQ_FORGE_PICTURE_HEISENBERG` activates **SM.6** random channel sampling re-drawn at every optimizer step and keyed on [Trap #8](../_shared/traps.md) SplitMix64 streams `(seed, step, 0x534d36, d)` (`r027a` `MEDIUM-03`).
 
 ### 2.3 Exact `SM.3` State Preparation: Entangling vs. $4^d$ Product-State Init
 
@@ -185,7 +185,7 @@ So for $i|_k \neq j|_k$, we emit **one** ancilla $a = n_k$ in `H(a)|0>`, leave e
 $$N_{2\text{Q}}\!\left(C^{\text{had}}_{k, (i, j)}\right) = N_{2\text{Q}}^{\text{internal}}(B_k) + \sum_{\substack{g \in \mathcal{G}_k \\ V^{(g)}_{i_g, k} \neq V^{(g)}_{j_g, k}}} |\mathrm{supp}_{B_k}(g)|.$$
 
 #### Cross-Circuit Matrix Elements (`hyq_cut_eval_matrix_element`, `H6`)
-When evaluating $\langle 0^{\otimes n} | U_a(\theta_a)^\dagger O U_b(\theta_b) | 0^{\otimes n} \rangle$ across two **different** global circuits (like VQLS numerators $\langle b | A_l V(\theta) | 0^n \rangle$ or Krylov lags $\langle \psi_{\text{ref}} | U_{\text{step}}^\delta | \psi_{\text{ref}} \rangle$), the uncut bodies themselves differ. Appendix A's shortcut does not apply; each block factor is lowered via `hyq_prim_matrix_element_pauli_new` (`HYQ_OVERLAP_CTRL_BOTH`, width still strictly $n_k + 1$, see [Chapter 09](09-shadows-hadamard-ansatz-library.md)). Controlled internal 2Q gates therefore incur `CCX`/`CCZ` Toffoli-class cost (`6` 2Q gates per controlled `CX`/`CZ`, `2` per controlled `RX`/`RY`/`RZ`, `1` per controlled `S`/`SDG`/`RZZ`), tracked separately by kill gate `G2'`.
+When evaluating $\langle 0^{\otimes n} | U_a(\theta_a)^\dagger O U_b(\theta_b) | 0^{\otimes n} \rangle$ across two **different** global circuits (like VQLS numerators $\langle b | A_l V(\theta) | 0^n \rangle$ or Krylov lags $\langle \psi_{\text{ref}} | U_{\text{step}}^\delta | \psi_{\text{ref}} \rangle$), the uncut bodies themselves differ. Appendix A's shortcut does not apply; each block factor is lowered via `hyq_prim_matrix_element_pauli_new` (`HYQ_OVERLAP_CTRL_BOTH`, width still strictly $n_k + 1$, see [Chapter 09](09-shadows-hadamard-ansatz-library.md)). Controlled internal 2Q gates therefore incur `CCX`/`CCZ` Toffoli-class cost (`6` 2Q gates per controlled `CX`/`CZ`, `2` per controlled `RX`/`RY`/`RZ`, `2` multi-qubit Pauli rotations per controlled `RZZ`, `1` per controlled `S`/`SDG`), tracked separately by kill gate `G2'`.
 
 ### 3.4 Murris Ch. 3 — Breaking the Variational Principle & the `104 B` PSD Detector (`H4`)
 
@@ -215,15 +215,15 @@ By **Murris Theorem 3 & Appendix B.1–B.2**, when $\mathrm{Tr}(M^{\tilde{I}}(\t
 
 On global observables, standard gradients vanish exponentially ($2^{-\Omega(n)}$) even after cutting because each block's local update multiplies a tiny **complement product** $C_{l,\alpha} = \prod_{k \neq \alpha} f_{l,k}(\theta_k)$. `hyq_cut_block_vqe_new` performs cyclic block-coordinate sweeps over blocks $\alpha = 0 \dots K-1$ while classifying every circuit parameter at plan time into **three disjoint classes**:
 
-1. **Block-exclusive parameters** (used only by uncut ops inside one block $B_\alpha$): updated via `inner_steps` steps (`PSR_GD`, `ROTOSOLVE`, or `COBYLA`) against cached complements $C_{l,\alpha}$.
+1. **Block-exclusive parameters** (used only by uncut ops inside one block $B_\alpha$): updated via `inner_steps` steps (`PSR_GD`, `ROTOSOLVE`, or `COBYLA` — implemented as a batched `(2 * np + 1)`-point coordinate compass trust-region search on the cached block surrogate, not Powell's simplex `hyq_cobyla_new`, `r027a` `NIT-02`) against cached complements $C_{l,\alpha}$.
 2. **Coefficient-only parameters** (used only on cut cross-block gate angles, e.g., an independent bridge `HYQ_RZZ`): because the inserted local 1Q gates (`I`, `Z`, $P_k$) are parameter-free, $\theta_p$ appears *only* in the classical coefficients $\alpha_{ij}(\theta)$. With block values cached, the objective is a classical trigonometric polynomial updated **exactly via closed-form Rotosolve with `0` extra quantum evaluations per sweep**.
 3. **Tied parameters** (shared across multiple blocks or between an internal op and a cut gate, such as QAOA $\gamma_l$ in Workflow 4): updated in a global end-of-sweep step, using **per-parameter monotonic version counters** (`param_epoch[p]`) for exact cache invalidation.
 
 For block-exclusive updates, define $\tilde{C}_{l,\alpha}(t) = (C_{l,\alpha}/|C_{l,\alpha}|)|C_{l,\alpha}|^t$ when $|C_{l,\alpha}| > \tau_{\text{zero}}$ (else `0`, default $\tau_{\text{zero}} = 10^{-30}$, [Trap #33](../_shared/traps.md)):
 
 - **Sub-Cost (`Eq. 4.2`, $t = 1$):** Exact slice; still suffers $|C_{l,\alpha}| \sim 2^{-\Omega(n)}$ plateau suppression.
-- **Sign-Cost (`Eq. 4.3`, $t = 0$):** Replaces magnitudes with unit phases to restore an $O(1)$ Sweep-0 escape gradient—**explicit caveat:** its fixed point $\phi^*$ generally differs from the true optimum $\Theta^*$ when $T > 1$ (blueprint probe: `9.26e-2` bias on 8Q $K=4, k_{\text{cuts}}=3$).
-- **Homotopy Cost (`Eq. 4.4`, $t: 0 \to 1$, default):** Holds $t = 0$ for `homotopy_warmup_sweeps` (default `3`) to escape the plateau, then ramps linearly to $t = 1$ to recover the true Sub-Cost minimum (blueprint probe: `3.54e-4` error on the same 8Q benchmark).
+- **Sign-Cost (`Eq. 4.3`, $t = 0$):** Replaces magnitudes with unit phases to restore an $O(1)$ Sweep-0 escape gradient—**explicit caveat:** its fixed point $\phi^*$ generally differs from the true optimum $\Theta^*$ when $T > 1$ with asymmetric branch weights. Verified live in `r027a` `G5` (`4Q`, `2+2`, fractional cut `RZZ(0.9)` on $H = -Z^{\otimes 4} - 0.45 X^{\otimes 4} - 0.35 Z_1 Z_2$, `lr = 0.1`): at `10 / 50 / 200` sweeps `SIGN` stalls permanently at **`-1.407554 -> -1.412308 -> -1.412308`** (**`+0.0366`** permanent bias above `SUB = -1.450000` and `HOMOTOPY = -1.448932`), whereas on the symmetric Clifford `CZ` `G5` circuit ($H = -Z^{\otimes 8}$, $|\gamma_0| = |\gamma_1| = 1/\sqrt{2}$) `SIGN` lags at `10` sweeps (`-0.916096`) and converges to `-1.000000` by `50` sweeps.
+- **Homotopy Cost (`Eq. 4.4`, $t: 0 \to 1$, default):** Holds $t = 0$ for `homotopy_warmup_sweeps` (default `3`) to escape the plateau, then ramps linearly to $t = 1$ to recover the true Sub-Cost minimum (`-1.448932` on the fractional `RZZ(0.9)` probe).
 
 ### 3.6 Complexity Honesty (`Marshall–Tura–Dunjko, arXiv:2303.13422`)
 
@@ -236,63 +236,101 @@ Per [Honesty & Reproducibility](07-honesty-and-reproducibility.md) ([_shared/hon
 
 ---
 
-## 4. Planned Additive API Surface Summary (`HYQ_ABI = 3` Untouched)
+## 4. Additive API Surface Summary (`r027a`–`r027b` `done`, `HYQ_ABI = 3` Untouched)
 
-The reconciled [p027 v2 specification](../agent_notebook/proposals/p027-circuit-cutting-forging-blueprint.md) defines **`22` C99 exports** and **`7` zero-padding LP64 structs** in `include/hyq/cut.h` (including only [core.h](../include/hyq/core.h), [opt.h](../include/hyq/opt.h), and [primitives.h](../include/hyq/primitives.h)):
+The shipped [include/hyq/cut.h](../include/hyq/cut.h) (`344` lines, implemented in [alg/src/cut.c](../alg/src/cut.c) and [alg/src/forge.c](../alg/src/forge.c)) exposes **`22` C99 exports** and **`7` zero-padding LP64 structs** (including only [core.h](../include/hyq/core.h), [opt.h](../include/hyq/opt.h), and [primitives.h](../include/hyq/primitives.h); `-Wpadded -Werror` clean in C99 & C++17, `0` mutable globals):
 
-| Group | Planned Exports (`include/hyq/cut.h`) | Key LP64 Struct Sizes (`0` B implicit pad) |
+| Group | Exports (`include/hyq/cut.h`) | Exact LP64 Struct Sizes (`0` B implicit pad) |
 |---|---|---|
 | Option initializers (`3`) | `hyq_forge_options_init`, `hyq_cut_options_init`, `hyq_cut_block_opt_options_init` | `hyq_forge_options` (`72` B), `hyq_cut_options` (`80` B), `hyq_cut_block_opt_options` (`72` B) |
 | Track (a) Forging (`7`) | `hyq_forge_hop_ansatz_nparams`, `hyq_forge_hop_ansatz_new`, `hyq_forge_prep_phi_circuit_new`, `hyq_forge_solve_lambdas_jacobi`, `hyq_forge_eval_energy`, `hyq_forge_vqe_new`, `hyq_forge_vqe_lambdas` | `hyq_forge_eval_result` (`80` B) |
 | Track (b) Cutting (`11`) | `hyq_cut_auto_partition`, `hyq_cut_plan_new`, `hyq_cut_plan_destroy`, `hyq_cut_plan_inspect`, `hyq_cut_plan_subcircuit_new`, `hyq_cut_eval_observable`, `hyq_cut_eval_matrix_element`, `hyq_cut_check_trace_psd`, `hyq_cut_vqe_new`, `hyq_cut_block_vqe_new`, `hyq_cut_block_vqe_trajectory` | `hyq_cut_plan_info` (`48` B), `hyq_cut_eval_result` (`88` B), `hyq_cut_psd_report` (`104` B) |
 | Multi-backend mux (`1`) | `hyq_cut_mux_backend_new` | — |
 
-On the Python side, `py/hyq/cut.py` wraps these with stdlib-only `ctypes` bindings (`_layout_check()`, borrow-counted `CutPlan`, `MuxBackend`, `ParallelMultiQpuBackend` over `ThreadPoolExecutor` for concurrent cloud QPU queues, `ForgedVQE`, `CutVQE`, `CutBlockVQE`, `CircuitTap`/`hyq.draw` support, and [Traps #38 and #47](../_shared/traps.md) validation), while `py/hyq/cut_ffsim.py` remains lazy-optional.
+On the Python side, [py/hyq/cut.py](../py/hyq/cut.py) (`1,021` lines) wraps these with stdlib-only `ctypes` bindings (`_layout_check()`, borrow-counted `CutPlan`, `MuxBackend`, `ParallelMultiQpuBackend` with `_bound_lanes` per-lane calling-thread propagation for SQLite `JobManifest` safety and `max_workers` counting the calling thread, `ForgedVQE`, `CutVQE`, `CutBlockVQE`, `CircuitTap`/`hyq.draw` support, and [Traps #38 and #47](../_shared/traps.md) validation), while [py/hyq/cut_ffsim.py](../py/hyq/cut_ffsim.py) (`318` lines) remains lazy-optional (`ffsim 0.0.80`/`0.0.87` verified, pure stdlib when absent). See [glossary/circuit-cutting-and-forging.md](../glossary/circuit-cutting-and-forging.md) and [map/objects/abi/hyq-cut.md](../map/objects/abi/hyq-cut.md).
 
 ---
 
-## 5. Planned 8-Qubit Multi-Cut Workflows (`W1`–`W4`) & Live Benchmark Slots
+## 5. Verified 8-Qubit Multi-Cut Workflows (`W1`–`W4`) & Live Benchmark Results
 
-All target figures listed below come from the **pre-implementation blueprint / independent dense-numpy probes** ([p027 v2](../agent_notebook/proposals/p027-circuit-cutting-forging-blueprint.md) §5 and [Opus review](../agent_notebook/proposals/p027-opus-redteam-review.md) §3). Live `hyq` runtime outputs will replace the placeholder slots in Wave 2 once `r027a`–`r027c` pass their checks.
+All live figures below are copied verbatim from the closed Polemos synthesis and audit records of `r027a` (`619c345`), `r027b` (`6ec6dab`), and `r027c` (`0267915`, runnable via [examples/cut_forge_workflows.py](../examples/cut_forge_workflows.py)).
 
 ### `W1` — 8Q VQE (Active-Space Electronic Benchmark, Blocked-JW `185` Pauli Terms)
 
-- **Provenance caveat (Tutorial `4.1` vs. `W1`):** The active-space Hamiltonian in Tutorial `4.1` (`wiki/jupyter_tutorials/_tutorial_utils.py`, $E_{\text{core}} = -69.10487997\text{ Ha}$, $E_{\text{RHF}} = -74.96292721\text{ Ha}$, $E_{\text{FCI}} = -74.99542977\text{ Ha}$, $\Delta E_{\text{corr}} = 32.502558\text{ mHa}$) uses **interleaved** spin ordering (`hf_mask = 0x0F`, `4Q|4Q` census `1 / 14 / 14 / 92 / 64`). `W1` transforms the same spatial tensors via **blocked-spin** Jordan–Wigner order (`mode (p, sigma) -> p + 4*sigma`, `hf_mask = 0x33`), giving census `1 / 28 / 28 / 128 / 0` (zero odd-$Y$ cross terms), exact Schmidt norm $\|\vec{\lambda}^*\|_1 = 1.206712$.
-- **Planned arms:**
-  - *Track (a) `4Q + 4Q` forging (`0` ancillas):* 3-layer brick-wall `EDDINS_CZ` (`9` params, pairs `(0,1),(2,3),(1,2)`), $k = 3$ (`{0b0011, 0b0101, 0b1010}`, **`9` unique `4Q` circuits**), compared against pure `GIVENS` (`3.6112 mHa` probe floor at $k = 3$). *Start-sensitivity note:* Opus's multi-start BFGS probe confirmed `1.3112 mHa` best-of-starts (`1.3090 mHa` blueprint), reached in `5/24` random starts—so kill gate `G3.2` compares `|E_forged - E_exact_forged_optimum(ansatz)| <= 1e-8 Ha` from the same $\theta^*$, reporting the FCI gap as a measured number.
-  - *Track (b) multi-cut:* `4Q + 4Q` ($K = 2, k_{\text{cuts}} = 2, T^2 = 16$, **`20` deduplicated `4Q/5Q` circuits**) and `2Q + 2Q + 2Q + 2Q` ($K = 4, k_{\text{cuts}} = 3, T^2 = 64$, **`26` deduplicated `2Q/3Q` circuits**) via `Homotopy` VQE.
+- **Provenance caveat (Tutorial `4.1` vs. `W1`):** The active-space Hamiltonian in Tutorial `4.1` (`wiki/jupyter_tutorials/_tutorial_utils.py`, $E_{\text{core}} = -69.10487997\text{ Ha}$, $E_{\text{RHF}} = -74.96292721\text{ Ha}$, $E_{\text{FCI}} = -74.99542977\text{ Ha}$, $\Delta E_{\text{corr}} = 32.502558\text{ mHa}$) uses **interleaved** spin ordering (`hf_mask = 0x0F`, `4Q|4Q` census `1 / 14 / 14 / 92 / 64`). `W1` transforms the same spatial tensors via **blocked-spin** Jordan–Wigner order (`cut_ffsim.blocked_jw_from_fermion_tensors`, `(p, sigma) -> p + 4*sigma`, `hf_mask = 0x33`), giving census **`1 / 28 / 28 / 128 / 0`** (zero odd-$Y$ cross terms) and matching the Tutorial `4.1` full `256 x 256` eigenspectrum to **`3.41e-13 Ha`**.
+- **Verified `W1` arms (`examples/cut_forge_workflows.py`):**
 
-<!-- WAVE2_LIVE_SLOT: W1_8Q_VQE_BLOCKED_JW — Populate live hyq energies, unique sub-circuit counts, Schrödinger (ENTANGLING & PRODUCT) vs Heisenberg exact parity, stratified shot-mode checks (H7 & HYQ_FORGE_FLAG_NOISY_JACOBI_BIAS), and Track (b) K=2 / K=4 VQE runs from examples/circuit_cutting_forging_8q.py. -->
+| Arm / Check | Width / Plan `(k_cuts, T^2, dedup, max_w)` | Live Verified Result | Parity / Gap |
+|---|---|---|---|
+| Reference energies | Uncut `8Q` / `36 x 36` sector | `E_RHF = -74.96292721 Ha`, `E_FCI = -74.99542977 Ha` | `3.41e-13 Ha` vs Tutorial `4.1` |
+| Track (a) `4Q+4Q` forging (`EDDINS_CZ`, `k = 3`, `3` layers, `9` params) | `4Q` (`0` ancillas, `9` unique circuits) | **`-74.99412077 Ha`** (`1.3090 mHa < 1.6 mHa` above FCI); `k = 1` = `E_RHF` to `1e-7` | `0.0` vs 8Q mirror (Air) / `1.4e-13` (`laptop-01`); `<= 3.7e-13` Heisenberg; `0.0` product prep |
+| Track (b) `4Q+4Q` `CutVQE` (`6` COBYLA starts, `MuxBackend` `2 x 5Q`) | `5Q` `(2, 16, 20, 5Q)` | **`-74.99412077 Ha`** (**`1.3090 mHa`** above FCI) | `|cut - forged| = 3.7e-13 Ha`; `|cut - 8Q| <= 2.7e-13 Ha` |
+| Track (b) `4Q+4Q` `HOMOTOPY` block VQE (`20` sweeps, random start) | `5Q` `(2, 16, 20, 5Q)` | `18.84 mHa` above FCI (honest un-cherry-picked outcome) | — |
+| Track (b) `4 x 2Q` `RY-CZ` (`MuxBackend` `4 x 3Q`) | `3Q` `(3, 64, 26, 3Q)` | `0.80 mHa` above RHF (routing/reconstruction arm; `||grad E(0)||_inf = 0`) | `|cut - 8Q| <= 1.4e-13 Ha` (`1.1e-13` Air) |
 
-### `W2` — 8Q Multi-Cut & Forged VQLS ($256 \times 256$ Linear System $Ax = b$)
+*Start-sensitivity note:* Opus's pre-flight best-of-24 random starts reached `1.3112 mHa` (`5/24` starts), while the `r027c` dense optimum reaches `1.3090 mHa` (`-74.99412077 Ha`). Pure `GIVENS` (`+1` on `|11>`) stays trapped in the integrable subgroup (`3.6112 mHa` pre-flight floor at `k = 3`).
 
-- **Problem:** Positive-definite 16-term Pauli-LCU operator ($\kappa(A) = 17.5850$), $|b\rangle = H^{\otimes 8}|0^8\rangle$, staggered `RY-CZ` ansatz across $K = 4 \times 2\text{Q}$ blocks (`k_cuts = 3` bridge `CZ`s, $T = 8, T^2 = 64$, max width **`3Q`**).
-- **Denominator vs. numerator (`H6`):** $\langle \psi | A^\dagger A | \psi \rangle$ uses `hyq_cut_eval_observable` (`26` deduplicated `2Q/3Q` 0-Toffoli circuits); $\langle b | A_l | \psi \rangle$ uses `hyq_cut_eval_matrix_element` ($T_a = 1 \implies T_a T_b = 8$ linear terms, `CTRL_BOTH` controlled intra-block `CZ`s per `H6`). Blueprint target fidelity: `0.981854` vs. `< 0.12` equal-budget random-parameter control ([Trap #2](../_shared/traps.md)).
+### `W2` — 8Q Multi-Cut VQLS ($256 \times 256$ Linear System $Ax = b$)
 
-<!-- WAVE2_LIVE_SLOT: W2_8Q_VQLS — Populate live multi-cut K=4 VQLS fidelity, equal-budget random control margin, CTRL_BOTH 2Q gate counts (G2'), and 4Q+4Q forged vs cut tradeoff table. -->
+- **Problem:** Positive-definite 16-term Pauli-LCU operator ($\kappa(A) = 17.584968$, $\lambda_{\min} = 0.26903464$, $\lambda_{\max} = 4.73096536$), $|b\rangle = H^{\otimes 8}|0^8\rangle$, staggered `RY-CZ` ansatz (`32` params) across $K = 4 \times 2\text{Q}$ blocks (`k_cuts = 3` bridge `CZ`s, $T = 8, T^2 = 64$, max width **`3Q`**).
+- **Denominator vs. numerator (`H6`):** $\langle \psi | A^\dagger A | \psi \rangle$ uses `hyq_cut_eval_observable` (`26` deduplicated `2Q/3Q` 0-Toffoli circuits); $\langle b | A_l | \psi \rangle$ uses `hyq_cut_eval_matrix_element` (`CTRL_BOTH` per `H6`).
 
-### `W3` — 8Q Real-Time Quantum Krylov (`RT-QK` / `NO-QKD`) Across Cut Bridges
+| Metric / Arm | Plan `(k_cuts, T^2, dedup, max_w)` | Live Verified Result (`r027c` `0267915`) |
+|---|---|---|
+| `4 x 2Q` rational Rotosolve (`8` sweeps, `768` evals) | `(3, 64, 26, 3Q)` | Final cost `0.179468`, **fidelity `0.977535`** (`>= 0.97`) |
+| Equal-budget random control ([Trap #2](../_shared/traps.md), `768` draws) | — | Best-cost draw `0.1919` (**`5.10x`** margin), median `0.0004` |
+| Uncut `8Q` & stdlib statevector parity | `(3, 64, 26, 3Q)` | `|cut - 8Q| <= 2.5e-15` (`2.0e-15` CPU); vs stdlib `8.3e-15` |
+| `4Q + 4Q` cut companion | `(1, 4, 6, 5Q)` | Matches cost to `1.1e-14` (`<= 1.2e-14` audit) |
 
-- **Problem:** 3-cluster TFIM partitioned into $K = 3$ blocks (`3Q + 3Q + 2Q`), `2` bridge `HYQ_RZZ(-0.70 * dt)` gates ($J_{\text{intra}} = 1.0, J_{\text{bridge}} = 0.35, h_x = 0.7$, $E_0 = -7.448788$), product reference $R_Y(0.65)^{\otimes 8}|0^8\rangle$ ($E_{\text{init}} = -7.001416$, `0` cuts).
-- **Multi-cut Krylov lags (`CTRL_BOTH`, `H6`, max width `4Q`):** $\delta = 1, 2, 3$ ($M = 2, 3, 4$ basis states) give $k_{\text{cuts}} = 2, 4, 6$ ($T_b = 4, 16, 64 \le 1024$ linear terms), paired with `hyq_gevp_solve_hermitian` ([excited.h](../include/hyq/excited.h), ZNE off per [Trap #9](../_shared/traps.md)). Blueprint targets: `-7.183306`, `-7.196388`, `-7.212246`.
+### `W3` — 8Q Real-Time Quantum Krylov (`RT-QK`) Across Cut Bridges
 
-<!-- WAVE2_LIVE_SLOT: W3_8Q_RTQK — Populate live multi-cut Krylov S/H matrix-element parity vs uncut 8Q NOQKD, GEVP energies for M=2,3,4, and exact CTRL_BOTH 2Q counts on 4Q sub-circuits. -->
+- **Problem:** 3-cluster TFIM partitioned into $K = 3$ blocks (`3Q + 3Q + 2Q`), bridge `HYQ_RZZ` gates (`dt = 0.40`, $E_0 = -7.448788$, $E_{\text{ref}} = -7.001416$, `0` variational parameters).
+- **Important correction — exact two-sided `CTRL_BOTH` Krylov Gram vs. Toeplitz shortcut:** Because the first-order Trotter step $U_{\text{step}}(\Delta t = 0.40)$ does not commute with $H$, the one-sided Toeplitz shortcut $H_d = \langle \psi_{\text{ref}} | H U_{\text{step}}^d | \psi_{\text{ref}} \rangle$ violates the variational bound (**`-7.719420 < E_0 = -7.448788`** at $M = 4$). `W3` therefore evaluates the **exact two-sided `CTRL_BOTH` cut Krylov Gram** $H_{ij} = \langle \psi_i | H | \psi_j \rangle$ (`max_cut_terms = 4096`, max width **`4Q`**), paired with `hyq_gevp_solve_hermitian` ([excited.h](../include/hyq/excited.h), ZNE off per [Trap #9](../_shared/traps.md)).
 
-### `W4` — 8Q Multi-Cluster QAOA Max-Cut (`K = 3, 4`, Tied $\gamma_l$)
+| Basis Size $M$ | Cut Params `(k_cut max, T_a T_b, max_w)` | Live Exact Two-Sided Energy | Error Removed | Parity vs Uncut `8Q` |
+|---|---|---|---|---|
+| `M = 2` | `(2, 16, 4Q)` | `-7.186132` (`>= E_0`) | `41.29%` | — |
+| `M = 3` | `(4, 256, 4Q)` | `-7.197681` (`>= E_0`) | `43.87%` | — |
+| **`M = 4`** | `(6, 4096, 4Q)` | **`-7.217007`** (`>= E_0`) | **`48.19%`** (`>= 45%`) | **`<= 2.4e-14`** CPU / **`<= 4.9e-14`** GPU |
 
-- **Problem:** Weighted 8-vertex clustered graph $G_8$ (`9` edges, exact Max-Cut `6.2000`, $\min H_C = -6.2000$): two weight-`1.0` triangles (`{0,1,2}`, `{3,4,5}`) and one weight-`1.2` dimer (`{6,7}`), coupled by two weight-`0.5` bridge edges `(2,3)` and `(5,6)` exercising **tied** QAOA parameters $\gamma_l$ (§3.5).
-- **Planned scaling:** $K = 3$ (`3+3+2`, max width `4Q`): $p = 1$ (`k_cuts = 2`, **`16`** dedup sub-circuits vs `48` naive; target ratio `0.898837`), $p = 2$ (`k_cuts = 4`, **`156`** dedup vs `768` naive; target ratio `0.942920`). $K = 4 \times 2\text{Q}$ (`p = 1`, `k_cuts = 3`, max width `3Q`): **`26`** dedup sub-circuits routed through `MuxBackend`.
+### `W4` — 8Q Multi-Cluster QAOA Max-Cut (`K = 3` `EDGES3` & `K = 4` `EDGES4`, Tied $\gamma_l$)
 
-<!-- WAVE2_LIVE_SLOT: W4_8Q_QAOA_MAXCUT — Populate live K=3 (p=1,2) and K=4 (p=1) QAOA Max-Cut energies, approximation ratios, uncut parity, and tied-parameter version-counter cache invalidation checks. -->
+- **Problem:** For `K = 3` (`3+3+2`, max width `4Q`), `EDGES3` (`9` edges, exact brute-force Max-Cut **`6.2000`**) couples two weight-`1.0` triangles and one weight-`1.2` dimer via two weight-`0.5` bridges, exercising **tied** QAOA parameters $\gamma_l$ (§3.5). Because `EDGES3`'s triangles require at least `5` cut edges under any `4 x 2Q` split, the `K = 4` arm uses a 4-dimer chain `EDGES4` (exact Max-Cut **`5.5000`**, `k_cuts = 3`) routed over `MuxBackend(4 x 3Q)`.
 
-### Legacy 5Q `ibmq_ourense` Small-QPU `ReadoutFix(max_exec_qubits)` & `RTX 3050 Ti` GPU Parity
+| Arm / Graph | Plan `(k_cuts, T^2, dedup, max_w)` | Live `<H_C>` | Live Ratio | Parity `|cut - 8Q|` |
+|---|---|---|---|---|
+| `EDGES3` `p = 1` (`3+3+2`) | `(2, 16, 16, 4Q)` | `-5.572792` | **`0.8988`** (`>= 0.89`) | `<= 3.6e-15` |
+| `EDGES3` `p = 2` (`3+3+2`) | `(4, 256, 156, 4Q)` | `-5.846103` | **`0.9429`** (`>= 0.94`) | `<= 1.2e-14` |
+| `EDGES4` `p = 1` (`4 x 2Q`, `MuxBackend(4 x 3Q)`) | `(3, 64, 26, 3Q)` | `-4.523716` | **`0.8225`** | `<= 6.2e-15` |
 
-- **5Q `ibmq_ourense` (`ReadoutFix`):** Track (a) `4Q + 4Q` forging uses `ReadoutFix(4)`; Track (b) `4Q + 4Q` Hadamard cutting uses `ReadoutFix(5)` (covering both `4Q` diagonal and `5Q` ancilla-bearing sub-circuits without `HYQ_E_ARG`).
-- **`RTX 3050 Ti` (`sm_86`) CUDA Parity (`G7`):** Deterministic engines (`NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N`) must match CPU to `<= 1e-12`; `TRAJECTORIES` within `3.5 sigma`; `compute-sanitizer --tool memcheck` `0` errors.
+### Legacy 5Q `ibmq_ourense` `ReadoutFix(max_exec_qubits)` (`G6`) & `RTX 3050 Ti` CUDA Parity (`G7`)
 
-<!-- WAVE2_LIVE_SLOT: OURENSE_READOUTFIX_AND_GPU_PARITY — Populate live ibmq-ourense-2019-09-29 SUPEROP_2N + ReadoutFix(4)/ReadoutFix(5) results and laptop-01 RTX 3050 Ti (sm_86) CPU-vs-GPU parity / compute-sanitizer counts from r027c. -->
+**`G6` — Ourense `SUPEROP_2N` (`ibmq-ourense-2019-09-29`, `20,000` shots for `ReadoutFix`):**
 
-<!-- WAVE2_LIVE_SLOT: KILL_GATES_G1_G8_AND_SANITIZERS — Populate live G1-G8 verdicts (incl. G2', G3.2, G4.1/G4.2 CX counterexamples, G5 Homotopy curve, covariance variance ratio, ASan/UBSan/LSan, Guard Malloc, check_boundaries.py, and links.py). -->
+| Row | `ReadoutFix` Width | Readout-Free Ref | Live `ReadoutFix` Value | Sigma vs Readout-Free |
+|---|---|---|---|---|
+| `W1 forged E` (`4Q`, Track a) | `ReadoutFix(4)` | `-74.20859` (Air) / `-74.20863` (`laptop-01`) | **`-74.20981 +- 0.0072 Ha`** (Air) / **`-74.20957 +- 0.0072 Ha`** (`laptop-01`) | **`0.17 sigma`** (Air) / **`0.13 sigma`** (`laptop-01`) — `63x` smaller shot std-error than Track (b) |
+| `W4 p=1 cut <H_C>` (`4Q`, Track b) | `ReadoutFix(4)` | `-5.49027` (Air) / `-5.49023` (`laptop-01`) | `-5.49293 +- 0.0045` (Air) / `-5.49553 +- 0.0045` (`laptop-01`) | **`0.59 sigma`** (Air) / **`1.17 sigma`** (`laptop-01`) |
+| `W1 4+4 cut <H>` (`5Q`, Track b) | `ReadoutFix(5)` | `-73.92704` (Air) / `-73.92702` (`laptop-01`) | `-74.27851 +- 0.4513 Ha` (Air) / `-74.27818 +- 0.4513 Ha` (`laptop-01`) | **`0.78 sigma`** (Air & `laptop-01`) |
+
+*Mitigation & mux notes:* `ZNE(1,3,5)` moves readout-free forged `W1` from `-74.20863 Ha` to `-74.76032 Ha` (toward noiseless `-74.99412 Ha`) and `W4 p=1` to `-5.46710`; 2-device noisy `MuxBackend` matches a single device bit for bit (`-5.394911563095`). Static `ReadoutFix(m)` slices `ro_u[:m]`/`ro_d[:m]` across the request (on strongly asymmetric devices, use `hyq.providers.slice_physical_readout`).
+
+**`G7` — `laptop-01` `RTX 3050 Ti` (`sm_86`) CPU-vs-GPU Parity (`examples/cut_forge_workflows.py`, `318.9 s` default):**
+
+| Engine / Mode | Live Measured CPU vs GPU Difference | Gate |
+|---|---|---|
+| Noiseless `NATIVE_SV` / `PTM_PAULI` / `SUPEROP_2N` | `1.4e-14` / `1.4e-14` / **`4.3e-14`** | `<= 1e-11` (`PASS`) |
+| Ourense `PTM_PAULI` / `SUPEROP_2N` | **`1.4e-14`** / **`1.4e-14`** | `<= 1e-11` (`PASS`) |
+| `TRAJECTORIES` (`4,000` shots/group, seeds `9` vs `11`, `6/6` positive-variance) | **`max = 1.69 sigma`** (`1.6859 sigma`): `W1 forged E` **`1.5104 sigma`** (`-74.120451 +- 0.015234` vs `-74.152972 +- 0.015216`), `W1 4+4` `1.3000 sigma`, `W1 4x2` `0.5907 sigma`, `W2 <A^2>` `1.6859 sigma`, `W4 p=1` `1.4363 sigma`, `W4 p=2` `0.2518 sigma` | `6/6` & `<= 3.5 sigma` (`PASS`) |
+| `compute-sanitizer --tool memcheck --leak-check full` | **`0 errors, 0 bytes leaked`** | Clean (`PASS`) |
+
+### Verification Summary: Closed Polemos Rounds (`r027a`–`r027c`)
+
+| Round | Verdict | Verified Test & Sanitizer Counts | Key Closed Hardening |
+|---|---|---|---|
+| **`r027a`** (`619c345`, `alg`) | `PASS 0B / 0M / 1N` | Air (`UBSan`+GuardMalloc): `test_cut` **`887/887`**, `probe_reaudit` **`309/309`**; `laptop-01` (GCC `11.4` ASan+UBSan+LSan): **`887/887`**, **`309/309`**, **`0` bytes leaked**; `laptop-02` (clang 21): **`887/887`** | `mux_t` deep-copy arena (`BLOCKER-01`), Trap `#48` `hyq__cu_angles_ok` + sticky `bvqe_t.nonfinite` (`BLOCKER-02`), PSD `sig >= 1e-12 * mx` floor (`BLOCKER-03`), `HYQ_E_UNSUPPORTED` on over-width mux & `SCHRODINGER + copysamples > 0`, `UINT64_MAX` / `seconds` checks, per-step `SM.6` re-draw |
+| **`r027b`** (`6ec6dab`, `py`) | `PASS 0B / 0M / 2N` | Air: `test_cut.py` **`357/0`** (no-`ffsim`, Py `3.12.0`) & **`368/0`** (`ffsim 0.0.87`, Py `3.13.4`), **`16/16`** `py/tests`, `test_polemos_py.py` **`91/0`**; `laptop-01`: **`357/0`** & **`368/0`** (`ffsim 0.0.80`, CUDA & GCC `11.4` ASan+UBSan **`0` errors**); `laptop-02`: **`357/0`** | `ParallelMultiQpuBackend._bound_lanes` per-lane calling-thread propagation for SQLite `JobManifest` safety, `max_workers` counts calling thread, `opt.n` check, `cut_ffsim.py` Trap `#47`/`#48` guards, `13/13` cumulative findings closed |
+| **`r027c`** (`0267915`, `examples`) | `PASS 0B / 0M / 1N` | Air: `13.1 s` default (`120/120` & `240/240` handles closed pre-GC, `HYQ_USE_GPU=1` fail-closed `rc = 1`, `make test-examples` `rc = 0`); `laptop-01`: `318.9 s` default, `G6` Track (a)+(b) `ReadoutFix(4/5)`, `G7` `6/6 <= 1.69 sigma`, memcheck **`0 errors, 0 bytes leaked`** | `probe()` reads `f.energy_var` (`MEDIUM-01`), `G6` includes Track (a) `ReadoutFix(4)` (`MEDIUM-02`), static readout-slice comment (`NIT-01`), `7/7` disclosures accepted |
 
 ---
 

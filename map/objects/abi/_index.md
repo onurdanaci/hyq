@@ -4,6 +4,7 @@
 - [QNG, VarQITE & Shadow-Pool ADAPT-VQE](hyq-adaptive.md) - Untied Pauli-rotation lowering, Fubini-Study metric solvers, and shadow-screened ADAPT-VQE (verified)
 - [Ansatz, Feature Maps & QKernelExt](hyq-ansatz.md) - Variational ansatz builders, feature-map expansion specs, and extended quantum kernel runner (verified)
 - [hyq_alg & hyq_backend ABI Tables](hyq-core-vtables.md) - Inversion-of-control C99 role vtables and request/reply batch structs (verified)
+- [Circuit Cutting & Entanglement Forging (cut.h)](hyq-cut.md) - Track (a) IBM entanglement forging and Track (b) Leiden multi-block gate cutting plus MuxBackend on frozen HYQ_ABI = 3 (verified)
 - [Dissipative Quantum Eigensolver (DQE)](hyq-dqe.md) - Unrolled Stinespring bath-ancilla cooling (Mode A filtered Lindblad and Mode B 3-op local weak measurement) (verified)
 - [Excited-State Algorithms & GEVP](hyq-excited.md) - Regularized Hermitian GEVP, operator QSE, multi-state NO-QKD, 3-mode VQD, and weighted SSVQE (verified)
 - [Gradient, Derivative-Free & Circuit-Aware Optimizers](hyq-optimizers-grad.md) - Layer A (opt_ext.h) hyq_grad_opt/dfree optimizers and Layer B (grad.h) PSR, Rotosolve, QN-SPSA, and GradVQE (verified)

@@ -10,6 +10,7 @@ One job: implement all eight hybrid quantum algorithm families and their equal-b
 - Reference (every run): `../include/hyq/opt_ext.h`
 - Reference (every run): `../include/hyq/grad.h`
 - Reference (every run): `../include/hyq/dqe.h`
+- Reference (every run): `../include/hyq/cut.h`
 - Reference (every run): `../_shared/abi-rules.md`
 - Reference (every run): `../_shared/honesty-rules.md`
 - Reference (every run): `../_shared/traps.md`
@@ -33,12 +34,15 @@ Do NOT load: `device.h`, `compile/`, `sim/`, `py/`, or `_shared/blueprint.md`.
    - Extends `src/vqd.c` (`default_opt_kind = 5..8`) and `src/shadow_adapt.c` (`inner_opt_kind = 5..9`) without changing struct layouts.
 5. **Phase 16 (`r026a`, `dqe.h`):**
    - `src/dqe.c`: non-variational (`nparams == 0`) unrolled Stinespring bath-ancilla cooling — Mode A (`DQELindblad`, Ding–Chen–Lin filtered Lindblad with dimensionless `dq_wval`, `eta = sqrt(tau)/m_G`, auto ERF `a = max(2*||H_nid||_1, 1.5*Delta)`) and Mode B (`DQELocal`, Cubitt 3-op weak measurement). Verified by `tests/test_dqe.c` (`172/0`, Polemos Re-Audit #1 `PASS 0/0/0`).
+6. **Phase 17 (`r027a`, `cut.h`):**
+   - `src/{cut_internal.h,cut.c,forge.c}`: `22` C99 exports and `7` zero-pad LP64 structs (`72/80/48/80/88/104/72 B`) for Track (a) IBM entanglement forging (`SCHRODINGER`/`HEISENBERG`, `SM.3`, `SM.10` Jacobi), Track (b) Leiden multi-block gate cutting (`App. A` `0`-Toffoli, `CTRL_BOTH`, `104 B` PSD detector, `Sub`/`Sign`/`Homotopy`), and `hyq_cut_mux_backend_new` (`mux_t` deep-copy arena). Verified by `tests/test_cut.c` (`887/887`, Polemos Re-Audit #1 `PASS 0B/0M/1N`).
 
 ## Docs & Glossary
 - [Wiki 06 — Optimizers & Hybrid Algorithms](../wiki/06-optimizers-and-algorithms.md)
 - [Wiki 13 — Gradients & Quantum-Aware Optimizers](../wiki/13-gradients-and-quantum-aware-optimizers.md)
 - [Wiki 14 — Dissipative Quantum Eigensolver](../wiki/14-dissipative-quantum-eigensolver.md)
-- [Glossary — Algorithms](../glossary/algorithms.md) · [Glossary — DQE](../glossary/dissipative-quantum-eigensolver.md)
+- [Wiki 15 — Horizontal Circuit Cutting & Entanglement Forging](../wiki/15-circuit-cutting-and-entanglement-forging.md)
+- [Glossary — Algorithms](../glossary/algorithms.md) · [Glossary — DQE](../glossary/dissipative-quantum-eigensolver.md) · [Glossary — Cutting & Forging](../glossary/circuit-cutting-and-forging.md)
 
 ## Outputs
 - `libhyq_alg` -> `../build/`

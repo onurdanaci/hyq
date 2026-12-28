@@ -17,6 +17,6 @@ Two zero-conflict waves, **reciprocally audited by Claude Opus Hitman** (`03_pol
 | Stage | Owner | Gate Artifact |
 |---|---|---|
 | [01_brief](01_brief/CONTEXT.md) | Orchestrator (Neon) + Carbon | [01_brief/output/check.md](01_brief/output/check.md) |
-| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | `02_strike/output/check.md` |
+| [02_strike](02_strike/CONTEXT.md) | Helium Writers (`helium_writer`) | [02_strike/output/check.md](02_strike/output/check.md) |
 | [03_polemos](03_polemos/CONTEXT.md) | `claude-opus-hitman` (cross-vendor reciprocal!) | `03_polemos/output/check.md` |
 | [04_aufhebung](04_aufhebung/CONTEXT.md) | Orchestrator (Neon) + Carbon | `04_aufhebung/output/check.md` |
