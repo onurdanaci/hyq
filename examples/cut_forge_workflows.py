@@ -763,16 +763,30 @@ def noisy(out):
         with hyq.NoisySim(hw, comp, seed=9, **so) as dm, hyq.NoisySim(hw0, comp, seed=9, **so) as dm0:
             print("      %-34s %12s %12s %12s %20s %7s" % ("quantity (register)", "noiseless", "noisy", "readout-free",
                                                        "ReadoutFix (shots)", "sigma"))
-            for name, fn, m, shots in (
-                    ("W4 p=1 cut <H_C> (4Q)", lambda be, **kw: cut.cut_eval_observable(plan4, HC, th4, be, **kw), 4, 20000),
-                    ("W1 4+4 cut <H> (5Q)", lambda be, **kw: cut.cut_eval_observable(plan_b, H8, thb, be, **kw), 5, 20000)):
-                En, Ed, E0 = fn(ref).value, fn(dm).value, fn(dm0).value
+            def cutv(plan, O, th):  # Track (b): (value, variance, flags)
+                def f(be, **kw):
+                    r = cut.cut_eval_observable(plan, O, th, be, **kw)
+                    return r.value, r.variance, r.flags
+                return f
+
+            def forged(be, **kw):  # Track (a): forged energy on 4Q registers
+                r = cut.forge_eval_energy(U, thf, REFS, H8, be, **kw)
+                return r.energy, r.energy_var, r.flags
+            # ReadoutFix(m) takes one static slice ro_u[:m] / ro_d[:m] for the whole request, while the compiler routes
+            # sub-circuits onto different physical layouts; Ourense's readout rates are near-uniform (1.1 - 3.1 %), so
+            # the residual stays well inside the shot error here. On strongly asymmetric devices, slice per item with
+            # hyq.providers.slice_physical_readout instead.
+            for name, fn, m, shots in (("W1 forged E (4Q, Track a)", forged, 4, 20000),
+                                       ("W4 p=1 cut <H_C> (4Q, Track b)", cutv(plan4, HC, th4), 4, 20000),
+                                       ("W1 4+4 cut <H> (5Q, Track b)", cutv(plan_b, H8, thb), 5, 20000)):
+                En, Ed, E0 = fn(ref)[0], fn(dm)[0], fn(dm0)[0]
                 with hyq.ReadoutFix(dm, list(hw.struct.ro_u[:m]), list(hw.struct.ro_d[:m]), m) as fx:
-                    r = fn(fx, shots_per_group=shots)
-                sd = math.sqrt(max(r.variance, 0.0))
-                sig = abs(r.value - E0) / sd if sd > 0 else float("inf")
-                print("      %-34s %12.5f %12.5f %12.5f %12.5f +- %.4f %6.2f" % (name, En, Ed, E0, r.value, sd, sig))
-                expect(bool(r.flags & _abi.HYQ_FLAG_MITIGATED) and sig <= 4.0, "ReadoutFix(%d) %s %.2f sigma" % (m, name, sig))
+                    val, var, flags = fn(fx, shots_per_group=shots)
+                sd = math.sqrt(max(var, 0.0))
+                sig = abs(val - E0) / sd if sd > 0 else float("inf")
+                print("      %-34s %12.5f %12.5f %12.5f %12.5f +- %.4f %6.2f" % (name, En, Ed, E0, val, sd, sig))
+                expect(bool(flags & _abi.HYQ_FLAG_MITIGATED) and sd > 0 and sig <= 4.0,
+                       "ReadoutFix(%d) %s %.2f sigma" % (m, name, sig))
             # Track (a) on 4Q registers: exact noisy forging (readout included, then readout-free) and ZNE
             fn_ = cut.forge_eval_energy(U, thf, REFS, H8, ref).energy
             fd = cut.forge_eval_energy(U, thf, REFS, H8, dm)
@@ -803,7 +817,7 @@ def probe(be, out, shots=0):
     U, thf, H8 = cut.forge_hop_ansatz(4, 3), out["w1_theta"], out["H8"]
     kw = {"shots_per_group": shots} if shots else {}
     f = cut.forge_eval_energy(U, thf, REFS, H8, be, **kw)
-    v.append(("W1 forged E", f.energy, getattr(f, "variance", 0.0)))
+    v.append(("W1 forged E", f.energy, f.energy_var))
     for kind in ("4+4", "4x2"):
         plan, th = out["w1b_" + kind]
         r = cut.cut_eval_observable(plan, H8, th, be, **kw)
@@ -851,10 +865,15 @@ def gpu_parity(out):
         with hyq.NoisySim(hw, comp, seed=9, method=_abi.HYQ_SIM_TRAJECTORIES, cp_policy=_abi.HYQ_CP_CLIP_AER) as c, \
                 hyq.GpuNoisySim(hw, comp, seed=11, method=_abi.HYQ_SIM_TRAJECTORIES, cp_policy=_abi.HYQ_CP_CLIP_AER) as g:
             pc, pg = probe(c, out, shots=4000), probe(g, out, shots=4000)
+        # every shot quantity (Track (a) forged energy and Track (b) cut values) carries a variance on both sides
+        pos = all(a[2] > 0 and b[2] > 0 for a, b in zip(pc, pg))
         zs = [abs(a[1] - b[1]) / math.sqrt(a[2] + b[2]) for a, b in zip(pc, pg) if a[2] + b[2] > 0]
-        print("    Ourense   TRAJECTORIES (4000 shots/group, independent seeds) %d quantities, max |CPU - GPU| = %.2f sigma"
-              % (len(zs), max(zs)))
-        expect(len(zs) >= 4 and max(zs) <= 4.0, "GPU TRAJECTORIES within 4 sigma (%.2f)" % max(zs))
+        print("    Ourense   TRAJECTORIES (4000 shots/group, independent seeds) %d / %d quantities (forged + cut), "
+              "max |CPU - GPU| = %.2f sigma" % (len(zs), len(pc), max(zs)))
+        for (nm, a, va), (_, b, vb) in zip(pc, pg):
+            print("      %-12s CPU %.6f +- %.6f  GPU %.6f +- %.6f" % (nm, a, math.sqrt(va), b, math.sqrt(vb)))
+        expect(pos and len(zs) == len(pc) == 6 and max(zs) <= 3.5,
+               "GPU TRAJECTORIES: all 6 shot quantities positive-variance and within 3.5 sigma (%.2f)" % max(zs))
 
 
 # ======================================================================== main

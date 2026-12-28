@@ -80,3 +80,22 @@ make test-examples                                              # includes it
 ## 6. Dependency note
 
 These runs used the r027b Python at `3acce0f`. Carbon's r027b audit (fail) then required a re-strike of `py/hyq/cut.py` and `cut_ffsim.py`. The example calls none of the changed paths with arguments the re-strike now refuses (every optimizer matches its parameter count; no `custom_pairs`; enum names only). The r027b v3 fleet runs execute `make test-examples`, and so this example, on the re-struck Python on all three hosts. The r027b strike report lists those runs.
+
+## 7. Re-strike 1: answers to Carbon's 03_polemos fail (0 blockers, 2 medium, 1 nit)
+
+All three findings are fixed in `examples/cut_forge_workflows.py` (887 → 906 lines). Nothing else changed. Carbon accepted all 7 disclosures in section 2.
+
+| Finding | Fix | Measured |
+|---|---|---|
+| MEDIUM-01: `probe()` read a missing `f.variance`, so `getattr` fell back to 0.0 and the Track (a) forged energy silently dropped out of the G7 TRAJECTORIES parity; the `>= 4` count check was fail-open | `probe()` reads `f.energy_var`. `gpu_parity()` now requires: every shot quantity has positive variance on both CPU and GPU; `len(zs) == len(pc) == 6`; and `max z <= 3.5` (p027 G7; the brief's 4.0 also holds). Each quantity's CPU and GPU value ± σ is printed. | laptop-01 RTX 3050 Ti, default mode: 6 / 6 quantities, forged energy CPU −74.120451 ± 0.015234 vs GPU −74.152972 ± 0.015216 (1.51σ). Max over all six: 1.69σ. Example passes in 313.6 s. |
+| MEDIUM-02: G6 had no Track (a) `ReadoutFix(4)` row | `noisy()` now runs one table over three rows: W1 forged E (4Q, Track a), and the two Track (b) cut rows. Each row runs `ReadoutFix(m)` at 20000 shots and must have `HYQ_FLAG_MITIGATED` set, σ > 0, and land within 4σ of the readout-free reference. | Air: forged ReadoutFix(4) −74.20981 ± 0.0072 against readout-free −74.20859 (0.17σ), the same value Carbon measured. Track (b) rows are unchanged (0.59σ, 0.78σ). The forged row's shot error (7.2 mHa) is 63× smaller than the 4+4 cut row's (451 mHa) on the same state. |
+| NIT-01: one static readout slice for routed sub-circuits | A comment in `noisy()` says `ReadoutFix(m)` takes one slice `ro_u[:m]` / `ro_d[:m]` for the whole request, while the compiler routes sub-circuits onto different physical layouts. Ourense's near-uniform rates keep the residual inside the shot error. On asymmetric hardware, slice per item with `hyq.providers.slice_physical_readout`. | Comment only. |
+
+**Re-strike 1 runs.**
+
+| Run | Result |
+|---|---|
+| Air (Apple clang) | example passes in 13.8 s (G section skipped: no CUDA); `make test-examples` passes |
+| [laptop-02 v4](../../../../../runs/20261228T193409Z-laptop-02-py-cut-appleclang-v4/step-results.md) (r027b fleet run; its examples step runs this example) | examples pass (11.7 s) |
+| [laptop-01 v4](../../../../../runs/20261228T193409Z-laptop-01-py-cut-gcc-gpu-ffsim-v4/step-results.md) (r027b fleet run, RTX 3050 Ti; examples step) | examples pass (313.6 s), G7 6 / 6 quantities, max 1.69σ |
+| [laptop-01 default v2](../../../../../runs/20261228T194828Z-laptop-01-cut-workflows-gpu-default-v2/summary.md) (dedicated run, full sections N and G) | passes in 314.5 s. G6: forged ReadoutFix(4) 0.13σ, W4 ReadoutFix(4) 1.17σ, W1 4+4 ReadoutFix(5) 0.78σ; the W4 row differs from Air's 0.59σ because of the cross-host noisy θ* drift disclosed in §2.8. G7: deterministic parity ≤ 4.3e-14, TRAJECTORIES 6 / 6 quantities, max 1.69σ. |
