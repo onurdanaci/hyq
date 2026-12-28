@@ -14,6 +14,7 @@ One job: hold the minimal C99 headers shared across linkable libraries. **FROZEN
 | `sim.h` | `sim`, `py`, `acceptance`, `examples` |
 | `alg.h` | `alg`, `py`, `acceptance`, `examples` |
 | `grad.h` | Additive (`r025b`): `alg`, `py`, `acceptance`, `examples` (includes only `core.h`, `opt.h`, `opt_ext.h`, `primitives.h`) |
+| `dqe.h` | Additive (`r026a`): `alg`, `py`, `acceptance`, `examples` (includes only `core.h`, `primitives.h`) |
 
 ## Check
 Run `python3 _tools/check_boundaries.py` and compile every header with `clang -std=c99 -pedantic -Wall -Wextra -Werror`.

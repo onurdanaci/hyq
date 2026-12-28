@@ -1,7 +1,7 @@
 # Python API (`py/hyq/`)
 
 Stdlib-only `ctypes` bindings for the frozen C99 ABI (`HYQ_ABI = 3`).
-Sources: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [draw.py](../py/hyq/draw.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [optimizers.py](../py/hyq/optimizers.py), [primitives.py](../py/hyq/primitives.py), [providers/__init__.py](../py/hyq/providers/__init__.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
+Sources: [_abi.py](../py/hyq/_abi.py), [adaptive.py](../py/hyq/adaptive.py), [algorithms.py](../py/hyq/algorithms.py), [ansatz.py](../py/hyq/ansatz.py), [backends.py](../py/hyq/backends.py), [cal.py](../py/hyq/cal.py), [dqe.py](../py/hyq/dqe.py), [draw.py](../py/hyq/draw.py), [excited.py](../py/hyq/excited.py), [gpu.py](../py/hyq/gpu.py), [hardware.py](../py/hyq/hardware.py), [optimizers.py](../py/hyq/optimizers.py), [primitives.py](../py/hyq/primitives.py), [providers/__init__.py](../py/hyq/providers/__init__.py), [report.py](../py/hyq/report.py), [shadows.py](../py/hyq/shadows.py), [tap.py](../py/hyq/tap.py).
 
 For `CalBundle` and `CalHardware` (`cal.py`, `r015`), see [cal.md](cal.md). For `QAOA` and `qaoa_eval_cost` (`qaoa.h`, `r016`), see [algorithms.md](algorithms.md).
 
@@ -221,3 +221,15 @@ Stdlib-only wrapper around [opt_ext.h](../include/hyq/opt_ext.h) and [grad.h](..
 | `inspect_param_spectrum` | `inspect_param_spectrum(circuit) -> list[ParamSpectrum]`. |
 | `eval_psr_gradient` | `eval_psr_gradient(ansatz, H, theta, backend, ...) -> PsrGradient` (one request, `1 + 2U` items). |
 | `eval_fubini_study` | `eval_fubini_study(ansatz, theta, backend, *, metric="block_diag", overlap="adjoint", ...) -> FubiniStudy`. |
+
+## 13. `dqe.py` — Dissipative Quantum Eigensolver (`r026b`)
+
+Stdlib-only `ctypes` wrapper around [dqe.h](../include/hyq/dqe.h), re-exported from `py/hyq/__init__.py`. Import-time `_layout_check()` asserts `128 B` (`HyqDqeLindbladOptions`) and `88 B` (`HyqDqeLocalOptions`) against `*_options_init()`. Enforces Trap `#38`/`#47`/`#48` guards (borrowed inputs pinned, `bool`/`float` rejected for integer/enum fields, finite `init_theta` length-checked).
+
+| Symbol | Signature / Role |
+|---|---|
+| `HAVE_DQE_SYMBOLS` | `bool` — `False` if loaded `libhyq` predates `r026a`. |
+| `DQELindblad` | Mode A `Algorithm` (`filter="erf"|"gaussian"`, `split="strang"|"first"`, `eval_schedule="progressive"|"batch_all"|"final_only"`, `.history()`, `.circuit(checkpoint=-1) -> OwnedCircuit`). |
+| `DQELocal` | Mode B `Algorithm` (`kick="cycle_support"|"first_qubit"`, `eval_schedule=...`, `.history()`, `.circuit(checkpoint=-1) -> OwnedCircuit`). |
+| `dqe_lindblad_circuit` / `dqe_local_circuit` | Standalone parameter-free `OwnedCircuit` builders at `round_upto` / `steps_upto`. |
+| `dqe_eval_round` | Single-request evaluator returning `{energy, energy_var, anc_jump_rate, total_qubits, flags, cost}`. |

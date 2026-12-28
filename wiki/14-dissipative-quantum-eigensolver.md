@@ -1,6 +1,6 @@
 # 14 — Dissipative Quantum Eigensolver (`DQE`)
 
-> **Phase 16 status (`r026a`–`r026c`, Wave 1 draft — `HYQ_ABI = 3` untouched).** This chapter presents the mathematical foundations, unrolled Stinespring circuit constructions, exact `1Q` analytical anchors, resource budgets, and honest convergence limits of `hyq`'s additive Dissipative Quantum Eigensolver (`include/hyq/dqe.h`, `py/hyq/dqe.py`). Live execution outputs and measured `Air` CPU / `laptop-01` `RTX 3050 Ti` benchmark tables are reserved in `WAVE2_LIVE_SLOT` placeholders and will be populated after `r026a`–`r026b` pass.
+> **Phase 16 status (`r026a`–`r026b` `done`, `r026c` Wave 2 drafted — `HYQ_ABI = 3` untouched).** This chapter presents the mathematical foundations, unrolled Stinespring circuit constructions, exact `1Q` analytical anchors, resource budgets, blueprint errata alignments (`E1`–`E9`), and honest convergence limits of `hyq`'s additive Dissipative Quantum Eigensolver ([dqe.h](../include/hyq/dqe.h), [py/hyq/dqe.py](../py/hyq/dqe.py)), with verified live outputs from `Air` CPU and `laptop-01` `RTX 3050 Ti` (`sm_86`) runs.
 
 In [Chapter 06](06-optimizers-and-algorithms.md) and [Chapter 13](13-gradients-and-quantum-aware-optimizers.md), we prepared ground states with **variational quantum algorithms** (`VQE`, `QAOA`, `VQD`, `SSVQE`, `ShadowAdapt`). Those methods place a parameterized ansatz $U(\theta)$ on a quantum processor and let a **classical optimizer** (`SPSA`, `L-BFGS`, `Adam`, `Rotosolve`, `QN-SPSA`) iteratively minimize $\langle\psi(\theta)|H|\psi(\theta)\rangle$.
 
@@ -107,7 +107,9 @@ Both real-valued spectral filters satisfy $\hat{f}(\omega) \in [0, 1]$ (implying
 
 1. **Soft-Box Error-Function Filter (`HYQ_DQE_FILTER_ERF`, default; `arXiv:2308.15676` Eq. 21):**
    $$\hat{f}_{\text{erf}}(\omega) = \frac{1}{2}\left[\mathrm{erf}\!\left(\frac{\omega + a}{\sqrt{2}\sigma}\right) - \mathrm{erf}\!\left(\frac{\omega + b}{\sqrt{2}\sigma}\right)\right], \qquad f_{\text{erf}}(s) = e^{-\frac{1}{2}\sigma^2 s^2}\,e^{+i\frac{a+b}{2}s}\cdot\begin{cases}\dfrac{a-b}{2\pi}, & s = 0,\\[6pt]\dfrac{\sin\!\big(\frac{a-b}{2}s\big)}{\pi s}, & s \neq 0.\end{cases}$$
-   Auto defaults: $a = \max(2\|H_{\text{non-id}}\|_1, 1.5\Delta)$, $b = 0.55\,\Delta$, $\sigma = 0.22\,\Delta$, giving $b/\sigma = 2.5 \implies \hat{f}_{\text{erf}}(0) \le 6.21 \times 10^{-3}$ and $\hat{f}_{\text{erf}}(+\Delta) \le 9.6 \times 10^{-13}$.
+   Auto defaults: $a = \max(2\|H_{\text{non-id}}\|_1, 1.5\Delta)$, $b = 0.55\,\Delta$, $\sigma = 0.22\,\Delta$, giving $b/\sigma = 2.5 \implies \hat{f}_{\text{erf}}(0) \le 6.21 \times 10^{-3}$ and $\hat{f}_{\text{erf}}(+\Delta) \le 9.6 \times 10^{-13}$. (*Erratum `E1`:* blueprint §2.3 wrote $a = W_{\text{est}}$, which violates $b < a$ for large `gap_est`; `alg/src/dqe.c` implements §4.2's $\max(2\|H_{\text{non-id}}\|_1, 1.5\Delta)$.)
+
+   To preserve exact **energy-scale invariance** under $(H, \Delta, a, b, \sigma) \mapsto \alpha(H, \Delta, a, b, \sigma)$ with `coherent_drift = 0`, `dq_wval` in `alg/src/dqe.c` computes every quadrature weight $w_j = \Delta s\,f(s_j)$ strictly from dimensionless products ($z = \sigma s$, $u = \frac{1}{2}(a - b)s$, $\sigma\Delta s$, $\frac{1}{2}(a - b)\Delta s$, $(\frac{1}{2}a + \frac{1}{2}b)s$) and replaces `sin(u)/u` with `1.0 - u*u/6.0` only when the **dimensionless** phase satisfies $|u| < 10^{-8}$ (*Erratum `E8`*: replacing blueprint §4.4's dimensional `|s| < 1e-12` parenthetical; verified across $\alpha \in [10^{-300}, 10^{300}]$ with `ERF` max diff $\le 6.44 \times 10^{-15}$ and `GAUSSIAN` max diff $\le 1.10 \times 10^{-14}$). When `coherent_drift = 0`, the `drift_steps > INT32_MAX` guard is skipped.
 
 2. **Gaussian Bandpass Filter (`HYQ_DQE_FILTER_GAUSSIAN`):**
    $$\hat{f}_{\text{gauss}}(\omega) = \exp\!\left(-\frac{(\omega + \omega_0)^2}{2\sigma^2}\right), \qquad f_{\text{gauss}}(s) = \frac{\sigma}{\sqrt{2\pi}}\,e^{-\frac{1}{2}\sigma^2 s^2}\,e^{+i\omega_0 s}.$$
@@ -149,7 +151,7 @@ Each quadrature weight $w_j = |w_j|e^{i\varphi_j}$ ($\varphi_j = \mathrm{atan2}(
 Rather than re-simulating $e^{\pm i H s_j}$ from scratch at every node $j$, the circuit executes a **telescoped time-walk** built from a single elementary Trotter step $U_{\Delta s} \approx e^{-i H \Delta s}$ and its **exact gate-by-gate adjoint** $U_{\Delta s}^\dagger$:
 
 - **Critical unitary-conjugation invariant:** For `trotter_order == 2` (symmetric Strang), $U_{\Delta s}(-\Delta s) = U_{\Delta s}(+\Delta s)^\dagger$ holds identically. For `trotter_order == 1`, $U_{\Delta s}^\dagger$ **must** reverse the term order with negated angles. Moreover, boundary pre-/post-walks **must** emit $N_q$ exact repetitions of $U_{\Delta s}^\dagger$ (or $U_{\Delta s}$) so that $(U_{\Delta s})^{N_q}(U_{\Delta s}^\dagger)^{N_q} = I$ cancels identically at $j = 0$ and preserves dark-state interference!
-- **Symmetric Strang (`HYQ_DQE_SPLIT_STRANG`, default — $O(\tau^2)$ reduced error):** For $m_G$ substeps ($\eta = \sqrt{\tau}/m_G$):
+- **Symmetric Strang (`HYQ_DQE_SPLIT_STRANG`, default — $O(\tau^2)$ reduced error):** For $m_G$ substeps ($\eta = \sqrt{\tau}/m_G$; *Erratum `E2`*: blueprint §2.4 parenthetically wrote $\sqrt{\tau / m_G}$, whereas §3.3 and `alg/src/dqe.c` use $\sqrt{\tau}/m_G$ so $(e^{-i\eta G})^{m_G} = e^{-i\sqrt{\tau}G}$):
   1. Pre-walk $(U_{\Delta s}^\dagger)^{N_q}$ (only before substep `0` when $m_G > 1$, since interior boundary walks cancel);
   2. Forward half-sweep $j = -N_q \dots N_q - 1$: $V_j(0.5\,\eta)$, then $U_{\Delta s}$;
   3. Turnaround node $j = +N_q$: merged $V_{+N_q}(\eta)$;
@@ -179,6 +181,8 @@ $$\exp(-i\sqrt{\tau}\,G)\big(|1\rangle_{\text{sys}}|0\rangle_{\text{anc}}\big) =
 | $\tau = 1.0$ ($\sqrt{\tau} = 1.0$) | `4` | $1 - \cos^8(1.0) = 0.9979687075290505$ | $-0.4979687075290505$ |
 | $\tau = \pi^2/4 \approx 2.4674011002723395$ | `1` | **`1.0000000000000000`** | **`-0.5000000000000000`** |
 
+> **Quadrature resolution note (*Erratum `E9`*):** Realizing the ideal $\kappa_- = 1, \kappa_+ = 0$ limit to $\le 10^{-12}$ with a narrow Gaussian ($\omega_0 = 1$, $\sigma = 0.2$, $S_{\max} = 50$) requires explicit `quad_order = 100` ($\kappa_+ \approx 10^{-17}$), because automatic $N_{q,\text{auto}} = 22$ leaves an alias tail $\kappa_+ \approx 2 \times 10^{-3}$. Under `quad_order = 100`, all three cases pass in `alg/tests/test_dqe.c` with worst error `2.2e-13` for $F$ and `1.1e-13` for $E$.
+
 **Anchor 2 — Explicit 5-Point ($N_q = 2$) Gaussian Quadrature (`HYQ_DQE_FILTER_GAUSSIAN`):**
 Set $\omega_0 = 1.0$, $\sigma = 0.4$, $S_{\max} = 3.0$, $N_q = 2$ ($\Delta s = 1.5$, nodes $s_j \in \{-3.0, -1.5, 0.0, +1.5, +3.0\}$), $\tau = 1.0$, `coherent_drift = 0`:
 
@@ -188,9 +192,9 @@ Set $\omega_0 = 1.0$, $\sigma = 0.4$, $S_{\max} = 3.0$, $N_q = 2$ ($\Delta s = 1
 | `±1` | `±1.5` | `+0.0141428255612385 ± 0.1994339224786182 i` | `0.1999347617350798` | `±1.5` |
 | `0` | `0.0` | `+0.2393653682408596 + 0.0 i` | `0.2393653682408596` | `0.0` |
 
-This yields $\kappa_- = \hat{f}_Q(-1) = +0.7557465247009471$ and $\kappa_+ = \hat{f}_Q(+1) = -0.0446314515677530$. The exact matrix exponential gives $F_1^{\text{exact}} = \sin^2(0.7557465247009471) = 0.4703657384503572$ and $E_1^{\text{exact}} = +0.0296342615496428$; the blueprint's 2nd-order Strang telescoped `hyq_circuit` ($m_G = 1$) gives $F_1^{\text{circuit}} = 0.4703657384503567$ (**15-digit agreement**, $\|U_{\text{circuit}} - e^{-i G_Q}\|_2 = 6.304347 \times 10^{-5}$).
+This yields $\kappa_- = \hat{f}_Q(-1) = +0.7557465247009471$ and $\kappa_+ = \hat{f}_Q(+1) = -0.0446314515677530$. The exact matrix exponential gives $F_1^{\text{exact}} = \sin^2(0.7557465247009471) = 0.4703657384503572$ and $E_1^{\text{exact}} = +0.0296342615496428$; the 2nd-order Strang telescoped `hyq_circuit` ($m_G = 1$) evaluates to $F_1^{\text{circuit}} = 0.4703657384503570$–`...573` (~5 ULPs, `15`-digit agreement; *Erratum `E4`*: blueprint §2.8 quoted the 16th digit as `...567`).
 
-*(These two anchors are design specifications from the blueprint for `alg/tests/test_dqe.c`.)*
+*(Both anchors are verified in `alg/tests/test_dqe.c` against the reference oracle, and `G1` checks `18` `n = 1..3` Mode B cases vs. host Kraus iteration with worst entry error `4.6e-15`.)*
 
 ---
 
@@ -296,56 +300,158 @@ Instead of drifting monotonically to $c_I = \mathrm{Tr}(H)/2^n$, noisy DQE stabi
 
 - **Post-round spectator immunity:** Once round $r$ finishes touching ancilla $a_r$, neither subsequent gates nor $H_{\text{sys}} \otimes I_{\text{anc}}$ ever touch $a_r$. By trace preservation, arbitrary idle decoherence on $a_r$ after round $r$ has **identically zero** effect on $\rho_{\text{sys}}$.
 - **Pre-round spectator waiting ([Trap #16](../_shared/traps.md)):** Before round $r$, $a_r$ sits in $|0\rangle$. Pure dephasing ($T_2/T_2^*$) leaves $|0\rangle\langle 0|$ invariant; only finite-temperature thermal excitation $p_e$ ([Trap #13](../_shared/traps.md)) injects a minor reverse-jump perturbation $O(p_e t_{\text{wait}}/T_1)$. Under `HYQ_DQE_EVAL_PROGRESSIVE`, checkpoint $r$ allocates only $n + r$ qubits (zero unused future wires).
-- **Mitigation & `ReadoutFix(n_sys)` safety ([Trap #42](../_shared/traps.md)):** All 2Q gates lower to Clifford `CX`/`CZ` ladders ([Trap #14](../_shared/traps.md)), supporting 2Q Pauli twirling, `ZNE` ([Trap #21](../_shared/traps.md)), and `hyq_readout_fix_new`. Crucially, `measure_ancilla_jumps` defaults to **`0`** so an `n_sys`-wide `ReadoutFix` never encounters observable bits $\ge n_{\text{sys}}$. Setting `measure_ancilla_jumps = 1` piggybacks $\langle(I - Z_{N-1})/2\rangle$ on the already-diagonal last bath ancilla at zero extra circuit cost (when `ReadoutFix` is not restricting bit width to `n_sys`).
+- **Mitigation & `ReadoutFix(n_sys)` safety:** All 2Q gates lower to Clifford `CX`/`CZ` ladders ([Trap #14](../_shared/traps.md)), supporting 2Q Pauli twirling, `ZNE` ([Trap #21](../_shared/traps.md)), and `hyq_readout_fix_new`. Crucially, `measure_ancilla_jumps` defaults to **`0`**. Passing `measure_ancilla_jumps=True` (`1`) with `ReadoutFix(n_sys)` is refused (`HYQ_E_ARG`) because the jump observable reads bath ancilla wire `N - 1 >= n_sys`, which lies **outside** the `n_sys` system qubits that `ReadoutFix` corrects. When `ReadoutFix` is not restricting bit width to `n_sys`, setting `measure_ancilla_jumps = 1` piggybacks $\langle(I - Z_{N-1})/2\rangle$ onto the already-diagonal last bath ancilla at zero extra circuit cost.
 
 ---
 
-## 6. Honest Limits, QMA-Hardness Caveats & Planned API Surface
+## 6. Honest Limits, QMA-Hardness Caveats & API Surface
 
 Finding the ground-state energy of a general $k$-local Hamiltonian ($k \ge 2$) to $1/\mathrm{poly}(n)$ accuracy is **QMA-complete** (Kitaev; Kempe–Kitaev–Regev). No dissipative quantum algorithm prepares arbitrary ground states in unconditional polynomial time:
 
 1. **Mode A mixing gap:** Achieving infidelity $\epsilon$ requires both spectral gap $\Delta = E_1 - E_0 > 0$ ($S_{\max} = O(\Delta^{-1}\sqrt{\log(1/\epsilon)})$) and a non-vanishing **Lindblad mixing gap** $\gamma_{\text{mix}} > 0$ connecting excited states to $|\psi_0\rangle$ through $\{A_m\}$ without dark excited traps. On glassy or QMA-hard instances, $S_{\max}$ or $R \sim \gamma_{\text{mix}}^{-1}\log(1/\epsilon)$ can grow super-polynomially.
-2. **Mode B frustration & global traps:** Post-selection-free local kicks reach an exact fixed point only when frustration-free ($\Pi_b|\psi_0\rangle = 0$). On frustrated models, local kicks stall at $E_{\text{floor}}^{\text{loc}} > E_0$; eliminating that bias with local weak measurements alone requires post-selection (exponentially small survival $e^{-\beta(E_0 - E_{\text{base}})}$) or exponentially many resets in the worst case.
-3. **Linear qubit width $N = n + M \le 62$:** Unrolled ancillas make total simulation space $2^{n+M}$. For example, a 6Q $J_1$–$J_2$ chain has $B = 27$ non-identity Pauli terms, so one full Mode B sweep requires $N = 6 + 27 = 33$ qubits—above the `26Q` statevector ceiling—unless `max_steps` caps $S$.
+2. **Mode B frustration, limit-cycle ripple & global traps (*Erratum `E7`*):** Post-selection-free local kicks reach an exact fixed point only when frustration-free ($\Pi_b|\psi_0\rangle = 0$). On frustrated models, local kicks stall at $E_{\text{floor}}^{\text{loc}} > E_0$ and can oscillate even **across sweep boundaries**: on the `3Q` XXZ triangle ($B = 12$), Mode B energies across sweeps `1..5` ripple `-0.342, -0.533, -0.527, -0.537, -0.527` (`S = 20` closes `72.3%` of the span, whereas `S = 24` closes `68.6%`; enabling `cooling_decay = 1` damps the ripple to `71.3%` at `S = 24`). Eliminating the frustration bias with local weak measurements alone requires post-selection (exponentially small survival) or exponentially many resets in the worst case.
+3. **Linear qubit width $N = n + M \le 62$:** Unrolled ancillas make total simulation space $2^{n+M}$. For example, the **open** 4Q $J_1$–$J_2$ chain has $B = 15$ terms (*Erratum `E6`*), and a 6Q $J_1$–$J_2$ chain has $B = 27$ non-identity Pauli terms, so one full Mode B sweep requires $N = 6 + 27 = 33$ qubits—above the `26Q` statevector ceiling—unless `max_steps` caps $S$.
 4. **Rabi over-rotation & Nyquist aliasing:** Pushing $\sqrt{\tau}\|K_Q\|_2 > \pi/2$ wraps $\sin^2(\sqrt{\tau}|K|)$ back down toward `0` (over-rotation). Manually setting `quad_order > 0` below the Nyquist bound allows periodic aliases to land at positive heating frequencies.
 5. **Coherent Trotter Floquet shift:** If `trotter_steps_ds` is too coarse at large $S_{\max}$, Trotter error shifts effective eigenvalues $\tilde{E}_k$ relative to the spectral filter edges.
 6. **Shot multiplier of `PROGRESSIVE` vs. `FINAL_ONLY`:** Evaluating checkpoints $0 \dots R$ under `HYQ_DQE_EVAL_PROGRESSIVE` gives an energy curve and early stopping (`energy_tol`, `hyq_budget`), but multiplies shot count by roughly $(R + 1)\times$ relative to `HYQ_DQE_EVAL_FINAL_ONLY`.
 7. **Equal-budget control requirement ([Trap #2](../_shared/traps.md)):** Every benchmark must compare DQE against both the untrained initial energy $E_{\text{init}}$ and an **unfiltered infinite-temperature bath control** ($f(s) = \delta(s)$, same ancillas and couplings, which drives $E \to c_I = \mathrm{Tr}(H)/2^n$)—verifying cooling comes from spectral filtering rather than random mixing. `hyq_report` records `problem_size = 2^n` and `quantum_size = 2^(n + max_ancillas_evaluated)`.
+8. **Hardware depth floor on legacy 5Q QPUs:** Under the `ibmq-ourense-2019-09-29` calibration (`R = 3`, `N = 5`), each Mode A round comprises thousands of 2Q gates, so gate noise sets a floor well above $E_0$ (`1.1221 -> 0.1621` vs. `-1.2357` noiseless) and `ZNE(1,3,5)` yields modest improvement (`0.1135`).
 
-### Planned Additive API Surface (Wave 2 Links Pending)
+### Live Additive API Surface
 
-- **C99 header (`include/hyq/dqe.h`, pure additive to `HYQ_ABI = 3`):** includes only [core.h](../include/hyq/core.h) and [primitives.h](../include/hyq/primitives.h); exposes `hyq_dqe_lindblad_options` (`128` B LP64), `hyq_dqe_local_options` (`88` B LP64), `hyq_dqe_lindblad_new`, `hyq_dqe_local_new`, `hyq_dqe_lindblad_circuit_new`, `hyq_dqe_local_circuit_new`, `hyq_dqe_eval_round`, `hyq_dqe_history`, and `hyq_dqe_circuit`.
-- **Stdlib Python wrapper (`py/hyq/dqe.py`):** exposes `DQELindblad`, `DQELocal`, `dqe_lindblad_circuit`, `dqe_local_circuit`, and `dqe_eval_round`—returning standard `OwnedCircuit` objects compatible with `CircuitTap`, `hyq.draw`, `ZNE`, `ReadoutFix`, `QSE`, and cloud providers.
-- **Planned companion artifacts (Wave 2):** `examples/dqe_cooling_demo.py`, `wiki/14` links in `wiki/CONTEXT.md`, glossary & ICM ABI map cards, and Jupyter Tutorial `4.16` (see [jupyter_tutorials/CONTEXT.md](jupyter_tutorials/CONTEXT.md)).
+- **C99 header ([include/hyq/dqe.h](../include/hyq/dqe.h), pure additive to `HYQ_ABI = 3`):** includes only [core.h](../include/hyq/core.h) and [primitives.h](../include/hyq/primitives.h); exposes `hyq_dqe_lindblad_options` (`128` B LP64), `hyq_dqe_local_options` (`88` B LP64), `hyq_dqe_round_value`, `hyq_dqe_lindblad_options_init`, `hyq_dqe_local_options_init`, `hyq_dqe_lindblad_new`, `hyq_dqe_local_new`, `hyq_dqe_lindblad_circuit_new`, `hyq_dqe_local_circuit_new`, `hyq_dqe_eval_round`, `hyq_dqe_history`, and `hyq_dqe_circuit`.
+- **Stdlib Python wrapper ([py/hyq/dqe.py](../py/hyq/dqe.py)):** exposes `DQELindblad`, `DQELocal`, `dqe_lindblad_circuit`, `dqe_local_circuit`, and `dqe_eval_round`—returning standard `OwnedCircuit` objects compatible with `CircuitTap`, `.draw(output="text"|"svg")`, `ZNE`, `ReadoutFix(n_sys)` (when `measure_ancilla_jumps=False`), `QSE`, and `py/hyq/providers/`.
+- **Companion artifacts:** [examples/dqe_cooling_demo.py](../examples/dqe_cooling_demo.py), [glossary/dissipative-quantum-eigensolver.md](../glossary/dissipative-quantum-eigensolver.md), [map/objects/abi/hyq-dqe.md](../map/objects/abi/hyq-dqe.md), and Jupyter Tutorial [4.16](jupyter_tutorials/16_dissipative_quantum_eigensolver_dqe.ipynb) (see [jupyter_tutorials/CONTEXT.md](jupyter_tutorials/CONTEXT.md)).
+
+### Summary of Blueprint Errata (`E1`–`E9`)
+
+From `r026a` Polemos audit (`agent_notebook/rounds/r026a-alg-dqe/03_polemos/output/audit.md` §5):
+
+| ID | Blueprint Discrepancy | Verified Implementation / Fact |
+|---|---|---|
+| `E1` | §2.3 auto ERF $a = W_{\text{est}}$ | §4.2 $a = \max(2\|H_{\text{non-id}}\|_1, 1.5\Delta)$ guarantees $b < a$ |
+| `E2` | §2.4 $\eta = \sqrt{\tau / m_G}$ | §3.3 $\eta = \sqrt{\tau} / m_G$ so $(e^{-i\eta G})^{m_G} = e^{-i\sqrt{\tau}G}$ |
+| `E3` | §2.6 3Q XXZ $E_0 = -3.10$, $E_{\text{init}} = +3.50$ | §6.1 `G3`: $E_0 = -1.60$ doublet (gap `0.40`), `|000>` $E_{\text{init}} = +1.80$, Mode B `S = 20` $\to -0.6599$ (`72.3%`) |
+| `E4` | §2.8 Anchor 2 $F_1^{\text{circuit}} = 0.4703657384503567$ | Exact `expm`: `0.4703657384503572`; 5-node Strang: `0.4703657384503570`–`...573` (~5 ULPs) |
+| `E5` | §6.1 `G2` implicit 2Q Hamiltonian & pool | $H = Z_0 Z_1 + 0.7 X_0 + 0.7 X_1 + 0.2 Z_0$; default `{Z, X, Y}` vs. tuned `{Y_0, Z_1}` both reported below |
+| `E6` | §3.5 / §6.1 `G3` 4Q $J_1$–$J_2$ boundary condition | **Open** 5-edge chain (`15` terms, $E_0 = -3.00$, Néel $E_{\text{init}} = -1.00$); ring has $E_0 = -3.50$ |
+| `E7` | §6.1 `G3` / §6.3 `#7` Mode B ripple & Mode A `gap_est` | Sweeps `1..5`: `-0.342, -0.533, -0.527, -0.537, -0.527` (`cooling_decay = 1` damps `S = 24` to `71.3%`); auto `gap_est = 1.20` is `3x` true `0.40` |
+| `E8` | §4.4 Trap `#30` dimensional `|s| < 1e-12` guard | Dimensionless $|u| = |\frac{1}{2}(a-b)s| < 10^{-8}$ (`dq_wval`); scale-invariant over $10^{-300} \dots 10^{300}$ |
+| `E9` | §2.8 Anchor 1 ideal-filter resolution | Requires explicit `quad_order = 100` ($\kappa_+ \approx 10^{-17}$); auto $N_q = 22$ aliases to $\kappa_+ \approx 2 \times 10^{-3}$ |
 
 ---
 
-## 7. Planned Live Snippets & Tutorial `4.16` Benchmark Slots
+## 7. Verified Live Snippets, Kill-Gate Results & `RTX 3050 Ti` Parity
 
-> **No fabricated results:** The slots below are intentionally blank placeholders awaiting verified execution on `Air` CPU and `laptop-01` `RTX 3050 Ti` (`sm_86`) once `r026a` (`alg/`) and `r026b` (`py/`) pass red-team audit.
+### Live Python Walkthrough (Zero-Overlap Cooling & 1-Step `DQELocal` Circuit)
 
-### Live Python Walkthrough (Zero-Overlap Cooling & Unfiltered Bath Control)
+Verified verbatim on `Air` CPU (`HYQ_USE_GPU=0`, `python3 -B`):
 
-<!-- WAVE2_LIVE_SLOT: python_snippet_zero_overlap -->
-*Pending Wave 2:* Verified stdlib Python snippet creating `DQELindblad` and `DQELocal` on a zero-overlap excited initial state, printing `.history()` `(ancillas, energy, variance, jump_rate)`, exact `hyq.draw` ASCII diagram of a 1-round 3-op `DQELocal` circuit, and exact stdout captured on `Air` CPU (`HYQ_USE_GPU=0`).
+```python
+import hyq
+from hyq._abi import HYQ_SIM_NATIVE_SV
 
-### Kill-Gate Verification Matrix (`G1`–`G5`)
+H = hyq.Observable([("ZZ", -1.0), ("IX", -0.8), ("XI", -0.8)])
+prep = hyq.Circuit(2, 0).h(0).x(1).h(1)  # |+->: zero ground overlap (X0X1 = -1)
+with hyq.NoiselessSim(HYQ_SIM_NATIVE_SV, seed=1) as sim, \
+     hyq.DQELindblad(2, H, init_circuit=prep, rounds=10, measure_ancilla_jumps=True) as alg:
+    rep = hyq.run(alg, sim)
+    print(f"E_final = {rep.values[0]:+.5f}, flags = {rep.flag_names}")
+    print(f"problem_size = {rep.problem_size}, quantum_size = {rep.quantum_size}")
+    for anc, E, var, jump in alg.history():
+        j = "-" if jump < 0 else f"{jump:.4f}"
+        print(f"  anc={anc:2d}  E={E:+.5f}  var={var:.1f}  jump={j}")
+    best = alg.circuit(-1)
+    print(f"best_ckpt: nqubits={best.nqubits}, nparams={best.nparams}, nops={best.nops}")
+    best.close()
 
-The blueprint defines the following *acceptance targets* (not yet measured):
-- **`G1`:** Exact matrix-exponential / Kraus agreement `<= 1e-12` on `1Q` Anchors 1–2 and `n = 1..3` `DQELocal`; empirical $O(\tau^2)$ Strang vs. $O(\tau)$ First-order scaling on `2Q` TFIM.
-- **`G2`:** `2Q` asymmetric TFIM zero-overlap excited init ($|\langle\psi_0|\psi_{\text{init}}\rangle|^2 \le 10^{-30}$, $E_{\text{init}} = +1.76491$, $E_0 = -1.76491$): target `F_gs >= 0.80`, `>= 92%` spectral span closed, beating unfiltered control by `>= 1.40`.
-- **`G3`:** `3Q` frustrated XXZ triangle ($H = \sum_{(i,j)\in\triangle}(0.5 X_i X_j + 0.5 Y_i Y_j + 0.4 Z_i Z_j) + 0.2\sum_i Z_i$, $E_0 = -1.60$, zero-overlap $E_{\text{init}} = +1.80$): target `F_gs >= 0.85`, `E_6 <= -1.48`; `4Q` $J_1$–$J_2$ chain ($E_0 = -3.00$, Néel $E_{\text{init}} = -1.00$): target `E_6 <= -2.45`, `F_gs >= 0.70`; Mode B exact `|E - E_0| <= 1e-3` when frustration-free and `>= 70%` pre-cooling on the frustrated `3Q` triangle.
-- **`G4`:** Shot-sampled (`20,000` shots/clique) within `3.5 * report.error` of exact, `HYQ_FLAG_EXACT == 0`, `hyq_budget` pre-flight stop, and `energy_tol` early stop.
-- **`G5`:** Cross-engine CPU vs. `RTX 3050 Ti` GPU parity `<= 1e-11` (`NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N`), `TRAJECTORIES` within `4 sigma`, noisy contractive floor demo, and `ReadoutFix(n_sys)` safety.
+H_tri = hyq.Observable([
+    ("IXX", 0.5), ("XIX", 0.5), ("XXI", 0.5),
+    ("IYY", 0.5), ("YIY", 0.5), ("YYI", 0.5),
+    ("IZZ", 0.4), ("ZIZ", 0.4), ("ZZI", 0.4),
+    ("IIZ", 0.2), ("IZI", 0.2), ("ZII", 0.2),
+])
+loc1 = hyq.dqe_local_circuit(3, H_tri, steps_upto=1)
+print("\n1-step DQELocal (system q0..q2, ancilla q3):")
+print(loc1.draw(output="text"))
+loc1.close()
+```
 
-<!-- WAVE2_LIVE_SLOT: benchmark_g1_g3_air_cpu -->
-*Pending Wave 2:* Measured `Air` CPU table comparing Mode A (`DQELindblad`), Mode B (`DQELocal`), initial state $E_{\text{init}}$, and equal-budget unfiltered bath control across `1Q`, `2Q` TFIM, `3Q` frustrated XXZ triangle, `4Q` $J_1$–$J_2$, and `6Q` runs.
+Exact stdout:
 
-<!-- WAVE2_LIVE_SLOT: benchmark_g5_gpu_noisy_laptop01 -->
-*Pending Wave 2:* Measured `laptop-01` (`RTX 3050 Ti`, `sm_86`) noisy `PTM_PAULI` / `SUPEROP_2N` / `TRAJECTORIES` cooling curves under `hardware_configs/` calibration, `ZNE` + `ReadoutFix(n_sys)` results, and CPU-vs-CUDA parity numbers.
+```text
+E_final = -1.82975, flags = ['EXACT', 'NOISELESS']
+problem_size = 4, quantum_size = 4096
+  anc= 0  E=+0.00000  var=0.0  jump=-
+  anc= 1  E=+0.11541  var=0.0  jump=0.0243
+  anc= 2  E=-0.68651  var=0.0  jump=0.4012
+  anc= 3  E=-1.20775  var=0.0  jump=0.3612
+  anc= 4  E=-1.52868  var=0.0  jump=0.3220
+  anc= 5  E=-1.58743  var=0.0  jump=0.0326
+  anc= 6  E=-1.68389  var=0.0  jump=0.0908
+  anc= 7  E=-1.73606  var=0.0  jump=0.0865
+  anc= 8  E=-1.75777  var=0.0  jump=0.0136
+  anc= 9  E=-1.80308  var=0.0  jump=0.0386
+  anc=10  E=-1.82975  var=0.0  jump=0.0382
+best_ckpt: nqubits=12, nparams=0, nops=15633
 
-<!-- WAVE2_LIVE_SLOT: tutorial_4_16_summary -->
-*Pending Wave 2:* Cross-reference and key figure/table takeaways from executed Jupyter Tutorial `4.16` (comparing Mode A, Mode B, `VarQITE`, and DQE-warm-started `VQE`).
+1-step DQELocal (system q0..q2, ancilla q3):
+q0: -------------[X:P(π/4)]--*--
+                     |       |
+q1: ----------------[X]------+--
+                     |       |
+q2: -----------------+-------+--
+                     |       |
+q3: --[RY(π/4)]-----[Y]------*--
+```
+
+In the matching [examples/dqe_cooling_demo.py](../examples/dqe_cooling_demo.py) run (`Air` CPU & `laptop-01` GPU), ground-state fidelity rises from `0.0000` to **`0.956`** (`E_0 = -1.8868`), mean ancilla jump rate falls from **`0.2282`** (rounds `1–5`) to **`0.0535`** (rounds `6–10`), and the equal-budget unfiltered bath control stalls at `E = -0.08165`, `F_gs = 0.2722`.
+
+### Verified Kill-Gate & Fleet Suite Results (`r026a` & `r026b`)
+
+- **`r026a` C99 (`3585081`, Polemos Re-Audit #1 `477/0` probes, `PASS 0/0/0`):** `test_dqe` **`172/0`** on `Air` (`UBSan` + Guard Malloc), `laptop-01` (GCC 11.4 `ASan+UBSan+LSan`, `0` leaks, CUDA `compute-sanitizer` memcheck clean, engine harness `167/0`), and `laptop-02` (clang `ASan+UBSan`, engine harness `161/0`).
+- **`r026b` Python (`6e534f9`, Polemos `685/685` probes, `PASS 0/0/2`):** `py/tests/test_dqe.py` **`190/0`** CPU (`Air`, `laptop-02`) / **`194/0`** CUDA (`laptop-01` `RTX 3050 Ti`); `examples/dqe_cooling_demo.py` passes on all hosts (`9.8 s` `Air` CPU, `6.5 s` `laptop-02` CPU, `48.0 s` `laptop-01` GPU in `pydqe2`).
+
+### Measured `G1`–`G3` Benchmark Table (Default vs. Disclosed Tuned Options)
+
+Header defaults in [include/hyq/dqe.h](../include/hyq/dqe.h) are preserved verbatim (`tau = 1.0`, auto `gap_est = max(0.1, 0.25 ||H_nid||_1)`, default `{Z, X, Y}` pool); both untuned and disclosed tuned rows are shown per `r026a` Deviation `#1`:
+
+| Benchmark (`G1`–`G3`) | Setup / Options | $E_{\text{init}}$ | $E_0$ | $E_{\text{final}}$ | $F_{\text{gs}}$ | Control / Notes |
+|---|---|---:|---:|---:|---:|---|
+| `G1` Anchor 1 (`1Q`, $H = -Z/2$) | narrow Gauss `quad_order=100` (`E9`) | `+0.5000` | `-0.5000` | exact to `1.1e-13` | exact to `2.2e-13` | $\tau = 0.25, 1.0, \pi^2/4$ |
+| `G1` Anchor 2 (`1Q`, `Nq=2` Gauss) | `w0=1, sigma=0.4, S_max=3, tau=1` | `+0.5000` | `-0.5000` | `+0.0296342615496428` | `0.4703657384503570`–`...573` | within `1e-12` of exact (`E4`) |
+| `G1` $O(\tau^2)$ vs. $O(\tau)$ (`2Q` TFIM) | `trotter_steps_ds=64`, `STRANG`/`FIRST` | — | — | — | — | halving: `4.04, 4.13, 4.30` vs. `1.98, 1.99, 1.99` |
+| `G2` `2Q` Asym. TFIM (`E5`) — default | `{Z, X, Y}`, `tau=1, R=6, N=8` | `+1.76491` | `-1.76491` | `-1.4708` | `0.712` | `91.7%` closed (misses `0.80` gate) |
+| `G2` `2Q` Asym. TFIM (`E5`) — tuned | **`{Y0, Z1}`**, `tau=1, R=6, N=8` | `+1.76491` | `-1.76491` | **`-1.6090`** | **`0.8948`** | `95.6%` closed; unfiltered `-0.1272` (`+1.4818` margin) |
+| `G3` `3Q` XXZ Triangle (`E3`, `E7`) — default | `{Z, X, Y}`, auto `gap_est=1.2, tau=1, R=6` | `+1.8000` | `-1.6000` | `-1.0686` | `0.015` | auto gap `3x` true `0.40` |
+| `G3` `3Q` XXZ Triangle (`E3`, `E7`) — tuned | **`{X_q, Y_q}`, `gap_est=0.4, tau=2`, `R=6`** | `+1.8000` | `-1.6000` | **`-1.56417`** | **`0.9692`** | unfiltered control `+1.52608` (`F=0.0043`) |
+| `G3` `4Q` Open $J_1$–$J_2$ (`E6`) — default | `{Z, X, Y}`, `tau=1, R=6, N=10` | `-1.0000` | `-3.0000` | `-2.1881` | `0.552` | misses `tau=2` target |
+| `G3` `4Q` Open $J_1$–$J_2$ (`E6`) — tuned | `{Z, X, Y}`, **`tau=2`**, `R=6, N=10` | `-1.0000` | `-3.0000` | **`-2.5077`** | **`0.7419`** | open 5-edge chain (`15` terms) |
+| `G3` `6Q` Ferro TFIM (Mode A) | defaults, `|010101>`, `R=4, N=10` | `+5.0000` | `-5.522` | `+2.8328` | — | monotone: `5.0000 -> 4.6469 -> 3.7029 -> 2.9514 -> 2.8328` |
+| `G3` `3Q` Ferro Ising + Z (Mode B) | `|101>`, `S=10, strength=1, N=13` | — | `-3.5000` | **`-3.500000000000`** | **`1.0000`** | exact frustration-free fixed point |
+| `G3` `4Q` Ferro Ising (Mode B) | `|1010>`, `S=14, strength=1, N=18` | — | `-5.0000` | **`-5.000000000000`** | — | exact (`py/tests/test_dqe.py` `NATIVE_SV`) |
+| `G3` `3Q` XXZ Triangle (Mode B, `E7`) | defaults, `S=20, N=23` (`S=24` note) | `+1.8000` | `-1.6000` | **`-0.6599`** | — | `72.3%` span closed (`S=24`: `68.6%`; `cooling_decay=1`: `71.3%`) |
+
+### Measured `G5` Cross-Engine, Noisy Ourense & `laptop-01` `RTX 3050 Ti` Parity
+
+From [20261228T115805Z-laptop-01-pydqe2-laptop01](../runs/20261228T115805Z-laptop-01-pydqe2-laptop01/summary.md) and `r026b` `py/tests/test_dqe.py`:
+
+| Check (`G5`) | Engine / Calibration | Measured Result |
+|---|---|---|
+| Noiseless vs. `RefStatevector` (`r026a` Mode A / B) | `NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N`, `DENSITY_MAT` | Mode A: `7.1e-15`, `1.3e-13`, `3.0e-13`, `5.8e-13`; Mode B: `2.2e-16`, `3.8e-15`, `3.8e-15`, `1.3e-15` |
+| Python `gate_engines` worst CPU error | `DENSITY_MAT` (Mode A) | `5.9e-13` (bound `1e-11`) |
+| `laptop-01` GPU vs. CPU (`test_dqe.py`, `194/0`) | `NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N` | `2.2e-13`, `1.5e-15`, `4.4e-15` (bound `1e-11`) |
+| `laptop-01` GPU vs. CPU (`dqe_cooling_demo.py`) | `NATIVE_SV`, `PTM_PAULI`, `SUPEROP_2N` | `1.4e-12`, `5.8e-15`, `2.6e-13` |
+| Noisy `ibmq-ourense-2019-09-29` (`G2` pool, `R=3, N=5`) | `PTM_PAULI`, `SUPEROP_2N` (exact) | **`+1.1221 -> +0.1621`** (noiseless `+1.2000 -> -1.2357`; GPU noisy `SUPEROP_2N` parity `3.3e-16`) |
+| Noisy `TRAJECTORIES` (`4000` shots/group) | Ourense calibration | `+1.1017 -> +0.1420 ± 0.0229` (`0.88 sigma` vs. exact noisy) |
+| Error Mitigation on Ourense | `ZNE(1,3,5)` Richardson / `ReadoutFix(n_sys=2)` | `ZNE`: **`0.1135`** (`FLAG_MITIGATED`); `ReadoutFix`: **`0.1625 ± 0.0106`** (`FLAG_MITIGATED`) |
+| `ReadoutFix(n_sys)` + `measure_ancilla_jumps=True` | Any backend | refused with `HYQ_E_ARG` (`-1`): ancilla wire `N - 1 >= n_sys` lies outside `ReadoutFix(n_sys)` |
+
+*(Shot-sampling gate `G4` on `20,000` shots/clique: `-0.72012 ± 0.00999` vs. exact `-0.72576` (`0.56 sigma`), `FLAG_EXACT == 0`, `max_circuits = 2` pre-flight `HYQ_E_BUDGET` keeps 2-point history valid, `energy_tol` stops early with `converged = 1`.)*
+
+### Companion Jupyter Tutorial `4.16`
+
+The interactive companion notebook [16_dissipative_quantum_eigensolver_dqe.ipynb](jupyter_tutorials/16_dissipative_quantum_eigensolver_dqe.ipynb) (`4.16`, see [jupyter_tutorials/CONTEXT.md](jupyter_tutorials/CONTEXT.md)) runs side-by-side live experiments on both Air CPU (`111/111` handles closed, `37.18 s`) and `laptop-01` RTX 3050 Ti GPU (`HYQ_USE_GPU=1`, `141/141` handles closed, `97.90 s`): circuit rendering & `E9` Nyquist aliasing, zero-overlap 2Q TFIM cooling vs. unfiltered bath control, Mode A vs. Mode B across frustration-free Ising, frustrated 3Q XXZ triangle (incl. intra-/inter-sweep ripple and `cooling_decay=1`), and open 4Q $J_1$–$J_2$ chains, Ourense noisy `ReadoutFix(n_sys)` + `ZNE` + `TRAJECTORIES` mitigation (showing `measure_ancilla_jumps=True` refusal), and a CPU vs. `RTX 3050 Ti` parity and wall-clock table (`SUPEROP_2N` `6.06×`).
 
 ---
 

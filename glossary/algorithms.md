@@ -253,3 +253,11 @@ Source: [grad.h](../include/hyq/grad.h) (`r025b`). Includes `core.h`, `opt.h`, `
   - `hyq_qnspsa_new(ansatz, H, theta0, opts)` + `hyq_qnspsa_trajectory` (`hyq_qnspsa_options`: Gacon et al. 2021 `O(1)` 2-energy + 4-overlap request/step, fixed `metric_c = 0.01`, `reg_lambda = 1e-3`, optional `blocking`).
   - `hyq_grad_vqe_new(ansatz, H, grad_opt, opts)` + `hyq_grad_vqe_trajectory` (`hyq_grad_vqe_options`: exact untied PSR + optional Fubini-Study preconditioning `metric_kind`).
 - Extended enum codes (zero struct layout change): `HYQ_ADAPT_INNER_{LBFGS_PSR,ADAM_PSR,ROTOSOLVE,SPSA2,QNSPSA}` (`5..9`), `HYQ_VQD_OPT_{LBFGS_PSR,ADAM_PSR,ROTOSOLVE,SPSA2}` (`5..8`).
+
+### Dissipative Quantum Eigensolver (`dqe.h`, additive on `HYQ_ABI = 3`)
+
+Source: [dqe.h](../include/hyq/dqe.h) (`r026a`). Full symbol/offset reference: [dissipative-quantum-eigensolver.md](dissipative-quantum-eigensolver.md). Includes `core.h` and `primitives.h` only; pure C99, zero mutable global state.
+
+- **Mode A (`hyq_dqe_lindblad_new`, `hyq_dqe_lindblad_circuit_new`, `hyq_dqe_lindblad_options` `128 B` LP64):** Ding–Chen–Lin (2024) quadrature-filtered single-ancilla Lindblad cooling (`HYQ_DQE_FILTER_{ERF,GAUSSIAN}`, `HYQ_DQE_SPLIT_{FIRST,STRANG}`, dimensionless `dq_wval`, `eta = sqrt(tau)/m_G`, auto ERF `a = max(2*||H_nid||_1, 1.5*Delta)`).
+- **Mode B (`hyq_dqe_local_new`, `hyq_dqe_local_circuit_new`, `hyq_dqe_local_options` `88 B` LP64):** Cubitt (2023) zero-Trotter-error `3`-op weak-measurement local-projector cooling (`HYQ_DQE_KICK_{CYCLE_SUPPORT,FIRST_QUBIT}`, `strength`, `cooling_decay`).
+- **Evaluation & accessors:** `hyq_dqe_eval_round` (checks `backend->abi == HYQ_ABI`, `cooled_circuit`, finite `cost.seconds >= 0.0`), `hyq_dqe_history`, `hyq_dqe_circuit` (`-1` => lowest-energy evaluated checkpoint). `measure_ancilla_jumps` defaults to `0` (`1` is refused by `ReadoutFix(n_sys)` because wire `N - 1 >= n_sys` lies outside the `n_sys` corrected qubits).

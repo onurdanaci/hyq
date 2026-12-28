@@ -1,6 +1,6 @@
-# alg — pure ask/feed C state machines for VQE, VQLS, SKQD, RT-QKLS, HHL, Quantum Kernels, and QAOA
+# alg — pure ask/feed C state machines for VQE, VQLS, SKQD, RT-QKLS, HHL, Quantum Kernels, QAOA, and DQE
 
-One job: implement all seven hybrid quantum algorithm families and their equal-budget honesty controls strictly against `core.h` and `opt.h`.
+One job: implement all eight hybrid quantum algorithm families and their equal-budget honesty controls strictly against `core.h` and `opt.h`.
 
 ## Inputs
 - Reference (every run): `../include/hyq/core.h`
@@ -9,6 +9,7 @@ One job: implement all seven hybrid quantum algorithm families and their equal-b
 - Reference (every run): `../include/hyq/qaoa.h`
 - Reference (every run): `../include/hyq/opt_ext.h`
 - Reference (every run): `../include/hyq/grad.h`
+- Reference (every run): `../include/hyq/dqe.h`
 - Reference (every run): `../_shared/abi-rules.md`
 - Reference (every run): `../_shared/honesty-rules.md`
 - Reference (every run): `../_shared/traps.md`
@@ -30,11 +31,14 @@ Do NOT load: `device.h`, `compile/`, `sim/`, `py/`, or `_shared/blueprint.md`.
    - `src/psr_grad.c`: untied Pauli-rotation lowering, `hyq_inspect_param_spectrum`, one-request `hyq_eval_psr_gradient` & `hyq_eval_fubini_study`, Wierichs `hyq_psr_opt_new` (`HYQ_PSR_STRICT` Trap `#52` guard / `HYQ_PSR_FALLBACK_FD`), and `hyq_grad_vqe_new`.
    - `src/qnspsa_rotosolve.c`: 3-point & generalized DFT `hyq_rotosolve_opt_new` (sticky noise & fatal-error flags) and `O(1)`-circuit `hyq_qnspsa_new`.
    - Extends `src/vqd.c` (`default_opt_kind = 5..8`) and `src/shadow_adapt.c` (`inner_opt_kind = 5..9`) without changing struct layouts.
+5. **Phase 16 (`r026a`, `dqe.h`):**
+   - `src/dqe.c`: non-variational (`nparams == 0`) unrolled Stinespring bath-ancilla cooling — Mode A (`DQELindblad`, Ding–Chen–Lin filtered Lindblad with dimensionless `dq_wval`, `eta = sqrt(tau)/m_G`, auto ERF `a = max(2*||H_nid||_1, 1.5*Delta)`) and Mode B (`DQELocal`, Cubitt 3-op weak measurement). Verified by `tests/test_dqe.c` (`172/0`, Polemos Re-Audit #1 `PASS 0/0/0`).
 
 ## Docs & Glossary
 - [Wiki 06 — Optimizers & Hybrid Algorithms](../wiki/06-optimizers-and-algorithms.md)
 - [Wiki 13 — Gradients & Quantum-Aware Optimizers](../wiki/13-gradients-and-quantum-aware-optimizers.md)
-- [Glossary — Algorithms](../glossary/algorithms.md)
+- [Wiki 14 — Dissipative Quantum Eigensolver](../wiki/14-dissipative-quantum-eigensolver.md)
+- [Glossary — Algorithms](../glossary/algorithms.md) · [Glossary — DQE](../glossary/dissipative-quantum-eigensolver.md)
 
 ## Outputs
 - `libhyq_alg` -> `../build/`

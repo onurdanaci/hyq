@@ -20,6 +20,7 @@ Do NOT load: C/C++ implementation sources inside `core/src/`, `sim/src/`, `compi
   - `hyq/algorithms.py` — `Circuit` (with `.snapshot()`, `.draw()`, `_repr_svg_`), `Observable`, `Csr`, the optimizers, `VQE` … `QKernel`, `QAOA`, and the `run()` / `run_python_loop()` drivers.
   - `hyq/backends.py` — simulators, `ZNE` / `ReadoutFix` / `Record` / `Replay`, and `PythonQpuBackend`. `Compiler` offers `.compile_snapshot()`, `.layout()`, `.to_qasm3()` and `.draw()`; `Backend` offers `.eval_averages()` and `.eval_counts()`.
   - `hyq/cal.py` — `CalBundle` / `CalHardware`, calibration parsing and the cache (r015).
+  - `hyq/dqe.py` — stdlib `ctypes` bindings for `dqe.h` (`r026a`/`r026b`): `DQELindblad`, `DQELocal`, `dqe_lindblad_circuit`, `dqe_local_circuit`, `dqe_eval_round`, `HAVE_DQE_SYMBOLS`; `128 B` / `88 B` import-time `_layout_check()`, Trap `#38`/`#47`/`#48` guards.
   - `hyq/draw.py` — immutable `CircuitSnapshot` / `NativeSnapshot` (`OpRecord`, `AngleExpr`) and the `text` / `svg` / lazy `mpl` renderers. Module load imports the standard library only.
   - `hyq/optimizers.py` — stdlib `ctypes` bindings for `opt_ext.h` (`r025a`) and `grad.h` (`r025b`): `GradOpt` (`Adam`/`AMSGrad`/`SGD`/`LBFGS`), `FDGradOpt`, `SPSA2`, `Powell`, `NelderMead`, `PSROpt`, `RotosolveOpt`, `QNSPSA`, `GradVQE`, `inspect_param_spectrum`, `eval_psr_gradient`, `eval_fubini_study`; 15-struct import-time `_layout_check()`, Trap `#38`/`#47` guards (`r025c`).
   - `hyq/tap.py` — `CircuitTap`, a pass-through backend that captures the circuits an algorithm sends, and `peek_circuits()`.

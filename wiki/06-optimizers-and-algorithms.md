@@ -137,8 +137,16 @@ All seven algorithms construct a `hyq_alg` handle that talks exclusively through
 
 > **Phase 15 update (`HYQ_ABI = 3` untouched):** Additive gradient, quasi-Newton, derivative-free, analytic coordinate-sweep, and $O(1)$-circuit natural-gradient optimizers now live in [opt_ext.h](../include/hyq/opt_ext.h) (`Adam`/`AMSGrad`/`AdamW`, `SGD`, `L-BFGS`/`L-BFGS-B`, `FDGradOpt`, `2-SPSA`, `Powell`, `Nelder-Mead`), [grad.h](../include/hyq/grad.h) (`hyq_inspect_param_spectrum`, `hyq_eval_psr_gradient`, `hyq_eval_fubini_study`, `PSROpt`, `RotosolveOpt`, `QNSPSA`, `GradVQE`), and [py/hyq/optimizers.py](../py/hyq/optimizers.py). See [13 — Gradients & Quantum-Aware Optimizers](13-gradients-and-quantum-aware-optimizers.md) and [glossary/optimizers.md](../glossary/optimizers.md).
 
+### 8. `DQE` — Dissipative Quantum Eigensolver (`hyq_dqe_lindblad_new`, `hyq_dqe_local_new`)
+- **Goal:** Cool an $n$-qubit system toward its ground state with **zero classical optimization loop** (`nparams == 0`), **no post-selection**, and **orthogonality breaking** from exact excited eigenstates, via unrolled fresh bath ancillas ($a_m = n + m$) on frozen `HYQ_ABI = 3`.
+- **Two modes ([dqe.h](../include/hyq/dqe.h), [py/hyq/dqe.py](../py/hyq/dqe.py)):**
+  - **Mode A (`DQELindblad`, Ding–Chen–Lin 2024):** quadrature-filtered single-ancilla Lindbladian (`ERF` / `GAUSSIAN`, `STRANG` $O(\tau^2)$ / `FIRST` $O(\tau)$ walk); breaks frustration floors (`3Q` XXZ triangle: $F_{\text{gs}} = 0.9692$ with tuned `gap_est = 0.4, tau = 2`, `{X_q, Y_q}`).
+  - **Mode B (`DQELocal`, Cubitt 2023):** zero-Trotter-error `3`-op weak-measurement local projector cooling (`RY`, `PAULI_ROT`, `CX`/`CZ` kick); exact fixed point on frustration-free models, shallow pre-cooler on frustrated models.
+- **Safety:** `measure_ancilla_jumps` defaults to `0` because `ReadoutFix(n_sys)` refuses (`HYQ_E_ARG`) jump observables on bath wire `N - 1 >= n_sys` outside the `n_sys` system qubits it corrects.
+- **Links:** [14 — Dissipative Quantum Eigensolver](14-dissipative-quantum-eigensolver.md) · [dqe_cooling_demo.py](../examples/dqe_cooling_demo.py) · [glossary/dissipative-quantum-eigensolver.md](../glossary/dissipative-quantum-eigensolver.md)
+
 ## Further Reading
 
 - Previous: [05 — Error Mitigation: ZNE, DD, Twirling & Readout](05-error-mitigation-zne-dd-twirl-ro.md)
-- Next: [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) · Phase 15 optimizers: [13 — Gradients & Quantum-Aware Optimizers](13-gradients-and-quantum-aware-optimizers.md)
-- Primary specs: [opt.h](../include/hyq/opt.h), [opt_ext.h](../include/hyq/opt_ext.h), [alg.h](../include/hyq/alg.h), [grad.h](../include/hyq/grad.h), [qaoa.h](../include/hyq/qaoa.h), [traps.md](../_shared/traps.md)
+- Next: [07 — Honesty & Reproducibility](07-honesty-and-reproducibility.md) · Phase 15 optimizers: [13 — Gradients & Quantum-Aware Optimizers](13-gradients-and-quantum-aware-optimizers.md) · Phase 16 DQE: [14 — Dissipative Quantum Eigensolver](14-dissipative-quantum-eigensolver.md)
+- Primary specs: [opt.h](../include/hyq/opt.h), [opt_ext.h](../include/hyq/opt_ext.h), [alg.h](../include/hyq/alg.h), [grad.h](../include/hyq/grad.h), [qaoa.h](../include/hyq/qaoa.h), [dqe.h](../include/hyq/dqe.h), [traps.md](../_shared/traps.md)
