@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T194712Z-laptop-01-py-cut-gcc-asan-so-v2",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r027b-py-cut-ffsim",
+  "commit": "d33c9d6",
+  "exit_code": 0,
+  "elapsed_seconds": 76.402,
+  "command": "set -o pipefail; sh ~/hyq_work/asan_so.sh ~/hyq_work/qiskit_scaluq_c"
+}

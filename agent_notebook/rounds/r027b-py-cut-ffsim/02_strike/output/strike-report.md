@@ -6,10 +6,10 @@ Strike agent: `claude-opus-hitman`. C base: the r027a strike v2 (`619c345`, Carb
 
 | File | Lines | What |
 |---|---|---|
-| `py/hyq/cut.py` | 1007 (953 at `3acce0f`) | Stdlib `ctypes` wrappers for all 22 `cut.h` exports. `HAVE_CUT_SYMBOLS` probe and `_layout_check()` (7 struct sizes 72/80/48/80/88/104/72 B plus every `offsetof`). `CutPlan` is a `Handle` with `close()`/`with`. Also `CutVQE`, `CutBlockVQE`, `ForgedVQE`, `cut_eval_*`, `cut_check_trace_psd`, `forge_*`, `MuxBackend` (wraps the C mux) and `ParallelMultiQpuBackend` (Python threads). |
+| `py/hyq/cut.py` | 1021 (1007 at `cd6c7be`, 953 at `3acce0f`) | Stdlib `ctypes` wrappers for all 22 `cut.h` exports. `HAVE_CUT_SYMBOLS` probe and `_layout_check()` (7 struct sizes 72/80/48/80/88/104/72 B plus every `offsetof`). `CutPlan` is a `Handle` with `close()`/`with`. Also `CutVQE`, `CutBlockVQE`, `ForgedVQE`, `cut_eval_*`, `cut_check_trace_psd`, `forge_*`, `MuxBackend` (wraps the C mux) and `ParallelMultiQpuBackend` (Python threads). |
 | `py/hyq/cut_ffsim.py` | 318 (263 at `3acce0f`; the first report said 243, which was wrong) | Optional adapter with no import-time dependencies: `blocked_jw_from_fermion_tensors`, `hop_circuit`, `from_ffsim_hop_operator` (duck-typed, never imports ffsim), `occupations_to_bitstrings`, `xor_offset` (the H3 constant-XOR-offset caveat) and `compile_forged_subcircuits`. |
 | `py/hyq/__init__.py` | +20 | Re-exports the `cut` names. Module `__getattr__` loads `hyq.cut_ffsim` lazily; it is not in `__all__`, so `import hyq` stays stdlib-only. |
-| `py/tests/test_cut.py` | 1190 (1044 at `3acce0f`) | Ten gates: the nine in section 2 plus `gate_audit` (section 7). 347 checks without ffsim, 358 with it (292 / 303 at `3acce0f`). |
+| `py/tests/test_cut.py` | 1283 (1190 at `cd6c7be`, 1044 at `3acce0f`) | Ten gates: the nine in section 2 plus `gate_audit` (sections 7 and 8). 357 checks without ffsim, 368 with it (347 / 358 at `cd6c7be`, 292 / 303 at `3acce0f`). |
 
 ## 2. Gates (measured on Air; the fleet repeats them in section 5)
 
@@ -97,3 +97,25 @@ Every finding was reproduced. The new `gate_audit` (`py/tests/test_cut.py`) fail
 | [Air v3](../../../../../runs/20261228T181241Z-local-py-cut-air-ffsim-v3/step-results.md) (Apple clang, ffsim 0.0.87) | all steps pass; test_cut 347/0, under ffsim 358/0 |
 | [laptop-01 GCC ASan+UBSan libhyq](../../../../../runs/20261228T181706Z-laptop-01-py-cut-gcc-asan-so/summary.md) | test_cut 347/0, under ffsim 0.0.80 358/0, 0 sanitizer reports |
 | [laptop-01 v3](../../../../../runs/20261228T184512Z-laptop-01-py-cut-gcc-gpu-ffsim-v3/step-results.md) (gcc 11.4, RTX 3050 Ti, ffsim 0.0.80) | 22/22 steps pass: GPU suite 83/0, `gpu_available True`, examples (incl. r027c on the re-struck Python, GPU parity <= 4.3e-14), acceptance 124/0, test_cut 347/0, under ffsim 358/0 |
+
+## 8. Re-strike 2: answers to Carbon's re-audit 1 (1 blocker, 1 nit)
+
+Both findings reproduced. Carbon's `repro_lane_split_race2.py` ran clean for 10/10 trials on the fixed `cut.py`; its assertion was changed in a scratchpad copy to expect the new `_bound == [True, True]`. Carbon's `probe_reaudit_r027b.py` passes 244/0 on Air. The C library and the other frozen trees are unchanged. The only file changed outside the tests is `py/hyq/cut.py` (1021 lines).
+
+| Finding | Fix | Regression (`reaudit_lanes` in `py/tests/test_cut.py`, 1283 lines) |
+|---|---|---|
+| NEW-BLOCKER-01: `_bound` was per backend, so one shared-state lane (or lane 0 under `serialize=True`) could split between the calling thread and a worker thread, racing non-re-entrant C state | New `_bound_lanes()`: a lane is thread-bound if any of its members is, and then every member runs in order on the calling thread. `_execute` re-derives it for every request into a local variable, so concurrent `run()` calls never write shared state. | `[SQLite adapter(sim), sim]`: one lane, `_bound == [True, True]`, 4 shot runs within 4.5σ. Two adapters sharing one Ourense `Compiler` (one with an SQLite manifest, one without), with and without `serialize=True`: one lane, both bound, values within 4.5σ. `serialize=True` with a Python-closure device: every device call ran on the calling thread. |
+| NEW-NIT-01: `max_workers=1` ran a worker beside the calling thread, and an idle pool was built when only the calling thread had work | The calling thread counts against `max_workers`. With no worker lanes, or no slot left, every lane runs in order on the calling thread and no `ThreadPoolExecutor` is created. | `max_workers=1` beside an SQLite lane: the independent device ran on the calling thread only. With the default `max_workers` it still runs on a worker thread, so concurrency is kept. A spied `ThreadPoolExecutor` is never built for a calling-thread-only request, but is built when a worker lane exists. |
+
+On the `cd6c7be` `cut.py`, 8 of the 10 new checks fail. The two shared-Compiler cases there raise `HYQ_E_BACKEND` from a raced, corrupted native circuit; that is the race Carbon reproduced. The two checks that pass on the old code are the shared-simulator value check (this run did not hit the race) and the default-workers overlap check.
+
+The docstring now states the whole-lane rule and that `max_workers` counts the calling thread. Carbon accepted the BLOCKER-03 scope ruling, so the change to `providers/manifest.py` stays a 04_aufhebung option.
+
+**Re-strike 2 runs** (the fleet script is unchanged):
+
+| Run | Result |
+|---|---|
+| Air (Apple clang, Python 3.12.0; ffsim 0.0.87 venv) | all 16 py suites pass; test_cut 357/0, under ffsim 368/0; `make test-examples` pass (W1–W4 example 14.1 s); `check_boundaries.py` clean |
+| [laptop-02 v4](../../../../../runs/20261228T193409Z-laptop-02-py-cut-appleclang-v4/step-results.md) (Apple clang, Python 3.9.6, no ffsim) | 21/21 steps pass: test_cut 357/0, examples, acceptance 124/0 |
+| [laptop-01 v4](../../../../../runs/20261228T193409Z-laptop-01-py-cut-gcc-gpu-ffsim-v4/step-results.md) (gcc 11.4, RTX 3050 Ti, ffsim 0.0.80) | 22/22 steps pass: GPU suite 83/0, `gpu_available True`, examples (incl. the re-struck r027c workflows, 313.6 s), acceptance 124/0, test_cut 357/0, under ffsim 368/0 |
+| [laptop-01 GCC ASan+UBSan libhyq v2](../../../../../runs/20261228T194712Z-laptop-01-py-cut-gcc-asan-so-v2/summary.md) (`halt_on_error=1`) | test_cut 357/0, under ffsim 368/0, 0 sanitizer reports. This covers the shared-`Compiler` `serialize=True` case that hit the ASan SEGV at `hyq_compile.c:607` in Carbon's audit. |

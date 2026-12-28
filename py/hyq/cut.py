@@ -846,9 +846,11 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
     Concurrency is per lane: inner backends that share state (the same object twice, or wrappers over one simulator
     such as ZNE(sim) and sim, found through the Handle dependency graph) share a lane and run in order, each reply
     deep-copied before the next run (the r027a BLOCKER-01 hazard). Cloud adapters sharing a Compiler, transport,
-    transport simulator or manifest file share a lane too. A lane whose adapter owns an open SQLite JobManifest runs on
-    the calling thread (sqlite3 connections are bound to the thread that opened them): it still overlaps the worker
-    lanes, but two SQLite-manifest adapters run one after the other. A backend captured only inside a Python executor
+    transport simulator or manifest file share a lane too. A lane holding any adapter that owns an open SQLite
+    JobManifest runs whole, in order, on the calling thread (sqlite3 connections are bound to the thread that opened
+    them; under serialize=True that is every backend): it still overlaps the other lanes, but two SQLite-manifest
+    adapters run one after the other. max_workers counts the calling thread: at 1, or with no other lane, everything
+    runs in order on the calling thread and no pool is created. A backend captured only inside a Python executor
     closure is invisible to the graph: give such backends their own simulators, or pass serialize=True.
     The inner backends are dependencies (Handle._deps): closing one makes this backend unusable.
     Results are returned in item order."""
@@ -863,7 +865,7 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
         self._mq = _maxq(max_qubits, len(bs))
         self._policy = _enum("policy", policy, _POLICY)
         self._workers = _abi.check_int("max_workers", len(bs) if max_workers is None else max_workers, 1, 1024)
-        self._bound = [_thread_bound(b) for b in bs]
+        self._bound = self._bound_lanes(bs)
         held = []
         try:  # Trap #38: borrow every inner backend (validates each is usable); undo on any failure
             for b in bs:
@@ -875,6 +877,12 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
                 b._release()
             raise
         self._deps = tuple(bs)  # Handle._check_usable / _destroy_now now cover the inner backends
+    def _bound_lanes(self, bs) -> List[bool]:
+        """Per backend: does its lane hold a thread-bound backend? Propagated over the whole lane (and over lane 0
+        under serialize=True), so one lane never splits between the calling thread and a worker thread."""
+        tied = {self.lanes[i] for i, b in enumerate(bs) if _thread_bound(b)}
+        return [self.lanes[i] in tied for i in range(len(bs))]
+
     def _route(self, req: Request) -> List[int]:
         nb, route, rr, g0 = len(self.inner), [], 0, 0
         for i in range(req.nitems):
@@ -959,27 +967,33 @@ class ParallelMultiQpuBackend(PythonQpuBackend):
 
         for b in self.inner:  # a closed inner backend fails the whole request before anything runs
             b._check_usable()
+        bound = self._bound_lanes(self.inner)  # re-derived per request; a lane is thread-bound as a whole
         groups = {}
         for part in parts:  # every thread-bound lane joins one group that runs on this (the calling) thread
-            key = ("caller",) if self._bound[part[0]] else ("lane", self.lanes[part[0]])
+            key = ("caller",) if bound[part[0]] else ("lane", self.lanes[part[0]])
             groups.setdefault(key, []).append(part)
         results: List[Optional[ItemResult]] = [None] * req.nitems
         spent, failures = Cost(), []
         here = groups.pop(("caller",), None)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(self._workers, max(1, len(groups)))) as ex:
-            futs = [ex.submit(lane, g) for _, g in sorted(groups.items())]
-            outs = [lane(here)] if here else []
-            outs += [f.result() for f in futs]
-            for out in outs:
-                for err, got in out:
-                    if err is not None:
-                        failures.append(err)
-                        continue
-                    b, idx, (res, cost) = got
-                    spent = Cost(spent.circuits + cost.circuits, spent.shots + cost.shots,
-                                 spent.two_qubit_gates + cost.two_qubit_gates, spent.seconds + cost.seconds)
-                    for i, r in zip(idx, res):
-                        results[i] = r
+        work = [g for _, g in sorted(groups.items())]
+        slots = self._workers - (1 if here else 0)  # the calling thread counts against max_workers
+        if not work or slots <= 0:  # no pool: every lane in order on the calling thread
+            outs = ([lane(here)] if here else []) + [lane(g) for g in work]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(slots, len(work))) as ex:
+                futs = [ex.submit(lane, g) for g in work]
+                outs = [lane(here)] if here else []
+                outs += [f.result() for f in futs]
+        for out in outs:
+            for err, got in out:
+                if err is not None:
+                    failures.append(err)
+                    continue
+                b, idx, (res, cost) = got
+                spent = Cost(spent.circuits + cost.circuits, spent.shots + cost.shots,
+                             spent.two_qubit_gates + cost.two_qubit_gates, spent.seconds + cost.seconds)
+                for i, r in zip(idx, res):
+                    results[i] = r
         if failures:
             e0 = failures[0]
             rc = e0.rc if isinstance(e0, HyqError) else _abi.HYQ_E_BACKEND

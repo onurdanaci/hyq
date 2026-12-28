@@ -425,3 +425,7 @@
 - [20261228T181241Z-local-py-cut-air-ffsim-v3](20261228T181241Z-local-py-cut-air-ffsim-v3/CONTEXT.md) - local (r027b-py-cut-ffsim): py-cut-air-ffsim-v3 [230.448s] (pass)
 - [20261228T181706Z-laptop-01-py-cut-gcc-asan-so](20261228T181706Z-laptop-01-py-cut-gcc-asan-so/CONTEXT.md) - laptop-01 (r027b-py-cut-ffsim): py-cut-gcc-asan-so [78.84s] (pass)
 - [20261228T184512Z-laptop-01-py-cut-gcc-gpu-ffsim-v3](20261228T184512Z-laptop-01-py-cut-gcc-gpu-ffsim-v3/CONTEXT.md) - laptop-01 (r027b-py-cut-ffsim): py-cut-gcc-gpu-ffsim-v3 [736.234s] (pass)
+- [20261228T193409Z-laptop-01-py-cut-gcc-gpu-ffsim-v4](20261228T193409Z-laptop-01-py-cut-gcc-gpu-ffsim-v4/CONTEXT.md) - laptop-01 (r027b-py-cut-ffsim): py-cut-gcc-gpu-ffsim-v4 [701.24s] (pass)
+- [20261228T193409Z-laptop-02-py-cut-appleclang-v4](20261228T193409Z-laptop-02-py-cut-appleclang-v4/CONTEXT.md) - laptop-02 (r027b-py-cut-ffsim): py-cut-appleclang-v4 [148.129s] (pass)
+- [20261228T194712Z-laptop-01-py-cut-gcc-asan-so-v2](20261228T194712Z-laptop-01-py-cut-gcc-asan-so-v2/CONTEXT.md) - laptop-01 (r027b-py-cut-ffsim): py-cut-gcc-asan-so-v2 [76.402s] (pass)
+- [20261228T194828Z-laptop-01-cut-workflows-gpu-default-v2](20261228T194828Z-laptop-01-cut-workflows-gpu-default-v2/CONTEXT.md) - laptop-01 (r027c-cut-workflows-gpu): cut-workflows-gpu-default-v2 [314.943s] (pass)

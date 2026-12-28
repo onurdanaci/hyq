@@ -1031,6 +1031,98 @@ def gate_validation():
     ref.close()
 
 
+def reaudit_lanes(td, plan, O, th, exact_v):
+    """r027b re-audit 1 NEW-BLOCKER-01 / NEW-NIT-01: a lane is thread-bound as a whole (never split between the calling
+    thread and a worker), serialize=True is one thread, max_workers counts the calling thread, no idle pool."""
+    import concurrent.futures as cfu
+    import hyq.providers as hp
+    me = threading.get_ident()
+    k = [0]
+
+    def sq(sim, name, **kw):
+        m = hp.JobManifest(os.path.join(td, "%s-%d.sqlite" % (name, k[0])))
+        k[0] += 1
+        return m, hp.get_provider("mock", sim_backend=sim, mitigation_owner="hyq", manifest=m, sleep_fn=lambda s_: None, **kw)
+
+    def sane(pm, label, runs=4):
+        worst, err = 0.0, None
+        for sd in range(runs):
+            try:
+                r = cut.cut_eval_observable(plan, O, th, pm, shots_per_group=4000, seed=11 + sd)
+            except HyqError as e:  # a raced shared Compiler corrupts native circuits: the reply fails validation
+                err = str(e)[:160]
+                break
+            worst = max(worst, abs(r.value - exact_v) / math.sqrt(r.variance))
+        check(err is None and worst <= 4.5, "%s: %d shot runs within %.2f sigma of exact (no shared-state race)%s"
+              % (label, runs, worst, "" if err is None else "; raised " + err))
+    # repro 1: SQLite adapter over sim + sim itself -> one lane, both members thread-bound, values stay physical
+    sim = RefStatevector(21)
+    m, a = sq(sim, "shared")
+    pm = cut.ParallelMultiQpuBackend([a, sim])
+    check(pm.lanes[0] == pm.lanes[1] and pm._bound == [True, True],
+          "[SQLite adapter(sim), sim]: one lane %r, bound %r (whole lane on the calling thread)" % (pm.lanes, pm._bound))
+    sane(pm, "[SQLite adapter(sim), sim]")
+    pm.close()
+    for x in (a, m, sim):
+        x.close()
+    # repro 2: two adapters sharing one Compiler, only one with an SQLite manifest, serialize=True and not
+    hw = hyq.Hardware.from_json(OURENSE) if OURENSE.exists() else None
+    if hw is not None:
+        with hyq.Compiler(hw) as comp:
+            m, c1 = sq(RefStatevector(22), "comp", compiler=comp)
+            c2 = hp.get_provider("mock", sim_backend=RefStatevector(23), mitigation_owner="hyq", compiler=comp,
+                                 sleep_fn=lambda s_: None)
+            for ser in (False, True):
+                pm = cut.ParallelMultiQpuBackend([c1, c2], serialize=ser)
+                check(pm.lanes == [0, 0] and pm._bound == [True, True],
+                      "shared Compiler [SQLite, no manifest] serialize=%s: lanes %r bound %r" % (ser, pm.lanes, pm._bound))
+                sane(pm, "shared Compiler serialize=%s" % ser, runs=2)
+                pm.close()
+            for x in (c1, c2, m):
+                x.close()
+    # repro 3: serialize=True with a Python-closure device runs on the calling thread, never beside the SQLite lane
+    m, a = sq(RefStatevector(24), "ser")
+    dev = Counting(RefStatevector(25), sleep=0.05)
+    pm = cut.ParallelMultiQpuBackend([a, dev.be], serialize=True)
+    cut.cut_eval_observable(plan, O, th, pm, shots_per_group=500, seed=1)
+    check(pm._bound == [True, True] and dev.spans and all(t == me for _, _, t in dev.spans),
+          "serialize=True + SQLite lane: the closure device ran on the calling thread only (%d calls)" % len(dev.spans))
+    pm.close()
+    # NEW-NIT-01: max_workers=1 never adds a worker beside the calling thread; the default still overlaps
+    for mw, want in ((1, True), (None, False)):
+        dev = Counting(RefStatevector(26), sleep=0.05)
+        pm = cut.ParallelMultiQpuBackend([a, dev.be], max_workers=mw)
+        cut.cut_eval_observable(plan, O, th, pm, shots_per_group=500, seed=2)
+        on_caller = all(t == me for _, _, t in dev.spans)
+        check(pm.lanes[0] != pm.lanes[1] and pm._bound == [True, False] and on_caller == want,
+              "independent device beside an SQLite lane, max_workers=%s: %s" % (mw, "calling thread only" if want else
+                                                                                "worker thread (concurrency kept)"))
+        pm.close()
+    made = []
+    orig = cfu.ThreadPoolExecutor
+
+    class Spy(orig):
+        def __init__(self, *a_, **k_):
+            made.append(1)
+            super().__init__(*a_, **k_)
+    cfu.ThreadPoolExecutor = Spy
+    try:
+        pm = cut.ParallelMultiQpuBackend([a], serialize=True)
+        cut.cut_eval_observable(plan, O, th, pm, shots_per_group=500, seed=3)
+        pm.close()
+        n_idle = len(made)
+        dev = Counting(RefStatevector(27))
+        pm = cut.ParallelMultiQpuBackend([a, dev.be])
+        cut.cut_eval_observable(plan, O, th, pm, shots_per_group=500, seed=4)
+        pm.close()
+    finally:
+        cfu.ThreadPoolExecutor = orig
+    check(n_idle == 0 and len(made) > 0, "no ThreadPoolExecutor when only the calling-thread lane has work (%d pools; "
+          "%d with a worker lane)" % (n_idle, len(made) - n_idle))
+    for x in (a, m):
+        x.close()
+
+
 def gate_audit():
     """Regressions for the r027b 03_polemos findings (BLOCKER-01..03, MEDIUM-01..05, NIT-01..03)."""
     import tempfile
@@ -1119,6 +1211,7 @@ def gate_audit():
         pm.close()
         for x in (a1, a2, m1, m2, free):
             x.close()
+        reaudit_lanes(td, plan, O, th, exact_v)
     # MEDIUM-01: cut_ffsim Trap #47 / #48 validation
     NS = types.SimpleNamespace
     bad_ops = [NS(norb=3, interaction_pairs=[(False, True)], thetas=[0.1]), NS(norb=3, interaction_pairs=[(0, 1)], thetas=[True]),
