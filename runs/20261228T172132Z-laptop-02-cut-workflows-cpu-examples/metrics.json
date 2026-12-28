@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T172132Z-laptop-02-cut-workflows-cpu-examples",
+  "target": "laptop-02",
+  "host": "danac001@surf-macbookpro",
+  "round": "r027c-cut-workflows-gpu",
+  "commit": "b0de444",
+  "exit_code": 0,
+  "elapsed_seconds": 28.184,
+  "command": "set -o pipefail; cd $HOME/hyq_work/qiskit_scaluq_c && HYQ_USE_GPU=0 PYTHONPATH=py python3 examples/cut_forge_workflows.py 2>&1 | tail -45 && make -s test-examples 2>&1 | grep -E '^== |passed|FAIL|failed' | tail -12"
+}

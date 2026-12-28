@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T173709Z-local-cut-workflows-air-final",
+  "target": "local",
+  "host": "localhost",
+  "round": "r027c-cut-workflows-gpu",
+  "commit": "ad36a22",
+  "exit_code": 0,
+  "elapsed_seconds": 44.938,
+  "command": "set -o pipefail; md5 -q examples/cut_forge_workflows.py && PYTHONPATH=py python3 examples/cut_forge_workflows.py 2>&1 | tail -44 && make -s test-examples 2>&1 | grep -E 'passed|FAIL|failed' | tail -12"
+}

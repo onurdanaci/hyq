@@ -15,7 +15,7 @@ UBSAN   := -fsanitize=undefined -fno-sanitize-recover=all
 ASAN    := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 HDRS    := ../include/hyq/core.h ../include/hyq/alg.h ../include/hyq/opt.h ../include/hyq/gpu.h
 BINS    := c_hydraulic_vqls c_molecule_vqe_skqd c_gpu_bench
-PYS     := py_ourense_qkernel.py py_fault_tolerant_vqe.py py_gpu_quickstart.py py_gpu_all_algorithms.py vqa_optimizer_shootout.py dqe_cooling_demo.py
+PYS     := py_ourense_qkernel.py py_fault_tolerant_vqe.py py_gpu_quickstart.py py_gpu_all_algorithms.py vqa_optimizer_shootout.py dqe_cooling_demo.py cut_forge_workflows.py
 RUNENV  := DYLD_LIBRARY_PATH="$(BUILD)" LD_LIBRARY_PATH="$(BUILD)"
 HYQ_LSAN ?= $(if $(filter Darwin,$(shell uname -s)),0,1)
 HAVE_CUDA := $(shell (command -v ldd >/dev/null 2>&1 && ldd $(BUILD)/libhyq.* 2>/dev/null | grep -q libcudart) && echo 1 || echo 0)

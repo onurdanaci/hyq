@@ -1,0 +1,10 @@
+{
+  "run_id": "20261228T174924Z-laptop-01-cut-workflows-gpu-full",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r027c-cut-workflows-gpu",
+  "commit": "ad36a22",
+  "exit_code": 0,
+  "elapsed_seconds": 501.693,
+  "command": "set -o pipefail; cd $HOME/hyq_work/qiskit_scaluq_c && export PATH=/usr/local/cuda/bin:$PATH && HYQ_USE_GPU=1 PYTHONPATH=py python3 examples/cut_forge_workflows.py 2>&1 | grep -vE '^      ' | tail -40"
+}
