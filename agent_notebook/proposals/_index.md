@@ -2,3 +2,4 @@
 # Proposals
 
 - [Proposal 027: Phase 17 Horizontal Circuit Cutting & Entanglement Forging Blueprint](p027-circuit-cutting-forging-blueprint.md) - Purely additive include/hyq/cut.h (HYQ_ABI = 3 untouched): IBM Entanglement Forging (Schrodinger, Heisenberg, Jacobi) and Leiden Multi-Block Gate Cutting (CPM, SPM, PSD Violation Detector, Murris Homotopy Optimizer) (proposed)
+- [Proposal 027 review: claude-opus-hitman reciprocal red-team of the cut.h blueprint](p027-opus-redteam-review.md) - Answers to the 8 red-team questions in p027 §6.3, 8 header changes to make before r027a/01_brief freezes include/hyq/cut.h, kill-gate pins (G2, G3, G4), and independent verification of the §5 benchmark numbers (review)
