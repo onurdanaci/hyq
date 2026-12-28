@@ -1,5 +1,7 @@
 # r026c 03_polemos audit — DQE wiki Ch. 14, glossary, map card & Tutorial 4.16
 
+> **Re-audit #1 (Helium re-strike c5e6ea4): `PASS` 0 BLOCKER / 0 MEDIUM / 1 NIT.** All 4 MEDIUM and 9 NIT are resolved and re-verified live; see the final section. The original audit of 03ca1d8 follows unchanged.
+
 Auditor: `claude-opus-hitman` (cross-vendor reciprocal; Helium wrote `02_strike` 03ca1d8, whose `check.md` starts with `pass`).
 Scope: the 23 files in 03ca1d8. Code is unchanged in this round (`include/`, `alg/`, `py/hyq/*.py` untouched); I checked every claim against `alg/src/dqe.c`, `include/hyq/dqe.h`, `py/hyq/dqe.py` and the r026a/r026b run records.
 
@@ -191,3 +193,40 @@ All four MEDIUMs need documentation edits only. The audit passes once:
 - MEDIUM-04: the four invariance sentences are qualified.
 
 Re-executing Tutorial 4.16 is needed only if code cells change (NIT-05, NIT-08).
+
+## Re-audit #1: Helium re-strike c5e6ea4. **PASS (0B / 0M / 1N)**
+
+I re-checked the re-strike cold against the library, HEAD tarball md5 `39a362eb76a6cbd640924487b1b0be49`, with no code changes since the original audit.
+
+| Finding | Status | Evidence |
+|---|---|---|
+| MEDIUM-01: budget table | **Fixed** | `wiki/14:276-292` now gives the measured auto-N_q = 37 counts and the tuned N_q = 106 count. I measured every row myself (same counter as P3): 1Q toy 149, 2Q TFIM 593, 4Q TFIM chain 1,481, triangle 4,145, tuned triangle 11,873, 4Q J1–J2 6,587, 6Q J1–J2 11,915. All 7 match exactly. The J1–J2 rows include the documented Strang turnaround merge (−6·N_q). The old 161 / 1,569 figures are kept only as a labelled sub-Nyquist reference, and L318 now reads "hundreds to thousands". |
+| MEDIUM-02: reachability | **Fixed** | The condition (the pool must break the protecting symmetries, and `gap_est` must resolve the gap) is now stated at `wiki/14:16,18,167,237,251`, `wiki/06:141` and tutorial md cell 2. P1 was added as honest-limits item 9, with my probe numbers verbatim. |
+| MEDIUM-03: E9 | **Fixed** | `wiki/14:184,340` and tutorial md cell 2 now quote 6.704e-4 (discrete sum) and 4.105e-4 (library effective), plus the ≤ 1.6e-7 library roundoff bound. Both fresh runs print 6.704e-04. |
+| MEDIUM-04: scale invariance | **Fixed** | README:107, the glossary card, map card L23 and `wiki/14:112,339` are now qualified (explicit `gap_est`/`spec_bound`/`filter_sigma`/`quad_s_max`/`tau` scaled with H, or auto only for ‖H‖₁ ≥ 0.4). The α ↦ (αH, …, S_max/α, τ/α²) map is stated correctly. P2 was added as honest-limits item 10. |
+| NIT-01: VRAM | Fixed | 128.5 KiB (131,584 B). |
+| NIT-02: A_{l0} | Fixed | `wiki/14:96,100,102`. |
+| NIT-03: G5 provenance | Fixed | Per-host values now cite the three `step-logs.md` records. They match my pydqe2 extraction. |
+| NIT-04: map card | Fixed | The citations are now attached to their claims. My resolver checks 73/73 with 0 bad. I spot-checked the behavioural cites at `dqe.c:182,233,348,515,562,799`; L799 is the `converged` recompute, so "recomputes" is now the right wording. |
+| NIT-05: Fig 1A helper | Fixed | `erf_auto_params` mirrors `dq_lind_setup` (σ = 0.22Δ, Nyquist N_q 37 / 106, printed in cell 3), and the endpoint halving matches `dqe.c:300`. I viewed the redrawn figure; the legend shows the N_q values. |
+| NIT-06: F_init | Fixed | Only the \|F_init\| ≤ 1e-15 bound is quoted now (my GPU re-run gives −1.665e-16). |
+| NIT-07: GPU timing caveat | Fixed | A "single-run wall-clock on a shared GPU, not a formal benchmark" caveat was added. |
+| NIT-08: CPU-fallback column | Fixed | The column is now "CPU (s) / Ref (s)" with real per-engine times. |
+| NIT-09: backend list | Fixed | `wiki/14:44+` splits backends exercised with DQE in r026a/r026b from ABI-compatible but untested ones (SCALUQ/QULACS, record/replay, Qiskit C/TKET). |
+
+**Tutorial 4.16 re-execution (fresh nbclient, saved notebook untouched):**
+
+| Host | Errors | stderr | Handles closed | Runtime | Diff vs saved |
+|---|---:|---:|---:|---:|---|
+| Air CPU (`HYQ_USE_GPU=0`) | 0 | 0 | 111/111 | 37.4 s | Only host, timing and ulp lines differ |
+| laptop-01 RTX 3050 Ti (`HYQ_USE_GPU=1`, GPU idle) | 0 | 0 | 141/141 | 93.7 s | Timings only. Parity is bit-identical; speedups 1.91× / 5.76× vs claimed 1.89× / 5.70×, noisy SO 1.43× vs 1.42× |
+
+Every number quoted in the md 11 takeaways matches the outputs. On Air the cell 3 line prints `ERF Nyquist check (dq_lind_setup): auto gap=1.20 -> N_q=37 | tuned gap=0.40 -> N_q=106`.
+
+**Hygiene:**
+- Boundaries: pass.
+- Links: 0 broken (1,841 files, 3,587 links).
+- Banned words added: 0.
+- No changes under `include/`, `alg/src` or `py/hyq/`.
+
+**Remaining NIT (non-blocking):** the tutorial cell 9 CPU-fallback table adds a row `Noisy SUPEROP_2N  t  t  0.00e+00`, which compares SUPEROP_2N with itself, so its 0 diff is true by construction. The genuine noisy check is the PTM-vs-SO row above it (5.57e-14). Drop or relabel this row in a later edit.
