@@ -1,3 +1,10 @@
 pass
 
-r028b-install-and-toc Wave 1B strike complete (ready for `claude-opus-hitman` reciprocal `03_polemos` audit): `INSTALL.md` (`484` lines, macOS/Linux/Windows/no-sudo HPC, all 5 exact platform badges, `Q1` private-repo Pages warning, `Q7` Python 3.8+ `ctypes` DLL rule, `H11` `HYQ_USE_GPU`, `H13` `snellius`/`surf-macbookpro`, 0 condescending phrases, 0 sentences >28 words), `manual/CONTEXT.md`, clickable `manual/TOC.md` (`9` manuals + `11` glossary + `15` wiki + `17` tutorials + `8` examples), `manual/_index.md` (`10` notes), `9/9` `status: stub` folders (`00`–`08`, valid 0-cell nbformat-4 `.ipynb`, `Q6` ownership transfer documented), and additive onboarding links in `README.md`, `AGENTS.md` (`44` lines), and `CONTEXT.md`. `check_boundaries.py` pass, `links.py` `2087` files / `4338` links / `0` broken, banned-word scan `0` hits.
+r028b-install-and-toc re-strike 1 complete (answers `claude-opus-hitman` audit `1d05b58`: `B1`–`B4` + `§3.1`–`§3.8`; ready for re-audit):
+- B1: Table 2.2 GPU row updated to ~60 s warm (57.8 s measured, 71.6 s first run on laptop-01) + fleet timing footnote.
+- B2: Documented GNU make predefined CC=cc/CXX=g++ (CC ?= clang is a no-op); FAQ #4 replaced with real fleet error `sim/tests/run_polemos_sim.sh: 11: clang: not found`.
+- B3: Path 3B documents MSYS2 producing `build/libhyq.so`/`libqising.so` (PE DLLs auto-found by `_abi.py`); `.dll` rename framed as optional `[BUILD-SPEC ONLY]`.
+- B4: DelftBlue Template A unified to `/scratch/$USER/venvs/hyq-hpc/bin/python` + `mkdir -p` for Slurm log dirs in Templates A & B.
+- §3.1–§3.8 polish applied across `INSTALL.md` (488L) and `manual/TOC.md` (exact `#` chapter anchors + future tense).
+- Verification: `links.py` 2126 files / 4373 links / 0 broken, banned-word scan 0 hits, condescending scan 0 hits, 0 sentences >28 words, 0 paragraphs >4 sentences, all 5 badges intact.
+- Note: `hyq_portal.py check --strict` emits 2 false positives on `manual/TOC.md`'s valid GitHub anchors due to `_md_slugs()` stripping inline backticks in `_tools/hyq_portal.py:1953-1960` — flagged to active `r028a` Carbon Polemos auditor.

@@ -17,7 +17,7 @@ First time on this machine? Open [INSTALL.md](../INSTALL.md) for your operating 
 
 | Persona | Recommended Trail | macOS (`arm64` / `x86_64`) | Linux (CPU / CUDA) | Windows (`WSL2` / native) | HPC Cluster (no `sudo`) |
 |---|---|---|---|---|---|
-| **Brand New / High School** (`Level 0`) | `INSTALL` -> `00` -> `01` -> `02` -> `03` | [Ch. 1 macOS](../INSTALL.md) (`HYQ_CUDA=0`) | [Ch. 2 Linux](../INSTALL.md) (CPU or CUDA) | [Ch. 3 WSL2](../INSTALL.md) (inside `~`) | [Ch. 4 HPC](../INSTALL.md) (module load) |
+| **Brand New / High School** (`Level 0`) | `INSTALL` -> `00` -> `01` -> `02` -> `03` | [Ch. 1 macOS](../INSTALL.md#chapter-1--macos-apple-silicon-arm64-m1m2m3m4--intel-x86_64) (`HYQ_CUDA=0`) | [Ch. 2 Linux](../INSTALL.md#chapter-2--linux-ubuntudebian-fedorarhel-arch--cpu--nvidia-cuda) (CPU or CUDA) | [Ch. 3 WSL2](../INSTALL.md#chapter-3--windows-wsl2-recommended-primary-path--honest-native-specs) (inside `~`) | [Ch. 4 HPC](../INSTALL.md#chapter-4--unix-hpc-cluster-with-no-sudo-access) (module load) |
 | **Undergrad** (`Level 1–2`) | `00` -> `01`..`06` + `wiki/01`..`07` | External `~/venvs/hyq` + `make all` | `make all` + optional `nvcc` | WSL2 Ubuntu + `~/venvs/hyq` | `--no-index` wheelhouse; never `snellius` |
 | **Researcher / Engineer** (`Level 2–3`) | `00` -> `04` -> `05` -> `06` -> `07` + `4.1`–`4.17` | OpenMP via Homebrew LLVM/GCC (opt.) | `HYQ_USE_GPU=1` per script on CUDA | WSL2 + host NVIDIA driver (`Path 3A`) | DelftBlue `--mem-per-cpu=3900M` |
 | **Ising / QUBO / D-Wave** (sibling `qising`) | `00` -> `08` + `wiki/12` + `4.13`–`4.14` | `make qising` (`QISING_ABI = 1`) | `make qising` (+ opt. CUDA `bSB`/`PT`) | WSL2 `make qising` (zero `hyq` import) | `make qising` on CPU or CUDA node |
@@ -44,7 +44,7 @@ flowchart TD
 
 ## 3. Table A — Manual Lessons (`00`–`08`, `status: stub` until `r028c`/`r028d`)
 
-All `9` lessons run end-to-end in `< 10 s` on CPU (`HYQ_USE_GPU=0`), include `matplotlib` figures, and close every C handle with `ExitStack`.
+All `9` lessons will run end-to-end in `< 10 s` on CPU (`HYQ_USE_GPU=0`), will include `matplotlib` figures, and will close every C handle with `ExitStack`.
 
 | # | Lesson (`lesson.md`) | Notebook | Level | Est. Time | Status / Wave | Outgoing Jump Preview |
 |---|---|---|---|---|---|---|

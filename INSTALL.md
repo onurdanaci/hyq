@@ -67,13 +67,15 @@ python3 --version
 
 Apple's Command Line Tools ship `clang`, `clang++`, `make`, and `python3`. That trio is already enough to build `libhyq.dylib` and `libqising.dylib`.
 
-### Step 2: Optional Homebrew Packages (`python`, `cmake`, `libomp`)
+### Step 2: Optional Homebrew Packages (`python`, `cmake`)
 
-If you want a newer Python or multi-core OpenMP later, Homebrew makes it easy:
+If you want a newer Python or CMake later, Homebrew makes it easy:
 
 ```sh
-brew install python@3.12 cmake libomp
+brew install python@3.12 cmake
 ```
+
+Installing `libomp` alone does not enable OpenMP under Apple clang's `-fopenmp` probe. Only the Homebrew LLVM or GCC route below enables OpenMP on macOS.
 
 > **Wait — why does the word `OpenMP` exist?**
 > *OpenMP* is a compiler switch that lets a C++ loop share work across several CPU cores at once. Like opening extra checkout lanes at a grocery store, it speeds up big simulations.
@@ -99,7 +101,7 @@ make qising
 
 `make all` creates `build/libhyq_core.a`, `build/libhyq_core.dylib`, and `build/libhyq.dylib`. `make qising` creates `build/libqising.dylib` as a separate step so the two tracks stay decoupled.
 
-Apple Silicon GPUs use Metal rather than NVIDIA CUDA. On macOS, `Makefile` automatically sets `HYQ_CUDA=0` and links the pure-C99 CPU stub (`sim/src/gpu_stub.c`). Calling `hyq.gpu_available()` politely returns `False` instead of crashing.
+Apple Silicon GPUs use Metal rather than NVIDIA CUDA. [Makefile](Makefile) sets `HYQ_CUDA ?= auto` on every OS. On macOS, no `nvcc` is found, so `Makefile` automatically links the pure-C99 CPU stub (`sim/src/gpu_stub.c`). Calling `hyq.gpu_available()` politely returns `False` instead of crashing.
 
 ### Step 4: Create a Cozy Python Virtual Environment (`.venv`)
 
@@ -147,7 +149,7 @@ sudo dnf install -y gcc gcc-c++ clang make cmake libomp-devel python3 python3-de
 sudo pacman -S --needed base-devel clang cmake openmp python
 ```
 
-Our root [Makefile](Makefile) defaults to `CC ?= clang` and `CXX ?= clang++`. On Linux machines that only have GCC (like `laptop-01` with `g++ 11.4.0`), pass `CC=gcc CXX=g++`. Both toolchains pass strict `-std=c99` / `-std=c++17 -pedantic -Wall -Wextra -Werror` cleanly.
+GNU `make` predefines `CC=cc` and `CXX=g++` (`origin = default`), so `CC ?= clang` and `CXX ?= clang++` in [Makefile](Makefile) are no-ops. Plain `make` already picks the system `cc` and `g++` (GCC on most Linux hosts, Apple clang on macOS). Pass `CC=clang CXX=clang++` to select clang explicitly. Both toolchains pass `-std=c99` / `-std=c++17 -pedantic -Wall -Wextra -Werror` cleanly.
 
 ### Step 2: Pure-CPU Linux Build (`HYQ_CUDA=0`)
 
@@ -250,8 +252,8 @@ Inside Python, `hyq.gpu_info()` reports your card and VRAM. Both simulators keep
 
 If you must load a native `.dll` directly from Windows Python without WSL2, read these exact repository constraints first. `[BUILD-SPEC ONLY]` marks compiler behavior that depends on your local toolchain rather than repo source.
 
-- **Makefile extension & linker flags (source-verified):** [Makefile](Makefile) checks `UNAME_S := $(shell uname -s)` and maps `Darwin` to `.dylib` and everything else to `.so` with `-shared -fPIC`. `[BUILD-SPEC ONLY]` On some MinGW GCC versions, `-fPIC` emits a warning under `-Werror` because PE-COFF x64 code is already position-independent. [ising/Makefile](ising/Makefile) also passes ELF-only `-Wl,-soname,libqising.so -Wl,--version-script=src/qising.map`.
-- **Full `.dll` paths required (source-verified):** `py/hyq/_abi.py` (line 264) and `py/qising/_abi.py` (line 104) auto-search only `build/libhyq.{dylib,so}` and `build/libqising.{dylib,so}`. On native Windows, set `HYQ_LIB` and `QISING_LIB` to full `.dll` paths:
+- **Makefile extension & linker flags (source-verified):** [Makefile](Makefile) checks `UNAME_S := $(shell uname -s)` and maps `Darwin` to `.dylib` and every non-`Darwin` OS to `.so` with `-shared -fPIC`. Because MSYS2 reports non-`Darwin` `uname -s`, `make all` writes `build/libhyq.so` and `make qising` writes `build/libqising.so` (PE DLL contents despite the `.so` filename). `[BUILD-SPEC ONLY]` On some MinGW GCC versions, `-fPIC` emits a warning under `-Werror` because PE-COFF x64 code is already position-independent. [ising/Makefile](ising/Makefile) also passes ELF-only `-Wl,-soname,libqising.so -Wl,--version-script=src/qising.map`.
+- **Auto-search vs. optional `.dll` rename (source-verified):** `py/hyq/_abi.py` (line 264) and `py/qising/_abi.py` (line 104) already search `.so` first on non-`darwin` platforms. An unmodified MSYS2 build at `build/libhyq.so` and `build/libqising.so` is found automatically. As an **optional** `[BUILD-SPEC ONLY]` step, if you rename those files to `.dll` (or override `SHLIB_EXT=dll`), point `HYQ_LIB` and `QISING_LIB` to the renamed `.dll` paths:
   ```bat
   set HYQ_LIB=C:\path\to\repo\build\libhyq.dll
   set QISING_LIB=C:\path\to\repo\build\libqising.dll
@@ -269,7 +271,7 @@ If you must load a native `.dll` directly from Windows Python without WSL2, read
 
 The current [CMakeLists.txt](CMakeLists.txt) targets GCC and Clang on POSIX systems. Specifically, line 16 sets `add_compile_options(-Wall -Wextra -Werror -pedantic)` and links POSIX `m` (`target_link_libraries(... PUBLIC m)`).
 
-In addition, [ising/CMakeLists.txt](ising/CMakeLists.txt) (line 49) passes GNU `ld`'s `--version-script` on non-Apple Unix targets. `[BUILD-SPEC ONLY]` Stock MSVC `cl.exe` rejects those GCC/GNU flags, so use WSL2 (Path 3A) unless you are actively porting a Windows C++ host application.
+In addition, [ising/CMakeLists.txt](ising/CMakeLists.txt) (line 48) passes GNU `ld`'s `--version-script` on non-Apple Unix targets. `[BUILD-SPEC ONLY]` Stock MSVC `cl.exe` rejects those GCC/GNU flags, so use WSL2 (Path 3A) unless you are actively porting a Windows C++ host application.
 
 ---
 
@@ -322,7 +324,7 @@ If a minimal cluster image strips `ensurepip`, fall back to `PYTHONUSERBASE=/scr
 > **Wait — why does the word `wheelhouse` exist?**
 > Many HPC nodes have no internet access. A *wheelhouse* is a local folder full of pre-downloaded Python installer files (`.whl`) that you copy over once and install offline.
 
-For **air-gapped nodes**, download wheels on your laptop first:
+For **air-gapped nodes**, download wheels on your laptop first. Match `--python-version` to the cluster's `python3 --version` output (example below uses `3.11`), or offline install fails with "no matching distribution":
 
 ```sh
 pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.11 \
@@ -356,6 +358,8 @@ Copy `./wheelhouse` to `/scratch/$USER/wheelhouse` with `scp` or `rsync`, then i
 
 Notice the memory line! Slurm on DelftBlue rejects `--mem-per-cpu=4G` because its cap is `3996 MB/CPU`. Always use `3900M` or lower.
 
+Create the log folder before submitting (`mkdir -p /scratch/$USER/hyq_runs`), because Slurm does not create `--output` directories. The script uses the `/scratch/$USER/venvs/hyq-hpc` venv from Step 3 (stdlib-only `_tools/hyq_doctor.py` also works with `python3` from `module load python`).
+
 ```sh
 #!/bin/bash
 #SBATCH --job-name=hyq-verify
@@ -375,13 +379,13 @@ export PYTHONPATH="$PWD/py"
 export HYQ_LIB="$PWD/build/libhyq.so"
 export QISING_LIB="$PWD/build/libqising.so"
 
-/scratch/$USER/venvs/hyq-db/bin/python _tools/hyq_doctor.py --skip-gpu
+/scratch/$USER/venvs/hyq-hpc/bin/python _tools/hyq_doctor.py --skip-gpu
 make test && make test-py && make test-qising-py
 ```
 
 #### Template B — Leiden ALICE (`[FLEET SPEC]`)
 
-Use `--partition=cpu-short` for quick smoke checks (`12Q`) or `--partition=cpu-medium` for `14Q` PTM sweeps. Keep raw Slurm logs in `/data1/$USER/hyq_runs`, outside git.
+Use `--partition=cpu-short` for quick smoke checks (`12Q`) or `--partition=cpu-medium` for `14Q` PTM sweeps. Create `/data1/$USER/hyq_runs` before running `sbatch` (`mkdir -p /data1/$USER/hyq_runs`) so raw Slurm logs land outside git.
 
 ```sh
 #!/bin/bash
@@ -427,26 +431,26 @@ Everyone hits a small bump sooner or later. Here are the ten fastest rescues, ou
 | 1 | `ModuleNotFoundError: No module named 'hyq'` (or `'qising'`) | Python does not know to look inside `./py` yet. | Prefix your command with `PYTHONPATH=py` (or run `export PYTHONPATH="$PWD/py"`). |
 | 2 | `OSError / ImportError: cannot locate libhyq.{dylib,so}` | The C/C++ shared library is not built yet, or lives elsewhere. | Run `make all` from repo root (and export `HYQ_LIB="$PWD/build/libhyq.so"` if needed). |
 | 3 | `OSError / ImportError: cannot locate libqising.{dylib,so}` | `make all` builds `libhyq` only; sibling `qising` has its own target. | Run `make qising` from repo root to build `build/libqising.{dylib,so}`. |
-| 4 | `make: clang: No such file or directory` on Linux / HPC | `Makefile` defaults to `CC ?= clang`, and many servers install GCC only. | Run `CC=gcc CXX=g++ make -j$(nproc) all && CC=gcc CXX=g++ make -j$(nproc) qising`. |
+| 4 | `sim/tests/run_polemos_sim.sh: 11: clang: not found` (GCC-only Linux) | Plain `make` uses system `cc`/`g++`, while shell scripts like `run_polemos_sim.sh` default to `CC=${CC:-clang}`. | Pass `CC=gcc CXX=g++` explicitly (e.g., `CC=gcc CXX=g++ sh sim/tests/run_polemos_sim.sh`). |
 | 5 | `clang: error: unsupported option '-fopenmp'` on macOS | `-fopenmp` was forced onto Apple's stock `/usr/bin/clang++`. | Let `Makefile` auto-probe `OMP`, or use Homebrew LLVM (`CC=$(brew --prefix llvm)/bin/clang CXX=$(brew --prefix llvm)/bin/clang++ make all`). |
 | 6 | `CUDA error: no kernel image is available for execution on the device` | `CUDA_ARCH` defaulted to `-arch=sm_86`, mismatching your GPU family. | Rebuild with your card's arch: `make clean && make all HYQ_CUDA=1 CUDA_ARCH=-arch=sm_89`. |
 | 7 | `error while loading shared libraries: libcudart.so.12` | Linux could not locate the CUDA runtime library. | Run `export LD_LIBRARY_PATH=/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}` (or pass `CUDA_LIBDIR`). |
 | 8 | `sbatch: error: Memory specification can not be satisfied` on DelftBlue | `--mem-per-cpu=4G` exceeds DelftBlue's `3996 MB/CPU` limit. | Change `--mem-per-cpu=4G` to `--mem-per-cpu=3900M`. |
 | 9 | `HyqError: HYQ_E_UNSUPPORTED (-2)` when calling `GpuNoiselessSim` | Current build linked the CPU stub (`HYQ_CUDA=0`), or no GPU is visible. | Guard with `sim = hyq.GpuNoiselessSim() if hyq.gpu_available() else hyq.NoiselessSim()`. |
-| 10 | `OSError: [Errno 98] Address already in use` on `make docs-serve` | Another local tab or process already listens on port `8765`. | Let `hyq_portal.py serve` pick the next free port, or pass `--port 8800`. |
+| 10 | `OSError: [Errno 98]` (Linux) / `[Errno 48]` (macOS) `Address already in use` | Port `8765` is busy and `--strict-port` was passed (`hyq_portal.py serve` normally falls back to `8766`–`8795`). | Drop `--strict-port`, or pass `--port 8800`. |
 
 ### Table 2.2 — Post-Install Verification Matrix
 
-Note: `_tools/hyq_doctor.py`, `_tools/hyq_portal.py`, and the additive `make docs-*` targets are delivered in the companion tooling track (`r028a`). Run the commands below once that track is present in your checkout.
-
-| Command | Requires | Typical Time (CPU) | What It Proves |
+| Command | Requires | Typical Time | What It Proves |
 |---|---|---|---|
 | `python3 _tools/hyq_doctor.py` | Python stdlib (`>= 3.9`) | `< 2 s` | Toolchain, `libhyq` (`LIB_ABI == 3`) 2Q Bell check, isolated `libqising` (`QISING_ABI = 1`), `hardware_configs/`, optional deps & GPU |
 | `make test` | C99/C++17 compiler + Python stdlib | `< 10 s` | `libhyq` build, 18 headers clean under `-std=c99` & `-std=c++17`, `test_core` + UBSan, `ctypes` parity, `check_boundaries.py` |
 | `make test-py` | Built `libhyq` + Python stdlib | `< 8 s` | Core Python bindings, borrow-counted handles, wrappers, optimizers, and algorithms |
 | `make qising && make test-qising-py` | C99/C++17 compiler + Python stdlib | `< 8 s` | Sibling `libqising` (`QISING_ABI = 1`, `43/43` `qising_*` exports) + `py/qising` with zero `hyq` coupling |
 | `make docs-check && make docs-build` | Python stdlib (`>= 3.9`) | `< 10 s` | `check-icm` + manual/wiki/glossary links resolve, offline portal built inside gitignored `build/portal/` |
-| `make test-gpu && make test-qising-cuda` | *(Optional)* Linux NVIDIA CUDA host | `< 25 s` | Live FP64 CUDA `hyq` engines and stream-isolated `qising` GPU solvers |
+| `make test-gpu && make test-qising-cuda` | *(Optional)* Linux NVIDIA CUDA host | `~60 s` (RTX 3050 Ti, warm; `71.6 s` first run after `make all`) | Live FP64 CUDA `hyq` engines and stream-isolated `qising` GPU solvers |
+
+*Table 2.2 timings measured live on `laptop-01` / `laptop-02`: `doctor` `0.11 s` / `0.30 s`, `make test` `0.25 s` / `0.32 s`, `make test-py` `0.24 s` / `0.40 s`, `qising` + `test-qising-py` `4.09 s` / `2.8 s`, `docs-build` `1.03 s` / `1.56 s`, and GPU (`runs/20261229T001032Z-laptop-01-polemos-table22-timing-gcc-gpu`) `57.8 s` warm (`37.54 s` `test-gpu` + `20.31 s` `test-qising-cuda`) or `71.6 s` first run after `make all` (`50.21 s` + `21.43 s`).*
 
 ### Opt-In GitHub Pages Workflow Snippet
 
