@@ -440,3 +440,5 @@
 - [20261229T000304Z-local-ux-doctor-portal-air-appleclang](20261229T000304Z-local-ux-doctor-portal-air-appleclang/CONTEXT.md) - local (r028a-ux-portal-doctor): ux-doctor-portal-air-appleclang [11.881s] (pass)
 - [20261229T000340Z-laptop-01-ux-doctor-portal-gcc-gpu-v4](20261229T000340Z-laptop-01-ux-doctor-portal-gcc-gpu-v4/CONTEXT.md) - laptop-01 (r028a-ux-portal-doctor): ux-doctor-portal-gcc-gpu-v4 [15.895s] (pass)
 - [20261229T000340Z-laptop-02-ux-doctor-portal-appleclang-v4](20261229T000340Z-laptop-02-ux-doctor-portal-appleclang-v4/CONTEXT.md) - laptop-02 (r028a-ux-portal-doctor): ux-doctor-portal-appleclang-v4 [17.163s] (pass)
+- [20261229T001026Z-laptop-02-polemos-table22-timing-appleclang](20261229T001026Z-laptop-02-polemos-table22-timing-appleclang/CONTEXT.md) - laptop-02 (r028b-install-and-toc): polemos-table22-timing-appleclang [6.151s] (pass)
+- [20261229T001032Z-laptop-01-polemos-table22-timing-gcc-gpu](20261229T001032Z-laptop-01-polemos-table22-timing-gcc-gpu/CONTEXT.md) - laptop-01 (r028b-install-and-toc): polemos-table22-timing-gcc-gpu [78.134s] (pass)

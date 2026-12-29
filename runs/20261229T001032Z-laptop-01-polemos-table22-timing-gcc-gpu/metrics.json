@@ -1,0 +1,10 @@
+{
+  "run_id": "20261229T001032Z-laptop-01-polemos-table22-timing-gcc-gpu",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r028b-install-and-toc",
+  "commit": "110e4b6",
+  "exit_code": 0,
+  "elapsed_seconds": 78.134,
+  "command": "set -o pipefail; sh /tmp/r028b_ref.sh ~/hyq_work/qiskit_scaluq_c 1"
+}
