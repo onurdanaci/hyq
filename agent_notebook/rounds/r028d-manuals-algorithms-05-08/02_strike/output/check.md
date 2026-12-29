@@ -1,0 +1,3 @@
+pass
+
+r028d-manuals-algorithms-05-08 Wave 2B strike complete (ready for `claude-opus-hitman` reciprocal `03_polemos` audit): manuals `05`–`08` upgraded `status: stub` -> `status: verified` and live-executed (`0.31–1.89 s` Air CPU, 0 errors, 0 stderr, 86+ `ExitStack` handles closed, 6/6 `dpi=140` PNGs visually inspected, `08` strictly `"hyq" not in sys.modules` & `QISING_ABI == 1`), `manual/TOC.md` flipped to live `verified`, `manual/_index.md` regenerated (10 notes), `hyq_portal.py check --strict --require-manuals` **pass (31 files, 0 errors)**, `make docs-build` **79 pages in 0.96 s** (`search 1.47 MiB`, `graph 18.1 KiB`, `portal.js 15.5 KiB`), `check_boundaries.py` pass, `links.py` 2141 files / 4537 links / 0 broken, banned-word scan 0 hits.

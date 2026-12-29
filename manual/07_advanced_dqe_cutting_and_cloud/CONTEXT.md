@@ -1,14 +1,14 @@
 ---
 title: "Manual 07: DQE, Circuit Cutting, Shadows & Cloud QPUs"
-description: "Explore parameter-free bath cooling, CutPlan/ForgedVQE/MuxBackend, ClassicalShadows, and JobManifest resume."
-status: stub
+description: "Explore parameter-free bath cooling, CutPlan/ForgedVQE/MuxBackend, shadow_collect, and JobManifest resume."
+status: verified
 level: 3
-owner_after_r028b: "r028d (W7)"
+owner: "r028d (W7)"
 ---
 
-# 07_advanced_dqe_cutting_and_cloud (`status: stub`)
+# 07_advanced_dqe_cutting_and_cloud (`status: verified`)
 
-One job: Introduce `DQELindblad`/`DQELocal`, `CutPlan`/`ForgedVQE`/`MuxBackend`, `ClassicalShadows`, and crash-safe `CloudQpuAdapter` manifests.
+One job: guide readers through parameter-free bath cooling (`DQELocal`, `DQELindblad`), horizontal cutting and forging (`CutPlan`, `MuxBackend`, `forge_eval_energy`), reusable Pauli shadows (`shadow_collect`, `ShadowData`), and crash-safe cloud resumes (`CloudQpuAdapter`, `MockCloudTransport`, `JobManifest`).
 
 ## Inputs
 
@@ -23,9 +23,9 @@ Do NOT load: other `manual/0X_*/` folders or raw C/C++/CUDA `src/` trees. Stay u
 
 ## Outputs
 
-- [lesson.md](lesson.md) (`status: stub` placeholder until `r028d`)
-- [lesson.ipynb](lesson.ipynb) (0-cell `nbformat: 4` stub until `r028d`)
+- [lesson.md](lesson.md) (`status: verified`, cozy Level 3 research bridge lesson)
+- [lesson.ipynb](lesson.ipynb) (live-executed CPU notebook, `HYQ_USE_GPU=0`, `0.31 s`, `0` errors, `0` stderr, inline PNG)
 
 ## Check
 
-Ownership transfers to **`r028d (W7)`** at `r028b` `04_aufhebung` (`Q6`). After `r028d` populates this folder, verify links with `python3 -I _tools/links.py`, boundaries with `python3 -B _tools/check_boundaries.py`, and executed notebook outputs.
+Run `python3 -I _tools/links.py` and `python3 -B _tools/check_boundaries.py`. Confirm `lesson.ipynb` holds `0` error cells, `0` stderr streams, `19/19` handles closed, and `"qising" not in sys.modules`.
