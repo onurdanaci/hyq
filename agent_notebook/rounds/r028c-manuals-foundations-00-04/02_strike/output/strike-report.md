@@ -19,3 +19,11 @@
 - All `5/5` notebooks assert `"qising" not in sys.modules`, execute in `0.85–3.03 s` (`< 10 s`), have `0` errors / `0` stderr, and embed visually inspected `dpi=140` `matplotlib` PNGs.
 - All `5/5` folders passed banned-domain-word regex (`0` hits incl. plural/adjectival forms, excluding base64 PNGs), condescending-word scan (`0` hits), prose rhythm check (`<= 28`-word sentences, `<= 4`-sentence paragraphs), `check_boundaries.py` (`pass`), and `links.py` (`0` broken).
 - `manual/_index.md` and `manual/TOC.md` will be updated in parallel `r028d` closeout once `05`–`08` land, followed by `hyq_portal.py check --strict --require-manuals` and `make docs-build`.
+
+## 3. Re-Strike 1 (Answering `claude-opus-hitman` Reciprocal Audit `fa91313`: `B1`)
+- **`B1` (`manual/03_noiseless_vs_noisy_simulators/{lesson.md,lesson.ipynb}`):** Guarded `make_noisy_backend` with `GPU_NOISY_METHODS = (_abi.HYQ_SIM_PTM_PAULI, _abi.HYQ_SIM_SUPEROP_2N, _abi.HYQ_SIM_TRAJECTORIES)` so `DENSITY_MAT` stays on CPU `hyq.NoisySim` instead of hitting `HYQ_E_UNSUPPORTED` on `GpuNoisySim`; added one warm 17-word sentence in `lesson.md` §4.
+- **Air CPU (`HYQ_USE_GPU=0`):** `0.83 s`, `0` errors, `0` stderr, `19/19` handles closed, `"qising" not in sys.modules`.
+- **`laptop-01` Live CUDA (`RTX 3050 Ti` `sm_86`, `/tmp/r028c_reexec_03/`):**
+  - `HYQ_USE_GPU=1`: `2.91 s`, `0` errors, `19/19` handles closed; Heron `max|SUPEROP_2N - DM| = 1.110e-16`, `max|PTM - DM| = 6.661e-16`; Ourense `1.110e-16` / `5.551e-16`.
+  - `HYQ_USE_GPU` unset: `1.85 s`, `0` errors, `19/19` handles closed; Heron `2.220e-16` / `6.661e-16`; Ourense `0.000e+00` / `5.551e-16`.
+- **Checks:** `0` banned words, `0` condescending phrases, `hyq_portal.py check --strict --require-manuals` `pass (31 files, 0 errors)`.

@@ -153,7 +153,7 @@ def use_gpu() -> bool:
 sim = hyq.GpuNoiselessSim(_abi.HYQ_SIM_NATIVE_SV) if use_gpu() else hyq.NoiselessSim(_abi.HYQ_SIM_NATIVE_SV)
 ```
 
-With the same seed, `GpuNoisySim` matches CPU `PTM_PAULI` and `SUPEROP_2N` counts while keeping validation and honesty flags on the host. Every GPU allocation also guards a `128 MiB` VRAM reserve so out-of-memory requests return `HYQ_E_MEMORY` cleanly.
+With the same seed, `GpuNoisySim` matches CPU `PTM_PAULI` and `SUPEROP_2N` counts while keeping validation and honesty flags on the host. Because `GpuNoisySim` accelerates `PTM_PAULI`, `SUPEROP_2N`, and `TRAJECTORIES`, `DENSITY_MAT` stays happily on the CPU as a quiet referee. Every GPU allocation also guards a `128 MiB` VRAM reserve so out-of-memory requests return `HYQ_E_MEMORY` cleanly.
 
 ---
 
