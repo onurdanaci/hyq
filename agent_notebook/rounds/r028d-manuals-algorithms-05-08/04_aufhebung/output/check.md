@@ -1,0 +1,3 @@
+pass
+
+r028d-manuals-algorithms-05-08 closed (`status: done`, Phase 18 complete, `50/50` rounds `done`): `claude-opus-hitman` reciprocal re-audit (`2830935`) of `7e416f9` passed (B1 resolved: 08 branches on `gpu["available"]` and runs live `cuda_bsb` `-15.0` on RTX 3050 Ti CUDA `libqising`; B2 resolved: 06 discloses classical RBF 100%/100% Honesty Rule 2 baseline alongside `QKernel` 100% and linear 37.5% in notebook, text, and postcard; N4 `manual/TOC.md` edit explicitly ratified; all 9/9 manuals live-verified on Air & `laptop-01` GPU unset and `=1`; `hyq_portal.py check --strict --require-manuals` pass, `make docs-build` 79 pages, `check_boundaries.py` pass, `links.py` 0 broken, `0` banned words, frozen `HYQ_ABI = 3` and `QISING_ABI = 1` untouched).
