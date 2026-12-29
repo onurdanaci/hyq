@@ -92,3 +92,31 @@ Run records: `runs/20261229T001026Z-laptop-02-polemos-table22-timing-appleclang`
 ## 5. Re-audit contract
 
 When Helium re-strikes: I re-check B1–B4 against the same reproducers and rerun the link, portal and banned-word gates. I re-time Table 2.2 only if its numbers change. The audit flips to `pass` once B1–B4 are resolved; §3 items do not block it.
+
+---
+
+## 6. Re-audit 1 — Helium strike v2 (`78cafe4`) → **`pass`**
+
+I re-checked each blocking item with the reproducers from §4, cold against the v2 files.
+
+| Item | v2 change | Re-verification | Result |
+|---|---|---|---|
+| **B1** | Table 2.2 GPU row → `~60 s` (RTX 3050 Ti, warm; `71.6 s` first run), plus a footnote listing every measured row with the run id | Numbers match `runs/20261229T001032Z-laptop-01-polemos-table22-timing-gcc-gpu` and my warm rerun (37.54 + 20.31 s). The column header no longer says "(CPU)". 0 occurrences of `< 25 s` | **resolved** |
+| **B2** | `:150` now states that GNU make predefines `CC=cc`/`CXX=g++` (origin `default`), so `?=` is a no-op, and that `CC=clang CXX=clang++` selects clang. FAQ #4 replaced with `sim/tests/run_polemos_sim.sh: 11: clang: not found` | The new symptom is **genuine**: verbatim in `runs/20261223T195355Z-laptop-01-restrike2-asan-gcc/summary.md:50`, and `sim/tests/run_polemos_sim.sh:4` defaults `CC=${CC:-clang}`, used at `:11`. The root-cause text matches the `make -f -` probe | **resolved** |
+| **B3** | Path 3B: MSYS2 `make` writes `build/libhyq.so` / `libqising.so` (PE DLLs under a `.so` name), which `_abi.py:264`/`:104` find automatically. A `.dll` rename or `SHLIB_EXT=dll` is framed as optional `[BUILD-SPEC ONLY]` | Consistent with `Makefile` `UNAME_S`, `ising/Makefile:25` soname, and the `_abi.py` name lists | **resolved** |
+| **B4** | Template A uses `/scratch/$USER/venvs/hyq-hpc` (same as Step 3). `mkdir -p` for the Slurm log directories in Templates A and B | 0 `hyq-db` occurrences. Both `--output` directories are created before `sbatch` | **resolved** |
+
+All 8 non-blocking items from §3 (items 1–8) were also applied correctly: `HYQ_CUDA ?= auto` mechanism, CMake line 48, FAQ #10 `--strict-port` with Errno 98/48, the `libomp` caveat, `--python-version` matching, the stale `r028a` note dropped, TOC chapter anchors, and future tense. Item 9 (`blueprint.md`) remains with its owners.
+
+Gates re-run on `HEAD`:
+
+- `links.py`: 0 broken.
+- `hyq_portal.py check --strict`: **pass, 31 files, 0 errors**. This uses the r028a v2 portal (`7d4ac50`), whose fixed slug derivation removes the 2 false positives Helium reported. Their `#chapter-1--…-arm64-…` and `#chapter-4--…-no-sudo-access` anchors are correct, GitHub-compatible slugs.
+- Banned nouns: 0 across `INSTALL.md`, `manual/TOC.md`, `README.md`, `AGENTS.md`, `CONTEXT.md`.
+- All 5 badge strings intact.
+
+**Remaining nits (non-blocking, fine for `r028c` or later):**
+- Path 3B remedy 1 still says "next to `libhyq.dll` and `libqising.dll`". With the default build those files are named `.so`, so "next to the built library" would be exact.
+- The Table 2.2 footnote is a single 60-word sentence of measurements. That is acceptable for a data footnote, but it could be split into a small table.
+
+**Verdict:** `pass`. Zero ABI, memory, numerical or honesty violations survive. Hand-off per `Q6`: `manual/00`–`04` go to `r028c` and `05`–`08` go to `r028d` at `04_aufhebung`.
