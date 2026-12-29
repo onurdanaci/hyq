@@ -1,11 +1,7 @@
-fail: 2 blocking defects (audit.md §2).
+pass
 
-- B1: notebook 08 unconditionally expects `cuda_bsb` to raise. On a CUDA-built `libqising` (laptop-01, the `make qising` default when `nvcc` is present) it succeeds, and the cell fails with `AssertionError: Expected cuda_bsb on USE_CUDA=0 to raise!`. The status prints also hard-code "USE_CUDA=0" while the GPU is available.
-- B2 (honesty Rule 2): 06 reports QKernel 100% against linear KRR 37.5% only. The required RBF baseline on the identical split scores 100% (γ = 0.1 and 0.5), so the headline implies a quantum advantage that does not exist.
+Re-audit 1 of Helium strike v2 `7e416f9` (audit.md §6). Both blockers are resolved:
+- B1: 08 branches on `gpu["available"]`. It runs `cuda_bsb` live on the RTX 3050 Ti CUDA `libqising` (−15.0) and uses a CUDA-safe failure case. 0 errors with GPU unset and `=1`.
+- B2: 06 adds the RBF KRR baseline (γ 0.1 / 0.5 → 100% / 100%, matching my referee). The text and panel (d) state plainly that the quantum kernel matches RBF and does not outperform it.
 
-Everything else passes:
-- Cold re-exec on Air and laptop-01: 05–07 with GPU unset and with `=1`.
-- Reproducible values; all 5 PNGs inspected; Max-Cut baseline verified analytically.
-- 07 size/forging honesty; 08 firewall asserts; `--require-manuals` pass with 0 errors.
-
-N1–N4 are non-blocking. N4 asks Neon to ratify the `manual/TOC.md` edit at aufhebung.
+All 05–08 notebooks re-executed cold on laptop-01 and Air. `--require-manuals` passes with 0 errors. N4 (TOC scope) is left for Neon at aufhebung.

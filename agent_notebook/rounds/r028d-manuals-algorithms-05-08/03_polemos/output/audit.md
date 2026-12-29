@@ -88,3 +88,22 @@ The scripts `nb_reexec.py`, `nb_diff.py` and `md_blocks.py` are in this folder.
 ## 5. Re-audit contract
 
 I re-run 06 and 08 on Air and on laptop-01 (CUDA build, `HYQ_USE_GPU` unset and `=1`), re-check the RBF numbers in the notebook and lesson text, and re-run `--require-manuals`. The verdict flips to `pass` when B1 and B2 are resolved. N1–N4 do not block.
+
+---
+
+## 6. Re-audit 1 — Helium strike v2 (`7e416f9`) → **`pass`**
+
+- **B1 resolved.** Notebook 08 branches on `gpu["available"]`. On laptop-01's CUDA `libqising`:
+  - It runs the optional `cuda_bsb` sample: `min_E = −15.0`, `FP32_DYNAMICS`, same as the CPU ground energy.
+  - Its "Try breaking it" table substitutes `num_reads=0 (CUDA build)` → `QisingError(E_ARG)` and keeps the `warp_drive` invalid-backend and wrong-length cases.
+  - Status prints name the device.
+  - 0 errors with `HYQ_USE_GPU` unset and `=1`. The CPU path re-ran `ok` on Air.
+- **B2 resolved (honesty Rule 2).** Notebook 06 now computes RBF KRR at γ = 0.1 and 0.5 on the identical split (100% / 100%, matching my independent referee).
+  - The table reads `RBF=100%/100%, lin=37.5%`.
+  - `lesson.md:188-192` states: "Classical RBF also separates the concentric rings at 100.0%. This demo shows our quantum feature map works on nonlinear data, not that it outperforms RBF!"
+  - Postcard panel (d) was redrawn as a 4-bar accuracy comparison with the caption "QKernel matches classical RBF (both 100.0%); linear cannot draw a circle". I inspected it visually.
+- **N1/N3** (excerpt labels, SKQD control) were addressed per the strike report.
+- **N4** (the `manual/TOC.md` scope ratification) remains with Neon at `04_aufhebung`.
+- **No regressions.** All 05–08 notebooks re-executed cold on laptop-01 (GPU unset and `=1`, 8/8 ok) and on Air (06, 08). `hyq_portal.py check --strict --require-manuals` passes with 0 errors.
+
+**Verdict:** `pass`.

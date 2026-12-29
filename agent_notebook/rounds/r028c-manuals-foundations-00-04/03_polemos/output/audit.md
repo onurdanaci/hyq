@@ -56,3 +56,19 @@ The scripts are kept in this folder: `nb_reexec.py`, `nb_diff.py`, `md_blocks.py
 ## 5. Re-audit contract
 
 I re-run lesson 03 on laptop-01 with `HYQ_USE_GPU=1` and unset, plus the Air CPU re-exec and the portal `--require-manuals` check. The verdict flips to `pass` when B1 is resolved. N1–N4 do not block.
+
+---
+
+## 6. Re-audit 1 — Helium strike v2 (`f631458`) → **`pass`**
+
+- **B1 resolved.** Lesson 03's `make_noisy_backend` now sends only `{PTM_PAULI, SUPEROP_2N, TRAJECTORIES}` to `GpuNoisySim`; `DENSITY_MAT` stays on the CPU, and `lesson.md` says so.
+  - On laptop-01 (RTX 3050 Ti, CUDA build) with `HYQ_USE_GPU=1`, the GPU path is actually taken (`use_gpu=True`, live `GpuInfo`).
+  - The notebook completes with 0 errors.
+  - Parity: `max|SUPEROP_2N − DENSITY_MAT| = 1.110e-16`, `max|PTM_PAULI − DENSITY_MAT| = 6.661e-16` / `5.551e-16`.
+- **No regressions.** Cold re-exec of all 5 notebooks (00–04):
+  - laptop-01, `HYQ_USE_GPU` unset and `=1`: 10/10 runs `ok`, 0 errors, 0 stderr.
+  - Air: 03 re-run `ok`.
+- **Gates.** `hyq_portal.py check --strict --require-manuals` passes with 0 errors.
+- **Open.** N1–N4 remain non-blocking polish.
+
+**Verdict:** `pass`.
