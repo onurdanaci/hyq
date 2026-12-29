@@ -121,7 +121,7 @@ In `lesson.ipynb`, we build a deterministic defective `zephyr_graph(m=2, t=4, de
 - **Two back-to-back `provider.sample()` calls:** `ctx.embedding_stats() == (1, 1)` (`1` embed call, `1` cache hit!) with `transport.sample_calls == 2`.
 - **Both runs:** `min_E = -15.0`, `chain_break_fraction = 0.000`, and honest flags **`['EMBEDDED', 'AUTOSCALED']`**.
 
-If you run on a Linux host with an NVIDIA GPU (`qising.gpu_info()["available"] == 1`), switching to `backend="cuda_bsb"`, `"cuda_dsb"`, or `"cuda_pt"` uses the exact same `qising.sample()` call. On this macOS `USE_CUDA=0` build, the notebook skips the GPU branch politely.
+If you run on a host with an NVIDIA GPU (`qising.gpu_info()["available"] == 1`), switching to `backend="cuda_bsb"`, `"cuda_dsb"`, or `"cuda_pt"` uses the same `qising.sample()` call. The notebook detects `gpu["available"]` at runtime: it executes `cuda_bsb` on CUDA builds and skips that branch on CPU stub (`USE_CUDA=0`) builds.
 
 ---
 
@@ -130,12 +130,18 @@ If you run on a Linux host with an NVIDIA GPU (`qising.gpu_info()["available"] =
 Beginners often worry that a typo will crash C memory. Try handing `qising` three bad inputs inside `try / except` and watch `QISING_ABI = 1` protect you cleanly:
 
 ```python
+gpu = qising.gpu_info()
 with ExitStack() as stack:
     ctx = stack.enter_context(qising.Context())
     bqm = stack.enter_context(qising.BQM(ctx, [0.0, 0.0], {(0, 1): -1.0}))
+    second = (
+        (lambda: qising.sample(ctx, bqm, backend="cpu_sa", num_reads=0, seed=1))
+        if gpu["available"]
+        else (lambda: qising.sample(ctx, bqm, backend="cuda_bsb", num_reads=4, seed=1))
+    )
     for fn in [
         lambda: qising.sample(ctx, bqm, backend="warp_drive", num_reads=4, seed=1),
-        lambda: qising.sample(ctx, bqm, backend="cuda_bsb", num_reads=4, seed=1),
+        second,
         lambda: bqm.energy([1, -1, 1]),
     ]:
         try:
@@ -145,7 +151,8 @@ with ExitStack() as stack:
 ```
 
 - `"warp_drive"` raises `ValueError` listing all 8 valid backend names.
-- `"cuda_bsb"` on `USE_CUDA=0` raises `QisingError` with **`code = -2` (`E_UNSUPPORTED`)**.
+- On a CPU stub build (`USE_CUDA=0`), `"cuda_bsb"` raises `QisingError` with **`code = -2` (`E_UNSUPPORTED`)**.
+- On a CUDA-enabled build (`gpu["available"] == 1`), `num_reads=0` raises `QisingError` with **`code = -1` (`E_ARG`)**.
 - Passing `3` spins into a `2`-variable model raises `ValueError: sample has 3 values, model has 2 variables`.
 
 No segfault, no mystery hang, and every C-backed handle still closes cleanly via `ExitStack` (`11/11` handles closed in `0.89 s`, with `"hyq" not in sys.modules`).

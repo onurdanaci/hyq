@@ -33,8 +33,8 @@ Take a deep breath — you already know every building block they share. In `hyq
 > **Wait — why does `hyq.run(alg, backend, budget=...)` work identically for EVERY algorithm?**
 > Think of a chef handing printed ingredient slips to a delivery runner. Each algorithm builds a `hyq_request` batch and hands it to `hyq.run` through a frozen **ask/tell** plug (`HYQ_ABI = 3`). Because algorithms never peek inside the simulator, you can swap a noiseless CPU engine for a noisy chip without rewriting your algorithm.
 
-> **Wait — why must every run include an equal-budget control?**
-> Suppose someone claims their lucky coin guesses better than weather radar. You would demand a fair side-by-side test using the exact same number of guesses. Rule 2 in [_shared/honesty-rules.md](../../_shared/honesty-rules.md) requires matching classical controls (`random parameters`, `untrained vectors`, `no-inversion |b>`, or `linear SVM`) so we never fool ourselves.
+> **Wait — why must every run include a fair baseline?**
+> Suppose someone claims their lucky coin predicts weather better than radar. You would demand a side-by-side test using the same budget. Rule 2 in [_shared/honesty-rules.md](../../_shared/honesty-rules.md) requires matching classical controls (`random parameters`, `untrained vectors`, `no-inversion |b>`, `RBF`, or `linear KRR`) so we never fool ourselves.
 
 ---
 
@@ -56,7 +56,9 @@ $$E(\theta) = \langle \psi(\theta) | H | \psi(\theta) \rangle \ge E_0$$
 > A **Krylov subspace** is a compact photo album of snapshots taken as a quantum state ripples forward in time. `SKQD` samples real bitstrings from those snapshots, filters them by symmetry, and solves a tiny matrix in C.
 
 ### Beat C: Tiny Live Code (`2Q` Heisenberg Dimer & `2Q` TFIM)
-On a 2-qubit Heisenberg dimer ($H = XX + YY + ZZ$), the exact levels are `[-3.0, +1.0, +1.0, +1.0]`. Watch `VQE`, `VQD`, `QSE`, and shot-sampled `SKQD` nail them cleanly:
+On a 2-qubit Heisenberg dimer ($H = XX + YY + ZZ$), the exact levels are `[-3.0, +1.0, +1.0, +1.0]`. Watch `VQE`, `VQD`, `QSE`, and shot-sampled `SKQD` recover them:
+
+*Excerpt from [lesson.ipynb](lesson.ipynb) (relies on `H_heis` and imports from earlier cells).*
 
 ```python
 with ExitStack() as stack:
@@ -70,9 +72,9 @@ with ExitStack() as stack:
     r_vqd = hyq.run(vqd, sim)
 ```
 
-In our live run in [lesson.ipynb](lesson.ipynb), `VQE` reached **`-3.0000`** (`128` circuits) while `128` random guesses averaged **`-0.053`**. `VQD` recovered **`[-3.000, 1.000]`** with overlap leakage **`6.8e-11`**, and `QSE` nailed both levels in **`1` circuit**!
+In [lesson.ipynb](lesson.ipynb), `VQE` reached **`-3.0000`** (`128` circuits) while `128` random guesses averaged **`-0.053`**. `VQD` recovered **`[-3.000, 1.000]`** (diagnostic `max_ov = 6.8e-11`). `QSE` recovered both levels in **`1` circuit** (diagnostic `rank=4, cond=1.00`).
 
-Even better, `SKQD` used real bitstring shots (`shots_per_step=512`, `flags=['NOISELESS']`), making it the only run here with **`qpu_equivalent = True`**. It reached **`-3.0000`** (`dim=2`) compared to the reference `|01>` energy of **`-1.000`**.
+`SKQD` used real bitstring shots (`shots_per_step=512`, `flags=['NOISELESS']`), so it is the only run here with **`qpu_equivalent = True`**. It reached **`-3.0000`** (`dim=2`) vs reference `|01>` **`-1.000`**. Its equal-count random symmetry-preserving control also hit **`-3.000`**. On `2Q`, only two bitstrings (`|01>`, `|10>`) have Hamming weight `1`, so `dim=2` spans the full sector. Tutorial 4.6 tests `SKQD` on `8Q`, where sampling filters a much larger space.
 
 On the 2-qubit transverse-field Ising model (`E0 = -1.4422`), we also ran two cousins:
 
@@ -101,6 +103,8 @@ $$C(z) = \sum_{t} c_t (-1)^{\mathrm{popcount}(z \mathbin{\&} z_t)}$$
 > **QAOA** stands for *Quantum Approximate Optimization Algorithm*. Think of gently shaking a bowl of marbles: a cost layer ($\gamma$) rewards good cuts, and a mixer layer ($\beta$) lets qubits swap between team choices.
 
 ### Beat C: Tiny Live Code (`4Q` `QAOA(p=2)`)
+*Excerpt from [lesson.ipynb](lesson.ipynb) (relies on `H_mc` and imports from earlier cells).*
+
 ```python
 with ExitStack() as stack:
     sim = stack.enter_context(hyq.NoiselessSim(seed=5))
@@ -133,6 +137,8 @@ $$\text{err}(x) = \frac{\|A x - b\|_2}{\|b\|_2}$$
 - For `HHL`, always keep the phase-estimation clock time inside the Nyquist safe zone: $t_0 \le \pi / \|A\|_1$. Otherwise large eigenvalues wrap around the clock face and pick up the wrong sign!
 
 ### Beat C: Tiny Live Code & Verified Numbers
+*Excerpt from [lesson.ipynb](lesson.ipynb) (relies on `A_hhl`, `np`, and imports from earlier cells).*
+
 ```python
 with ExitStack() as stack:
     sim = stack.enter_context(hyq.NoiselessSim(seed=17))
@@ -165,6 +171,8 @@ $$K_{ij} = |\langle \psi(x_i) | \psi(x_j) \rangle|^2$$
 > A **Gram matrix** is a friendship scoreboard comparing every pair of points $(i, j)$ in one square grid. Darker squares near the diagonal mean points in the same class look alike to the quantum circuit.
 
 ### Beat C: Tiny Live Code (`2Q` `QKernel`)
+*Excerpt from [lesson.ipynb](lesson.ipynb) (relies on `fmap`, `X_all`, `y_all`, and imports from earlier cells).*
+
 ```python
 with ExitStack() as stack:
     sim = stack.enter_context(hyq.NoiselessSim(seed=23))
@@ -174,13 +182,22 @@ with ExitStack() as stack:
     r_svm = hyq.run(qk_svm, sim)
 ```
 
-Live result on the `16 / 8` train-test split: **`QKernel SVM`** scored **`100.0%`** (`8/8`), while a classical linear baseline scored **`37.5%`** (`3/8`)! The `Gram` diagonal stayed pinned at **`1.0000`**.
+Live result on the `16 / 8` train-test split (`lam = 0.05`):
+
+- **`QKernel SVM`:** **`100.0%`** (`8/8`), with `Gram` diagonal pinned at **`1.0000`**.
+- **Classical `RBF` KRR (`γ = 0.1`):** **`100.0%`** (`8/8`).
+- **Classical `RBF` KRR (`γ = 0.5`):** **`100.0%`** (`8/8`).
+- **Classical `Linear` KRR:** **`37.5%`** (`3/8`) — a straight line cannot draw a circle.
+
+Classical **RBF also separates the concentric rings at `100.0%`**. This demo shows our quantum feature map *works* on nonlinear data, not that it outperforms RBF!
 
 ---
 
 ## Try Breaking It on Purpose! (`HyqBudget` Guardrail)
 
-Nobody likes an accidental runaway cloud bill. Pass a strict `hyq._abi.HyqBudget(max_circuits=2)` to `hyq.run` and watch the C99 runtime stop politely before spending circuit #3:
+Nobody likes an accidental runaway cloud bill. Pass `hyq._abi.HyqBudget(max_circuits=2)` to `hyq.run` and watch the C99 runtime stop politely before circuit #3:
+
+*Excerpt from [lesson.ipynb](lesson.ipynb) (relies on `H_heis`, `_abi`, and imports from earlier cells).*
 
 ```python
 with ExitStack() as stack:
@@ -195,29 +212,29 @@ with ExitStack() as stack:
         print(f"Safely stopped! rc={err.rc} | cost={err.cost}")
 ```
 
-Live output: `Safely stopped! rc=-5 | error=HYQ_E_BUDGET (-5): no error text` with `Cost(circuits=2, shots=0, two_qubit_gates=2, seconds=6.209e-06)`. Frozen C99 validation protects your budget — you can also pass a quick dictionary `budget={"max_circuits": 2}`!
+Live output: `Safely stopped! rc=-5 | error=HYQ_E_BUDGET (-5): no error text` with `Cost(circuits=2, shots=0, two_qubit_gates=2, seconds=7.75e-06)`. Frozen C99 validation protects your budget — you can also pass `budget={"max_circuits": 2}`!
 
 ---
 
 ## Unified Live Honesty Receipt Table
 
-Every row below came directly from executing [lesson.ipynb](lesson.ipynb) on CPU (`HYQ_USE_GPU=0`, **`0.514 s`** in Python, **`29/29`** handles closed cleanly, `"qising" not in sys.modules`):
+Every row below came directly from [lesson.ipynb](lesson.ipynb) on CPU (`HYQ_USE_GPU=0`, **`0.473 s`**, **`29/29`** handles closed, `"qising" not in sys.modules`). Entries marked `diag:` are sanity diagnostics, not classical controls.
 
-| Algorithm | Metric | Equal-Budget Control | Flags | `qpu_equivalent` | Circuits |
+| Algorithm | Metric | Control / Diagnostic | Flags | `qpu_equivalent` | Circuits |
 |---|---|---|---|---|---:|
 | `VQE (2Q)` | `E0=-3.0000` | `rand_mean=-0.053 (best -2.312)` | `EXACT, NOISELESS` | `False` | `128` |
-| `VQD (2Q)` | `E0,E1=(-3.000, 1.000)` | `max_ov=6.8e-11` | `EXACT, NOISELESS` | `False` | `401` |
-| `QSE (2Q)` | `E0,E1=(-3.000, 1.000)` | `rank=4, cond=1.00` | `EXACT, NOISELESS` | `False` | `1` |
-| `SKQD (2Q)` | `E0=-3.0000 (dim=2)` | `ref_|01>=-1.000` | `NOISELESS` | **`True`** | `4` |
+| `VQD (2Q)` | `E0,E1=(-3.000, 1.000)` | `diag: max_ov=6.8e-11` | `EXACT, NOISELESS` | `False` | `401` |
+| `QSE (2Q)` | `E0,E1=(-3.000, 1.000)` | `diag: rank=4, cond=1.00` | `EXACT, NOISELESS` | `False` | `1` |
+| `SKQD (2Q)` | `E0=-3.0000 (dim=2)` | `rand_sym=-3.000 (ref=-1.0)` | `NOISELESS` | **`True`** | `4` |
 | `ShadowAdapt (2Q)` | `E=-1.4422 (3 ops)` | `untrained=-0.800` | `EXACT, NOISELESS` | `False` | `190` |
 | `VarQITE (2Q)` | `E=-1.3432` | `start=-1.100` | `EXACT, NOISELESS` | `False` | `259` |
 | `QAOA p=2 (4Q)` | `E[cut]=2.904/3` | `uniform_rand=2.000` | `EXACT, NOISELESS` | `False` | `92` |
 | `VQLS (2Q, 4×4)` | `err=2.14e-07, fid=1.00000` | `untrained=0.528` | `EXACT, NOISELESS` | `False` | `84` |
 | `HHL (4Q total)` | `fid=1.00000, p_surv=0.400` | `no_inv_fid=0.900` | `EXACT, NOISELESS` | `False` | `1` |
 | `RTQKLS (2Q, K=3)` | `res=1.97e-14` | `rand_sub=0.390` | `EXACT, NOISELESS` | `False` | `3` |
-| `QKernel SVM (2Q)` | `test_acc=100.0%` | `linear_acc=37.5%` | `EXACT, NOISELESS` | `False` | `248` |
+| `QKernel SVM (2Q)` | `test_acc=100.0%` | `RBF=100%/100%, lin=37.5%` | `EXACT, NOISELESS` | `False` | `248` |
 
-Notice the honesty signal in action: `shots=0` shortcuts set `EXACT` and flip `qpu_equivalent` to `False`, while real bitstring sampling (`SKQD`) prints `True`. Open [lesson.ipynb](lesson.ipynb) to inspect the rendered `2×2` **Algorithm Postcard** plot!
+Notice the honesty signal: `shots=0` shortcuts set `EXACT` and flip `qpu_equivalent` to `False`, while shot-sampled `SKQD` prints `True`. Open [lesson.ipynb](lesson.ipynb) to inspect the `2×2` **Algorithm Postcard**, including `QKernel`, `RBF (γ=0.1)`, `RBF (γ=0.5)`, and `Linear` side by side!
 
 ---
 
