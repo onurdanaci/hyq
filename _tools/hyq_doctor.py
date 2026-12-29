@@ -510,12 +510,16 @@ def c12_disk(ctx):
     except OSError:
         free = -1
     writable = False
-    try:
-        with tempfile.NamedTemporaryFile(dir=str(target), prefix=".hyq_doctor_", delete=True):
-            writable = True
-    except OSError:
-        pass
+    in_notebook = "agent_notebook" in target.resolve().parts  # F5d: same H15 rule as the portal's output guard
+    if not in_notebook:
+        try:
+            with tempfile.NamedTemporaryFile(dir=str(target), prefix=".hyq_doctor_", delete=True):
+                writable = True
+        except OSError:
+            pass
     d = {"free_bytes": free, "writable_dir": str(target), "writable": writable}
+    if in_notebook:
+        d["refused"] = "no write probe inside agent_notebook/ (H15)"
     tip = "Free space with `make clean`, or on a cluster symlink build/ to $SCRATCH."
     if free >= 0 and free < 64 * 2 ** 20 or not writable:
         return check("C12_disk_and_build", "workspace", True, "fail", "%s is not writable or has under 64 MiB free."

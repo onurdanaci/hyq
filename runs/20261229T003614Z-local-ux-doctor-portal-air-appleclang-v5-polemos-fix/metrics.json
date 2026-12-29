@@ -1,0 +1,10 @@
+{
+  "run_id": "20261229T003614Z-local-ux-doctor-portal-air-appleclang-v5-polemos-fix",
+  "target": "local",
+  "host": "localhost",
+  "round": "r028a-ux-portal-doctor",
+  "commit": "959b178",
+  "exit_code": 0,
+  "elapsed_seconds": 12.4,
+  "command": "set -o pipefail; LOGDIR=/private/tmp/claude-501/s/305095304063/scratchpad sh /private/tmp/claude-501/s/305095304063/scratchpad/r028a_run.sh /Users/odanaci/Dropbox/SURF/qiskit_scaluq_c 0"
+}

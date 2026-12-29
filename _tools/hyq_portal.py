@@ -96,6 +96,9 @@ def url_kind(raw, image=False):
     n = _STRIP.sub("", html.unescape(raw or "")).lower()
     if not n or "\\" in n or n.startswith("//"):
         return None
+    # F1 (r028a polemos): a leading "/" (raw or percent-encoded) is an absolute host path, never workspace-relative
+    if _STRIP.sub("", urllib.parse.unquote(n)).startswith("/"):
+        return None
     if n.startswith("#"):
         return None if image else "anchor"
     m = _SCHEME.match(n)
@@ -104,6 +107,19 @@ def url_kind(raw, image=False):
             return None
         return "external" if m.group(1) in ("http", "https", "mailto") else None
     return "relative"
+
+
+def inside_root(root, rel):
+    """F1 (r028a polemos): True only when root/rel, with every symlink resolved, stays inside root.
+    Rejects absolute paths (pathlib's root / "/x" silently discards root) and '..' or symlink escapes."""
+    if not rel or posixpath.isabs(rel) or os.path.isabs(rel):
+        return False
+    real_root = os.path.realpath(str(root))
+    cand = os.path.realpath(os.path.join(real_root, rel))
+    try:
+        return os.path.commonpath([real_root, cand]) == real_root
+    except ValueError:  # different drives on Windows
+        return False
 
 
 # ======================================================================================= SVG allowlist (H2)
@@ -131,6 +147,8 @@ def _local(name):
 
 def _svg_value_ok(name, value):
     v = value.strip()
+    if "\\" in v:  # F5a: CSS escapes such as u\72 l(...) never appear in honest presentation attributes
+        return False
     if name == "id":
         return bool(_ID.match(v))
     if "url(" in _STRIP.sub("", v).lower():
@@ -143,6 +161,10 @@ def sanitize_svg(data):
     Raises PortalSecurityError on non-UTF-8 input, any DOCTYPE/ENTITY declaration (checked before parsing,
     because ElementTree expands internal entities), malformed XML, or a non-<svg> root."""
     if isinstance(data, str):
+        try:
+            data.encode("utf-8")  # F4: json.loads can yield lone UTF-16 surrogates that no UTF-8 parser accepts
+        except UnicodeEncodeError:
+            raise PortalSecurityError("SVG is not valid UTF-8")
         text = data
     else:
         try:
@@ -156,7 +178,7 @@ def sanitize_svg(data):
         raise PortalSecurityError("SVG too large")
     try:
         src = ET.fromstring(text)
-    except ET.ParseError as e:
+    except (ET.ParseError, ValueError, UnicodeError) as e:
         raise PortalSecurityError("SVG does not parse: %s" % e)
     if _local(src.tag) != "svg":
         raise PortalSecurityError("SVG root element is <%s>" % _local(src.tag))
@@ -938,7 +960,10 @@ class RenderContext:
         path, _, frag = url.partition("#")
         path = urllib.parse.unquote(path.split("?")[0])
         tgt = posixpath.normpath(posixpath.join(posixpath.dirname(self.src_rel), path)) if path else self.src_rel
-        if tgt.startswith("../") or tgt == "..":
+        if tgt.startswith("../") or tgt == ".." or not inside_root(self.root, tgt):
+            if image:
+                self.warn("image outside the workspace refused: %r" % raw[:80])
+                return ("blocked", raw)
             return ("repo", path)
         if tgt in self.pages and not image:
             self.links.append(tgt)
@@ -953,14 +978,18 @@ class RenderContext:
         return ("repo", tgt)
 
 
-def render_inline(text, ctx):
-    ph = []
+def render_inline(text, ctx, _ph=None):
+    """Inline markdown -> HTML. Nested calls (link labels) share the caller's placeholder table (_ph), so a
+    label holding `code` or $math$ keeps its tokens; placeholders are expanded once, at the top level (F3)."""
+    top = _ph is None
+    ph = [] if top else _ph
 
     def keep(s):
         ph.append(s)
         return "\x00%d\x00" % (len(ph) - 1)
 
-    text = text.replace("\x00", "")
+    if top:
+        text = text.replace("\x00", "")
     text = _CODESPAN.sub(lambda m: keep("<code>%s</code>" % esc(m.group(2).strip() if m.group(2).strip() else m.group(2))), text)
     text = _DISPLAY_INLINE.sub(lambda m: keep(render_math(m.group(1), display=False)), text)
     text = _INLINE_MATH.sub(lambda m: keep(render_math(m.group(1))), text)
@@ -976,7 +1005,7 @@ def render_inline(text, ctx):
     text = _IMAGE.sub(image, text)
 
     def link(m):
-        inner = render_inline(m.group(1), ctx)
+        inner = render_inline(m.group(1), ctx, ph)
         kind, val = ctx.resolve(m.group(2))
         if kind == "href":
             ext = ' rel="noopener noreferrer"' if url_kind(val) == "external" else ""
@@ -995,7 +1024,9 @@ def render_inline(text, ctx):
     text = re.sub(r"(?<![\*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\*\w])", r"<em>\1</em>", text)
     text = re.sub(r"(?<![\w])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w])", r"<em>\1</em>", text)
     text = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<del>\1</del>", text)
-    for _ in range(4):  # placeholders may nest (link text holding code)
+    if not top:
+        return text
+    for _ in range(16):  # placeholders nest (a link label holding code); each pass expands one level
         new = re.sub(r"\x00(\d+)\x00", lambda m: ph[int(m.group(1))], text)
         if new == text:
             break
@@ -1674,6 +1705,8 @@ def _check_out_dir(out, root):
 
 
 def _asset_bytes(root, rel):
+    if not inside_root(root, rel):
+        raise PortalSecurityError("asset %r resolves outside the workspace" % rel)
     data = read_source(Path(root) / rel)
     ext = posixpath.splitext(rel)[1].lower()
     if ext == ".svg":
@@ -1798,8 +1831,14 @@ def make_handler(portal_dir, allow_remote):
             if allow_remote:
                 return True
             port = self.server.server_address[1]
-            host = (self.headers.get("Host") or "").strip().lower()
-            return host in ("127.0.0.1:%d" % port, "localhost:%d" % port, "[::1]:%d" % port)
+            hosts = self.headers.get_all("Host") or []
+            if len(hosts) != 1:  # F5b: RFC 9112 §3.2 -- exactly one Host header, else a proxy may read the other
+                return False
+            host = hosts[0].strip().lower()
+            ok = {"127.0.0.1:%d" % port, "localhost:%d" % port, "[::1]:%d" % port}
+            if port == 80:
+                ok |= {"127.0.0.1", "localhost", "[::1]"}
+            return host in ok
 
         def _serve(self, head):
             if not self._host_ok():
@@ -1939,25 +1978,33 @@ _LINK_TARGET = re.compile(r"!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*" + _URLPART + r
 
 
 def _strip_code(text):
+    """Blank fenced blocks and inline code so link scanning sees prose only. Fences follow the same rule as
+    render_blocks (F2): a block closes only on a bare run of the SAME character at least as long as the opener,
+    so a ```python line inside a ````markdown block does not close it."""
     lines, out, fence = text.split("\n"), [], None
     for l in lines:
         s = l.strip()
-        if s.startswith("```") or s.startswith("~~~"):
-            fence = None if fence and s.startswith(fence) else (fence or s[:3])
+        if fence:
+            if s.startswith(fence) and not s.strip(fence[0]):
+                fence = None
             out.append("")
             continue
-        out.append("" if fence else _CODESPAN.sub("", l))
+        m = _FENCE.match(l)
+        if m:
+            fence = m.group(2)
+            out.append("")
+            continue
+        out.append(_CODESPAN.sub("", l))
     return "\n".join(out)
 
 
 def _md_slugs(path):
+    """Heading ids exactly as build() emits them: derived from the same render_markdown pass (F2), so inline
+    code inside a heading (`arm64`) stays in its slug, as on GitHub."""
     _, body, _ = parse_front_matter(read_text(path))
     ctx = RenderContext("x.md", "pages/x.html", {}, Path(path).parent)
-    for line in _strip_code(body).split("\n"):
-        h = _HEADING.match(line.strip())
-        if h:
-            ctx.slug(plain_text(render_inline(h.group(2), ctx)).strip())
-    return set(ctx.slugs) | {"%s-%d" % (k, i) for k, n in ctx.slugs.items() for i in range(1, n)}
+    render_markdown(body, ctx)
+    return {sl for _, _, sl in ctx.headings}
 
 
 def check(root=ROOT, strict=False, require_manuals=False):
@@ -2025,10 +2072,13 @@ def check(root=ROOT, strict=False, require_manuals=False):
                 if k is None:
                     errors.append("%s: disallowed URL %r (H3 allowlist)" % (rel, target[:80]))
                     continue
-                if k != "relative":
+                if k not in ("relative", "anchor"):
                     continue
                 pth, _, frag = urllib.parse.unquote(html.unescape(target)).partition("#")
                 dest = (path.parent / pth).resolve() if pth else path
+                if pth and not inside_root(root, os.path.relpath(str(path.parent / pth), str(root))):
+                    errors.append("%s: link %r leaves the workspace (H3)" % (rel, target[:80]))
+                    continue
                 if not dest.exists():
                     errors.append("%s: broken link %r" % (rel, target))
                     continue
@@ -2374,7 +2424,9 @@ PORTAL_JS = r"""/* hyq portal: theme, copy, lightbox, progress trail, lazy searc
     var who = store.get('hyq_persona', null), os = store.get('hyq_os', null);
     $$('[data-persona]').forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-persona') === who ? 'true' : 'false'); });
     $$('[data-os]').forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-os') === os ? 'true' : 'false'); });
-    if (!who || !os) return;
+    // F5c: localStorage is user-writable; accept only own keys of the shipped tables ("toString" etc. are not)
+    var own = function (o, k) { return typeof k === 'string' && !!o && Object.prototype.hasOwnProperty.call(o, k); };
+    if (!own(data.playlists, who) || !own(data.machines, os)) return;
     while (box.firstChild) box.removeChild(box.firstChild);
     var m = data.machines[os] || {}, items = data.playlists[who] || [], p = progress(), mins = 0;
     box.appendChild(el('h3', null, 'Your path: ' + data.persona_names[who] + ' on ' + data.machine_names[os]));

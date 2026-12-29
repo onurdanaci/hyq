@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
 from html.parser import HTMLParser
@@ -654,6 +655,19 @@ class G6Serve(unittest.TestCase):
         r, body = self.req("HEAD", "/pages/a.html")
         self.assertEqual((r.status, body), (200, b""))
 
+    def test_duplicate_host_headers_refused(self):
+        # r028a polemos F5b: with two Host headers a proxy might trust the second; demand exactly one
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.putrequest("GET", "/", skip_host=True, skip_accept_encoding=True)
+        c.putheader("Host", "127.0.0.1:%d" % self.port)
+        c.putheader("Host", "evil.example")
+        c.endheaders()
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        self.assertIn(r.status, (421, 403))
+        self.assertNotIn(b"INDEXPAGE", body)
+
     def test_dns_rebinding_host_refused(self):
         r, body = self.req("GET", "/", host="evil.example")
         self.assertIn(r.status, (421, 403))
@@ -868,6 +882,123 @@ class G8Check(unittest.TestCase):
     def test_real_repository_check_passes_without_require(self):
         rep = portal.check(ROOT, strict=True)
         self.assertEqual(rep["status"], "pass", rep["errors"])
+
+
+class R028aPolemosRegressions(unittest.TestCase):
+    """Carbon's r028a 03_polemos findings F1-F5, each reproduced and pinned (they failed on 110e4b6)."""
+
+    def _ws(self, td, readme):
+        ws = Path(td) / "ws"
+        ws.mkdir()
+        (ws / "README.md").write_text(readme)
+        return ws
+
+    def test_f1_absolute_and_escaping_images_never_copied(self):
+        with tempfile.TemporaryDirectory() as td:
+            sec = Path(td) / "outside_secret.svg"
+            sec.write_text('<svg xmlns="http://www.w3.org/2000/svg"><text>EXFIL</text></svg>')
+            enc = urllib.parse.quote(str(sec), safe="")
+            ws = self._ws(td, "# T\n\n![a](%s)\n![b](%s)\n![c](../outside_secret.svg)\n![d](lnk/outside_secret.svg)\n"
+                          % (sec, enc))
+            os.symlink(td, ws / "lnk")  # an in-repo symlink pointing outside the workspace
+            portal.build(ws, Path(td) / "out", reproducible=True)
+            leaked = [f for f in (Path(td) / "out").rglob("*") if f.is_file() and b"EXFIL" in f.read_bytes()]
+            self.assertEqual(leaked, [])
+        for u in ("/etc/hosts", "%2fetc%2fhosts", "%2Fetc/hosts", " /etc/hosts"):
+            self.assertIsNone(portal.url_kind(u), u)
+            self.assertIsNone(portal.url_kind(u, image=True), u)
+        with tempfile.TemporaryDirectory() as td:
+            self.assertFalse(portal.inside_root(td, "/etc/hosts"))
+            self.assertFalse(portal.inside_root(td, "../x"))
+            with self.assertRaises(portal.PortalSecurityError):
+                portal._asset_bytes(td, "/etc/hosts")
+
+    def test_f1_check_rejects_links_leaving_the_workspace(self):
+        g8 = G8Check()
+        with tempfile.TemporaryDirectory() as td:
+            r, _ = g8.fixture(td)
+            (r / "INSTALL.md").write_text("# Install\n\n[h](/etc/hosts)\n[t](manual/TOC.md)\n")
+            g8.assertFails(r, "disallowed URL")
+        with tempfile.TemporaryDirectory() as td:
+            r, _ = g8.fixture(td)
+            (r / "INSTALL.md").write_text("# Install\n\n[h](../../../../../../../../etc/hosts)\n[t](manual/TOC.md)\n")
+            g8.assertFails(r, "leaves the workspace")
+        with tempfile.TemporaryDirectory() as td:
+            r, _ = g8.fixture(td)
+            (Path(td).parent / ("outside_%s.md" % Path(td).name)).write_text("x")
+            try:
+                os.symlink(Path(td).parent, r / "up")
+                (r / "INSTALL.md").write_text("# Install\n\n[h](up/outside_%s.md)\n[t](manual/TOC.md)\n" % Path(td).name)
+                g8.assertFails(r, "leaves the workspace")
+            finally:
+                (Path(td).parent / ("outside_%s.md" % Path(td).name)).unlink()
+
+    def test_f2_heading_slugs_keep_inline_code_and_match_build(self):
+        g8 = G8Check()
+        with tempfile.TemporaryDirectory() as td:
+            r, _ = g8.fixture(td)
+            (r / "INSTALL.md").write_text("# Install\n\n## Chapter 1 — macOS (`arm64` + `x86_64`)\n\n"
+                                          "[t](manual/TOC.md) [me](#chapter-1--macos-arm64--x86_64)\n")
+            (r / "manual" / "TOC.md").write_text("# TOC\n\n## Manual ladder\n\n- [00](00_install_and_doctor/lesson.md)"
+                                                 " [mac](../INSTALL.md#chapter-1--macos-arm64--x86_64)\n")
+            rep = portal.check(r, strict=True)
+            self.assertEqual(rep["status"], "pass", rep["errors"])
+            ctx = portal.RenderContext("INSTALL.md", "pages/INSTALL.html", {}, r)
+            portal.render_markdown((r / "INSTALL.md").read_text(), ctx)
+            self.assertIn("chapter-1--macos-arm64--x86_64", {sl for _, _, sl in ctx.headings})
+
+    def test_f2_same_page_anchor_is_checked(self):
+        g8 = G8Check()
+        with tempfile.TemporaryDirectory() as td:
+            r, _ = g8.fixture(td)
+            (r / "INSTALL.md").write_text("# Install\n\n[t](manual/TOC.md) [x](#chapter-99-does-not-exist)\n")
+            g8.assertFails(r, "anchor #chapter-99-does-not-exist")
+
+    def test_f2_four_backtick_fence_does_not_blind_check(self):
+        g8 = G8Check()
+        with tempfile.TemporaryDirectory() as td:
+            r, _ = g8.fixture(td)
+            (r / "INSTALL.md").write_text("# Install\n\n````markdown\n```python\nprint(1)\n````\n\n"
+                                          "[t](manual/TOC.md) [gone](does_not_exist.md)\n")
+            g8.assertFails(r, "broken link")
+        self.assertEqual(portal._strip_code("````md\n```py\n[a](b.md)\n````\n[c](d.md)").split("\n")[-1], "[c](d.md)")
+
+    def test_f3_code_and_math_survive_inside_link_labels(self):
+        ctx = portal.RenderContext("wiki/x.md", "pages/wiki/x.html", {"_shared/traps.md": "pages/_shared/traps.html"}, ROOT)
+        out = portal.render_inline("[Trap `#42`](../_shared/traps.md) [`hyq.Circuit` and $H$](https://e.org) `z`", ctx)
+        self.assertIn('Trap <code>#42</code></a>', out)
+        self.assertIn('<code>hyq.Circuit</code> and <span class="math-inline"', out)
+        self.assertIn("<code>z</code>", out)
+        self.assertNotIn("\x00", out)
+        self.assertNotRegex(out, r">\d</a>")
+
+    def test_f4_lone_surrogate_svg_is_refused_not_a_crash(self):
+        with self.assertRaises(portal.PortalSecurityError):
+            portal.sanitize_svg('<svg xmlns="http://www.w3.org/2000/svg"><text>\ud800</text></svg>')
+        nb = notebook()
+        nb["cells"][1]["outputs"].append({"output_type": "display_data", "metadata": {}, "data": {
+            "image/svg+xml": '<svg xmlns="http://www.w3.org/2000/svg"><text>\ud800</text></svg>', "text/plain": ["x"]}})
+        with tempfile.TemporaryDirectory() as td:
+            ws = self._ws(td, "# T\n")
+            (ws / "wiki" / "jupyter_tutorials").mkdir(parents=True)
+            nbf = ws / "wiki" / "jupyter_tutorials" / "01_t.ipynb"
+            nbf.write_text(json.dumps(nb))  # ensure_ascii keeps the lone surrogate as the escape \ud800
+            self.assertIn("\\ud800", nbf.read_text())
+            stats = portal.build(ws, Path(td) / "out", reproducible=True)
+            self.assertEqual(stats["pages"], 2)
+            self.assertTrue(any("SVG is not valid UTF-8" in w for w in stats["warnings"]), stats["warnings"])
+
+    def test_f5a_css_escape_in_svg_attribute_dropped(self):
+        out = portal.sanitize_svg('<svg xmlns="http://www.w3.org/2000/svg"><rect fill="u\\72 l(https://evil.example/x)"/></svg>')
+        self.assertNotIn(b"evil", out)
+
+    def test_f5d_doctor_disk_probe_never_writes_inside_agent_notebook(self):
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "agent_notebook" / "ws"
+            (ws / "build").mkdir(parents=True)
+            res = doctor.c12_disk({"root": str(ws)})
+            self.assertIn("refused", res["details"])
+            self.assertEqual(list((ws / "build").iterdir()), [])
 
 
 class MakefileTargets(unittest.TestCase):

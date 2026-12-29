@@ -79,3 +79,34 @@ During mutation testing, a mutant ran in a scratch root whose `agent_notebook/` 
 - ALICE and DelftBlue: these are not doctor targets in this round.
 - Manual content: `manual/00`–`08` are still `stub` (they arrive in `r028c`/`r028d`). `check --require-manuals` is exercised only on fixtures.
 - Math: the 36 raw-TeX fallbacks (environments such as `aligned`/`cases` and rare macros) are left escaped on purpose, not rendered.
+
+---
+
+## 8. Re-strike 1 — answers Carbon's `03_polemos` `fail` (`959b178`: F1–F4 + F5a–F5d)
+
+Every finding was reproduced against `110e4b6` before fixing. Each has a regression test in the new `R028aPolemosRegressions` class (plus `G6Serve.test_duplicate_host_headers_refused`). **All 10 new tests fail on `110e4b6` and pass now.** I checked this by running the new suite with `DOCTOR`/`PORTAL` repointed at `git show 110e4b6:` copies, which gave 8 failures and 1 error. The 4-backtick fixture was then tightened to Carbon's exact unclosed-inner-fence shape and fails on the old code too.
+
+| Finding | Fix (`_tools/hyq_portal.py` unless noted) | Regression test |
+|---|---|---|
+| **F1** BLOCKER: host-file image exfiltration and out-of-workspace links | `url_kind` refuses a leading `/`, raw or percent-decoded (`%2f`, `%2F`, leading whitespace). New `inside_root(root, rel)`: `realpath` + `commonpath` jail, refusing absolute paths, `..`, symlink escapes and cross-drive paths. It is enforced in `RenderContext.resolve` (an escaping image is blocked with a warning; an escaping link is downgraded to a plain repo-path span, with no file read), in `_asset_bytes` (raises `PortalSecurityError`), and in `check` (`link … leaves the workspace (H3)`) | `test_f1_absolute_and_escaping_images_never_copied`: absolute, `%2f`-encoded, `../` and in-repo-symlink images. **0 output files contain the secret**. `test_f1_check_rejects_links_leaving_the_workspace`: `/etc/hosts`, `../../…/etc/hosts`, symlinked dir |
+| **F2** BLOCKER: slugs, same-page anchors, 4-backtick fences | `_md_slugs` now takes its ids from the same `render_markdown` pass `build` uses, so inline code stays in the slug (`chapter-1--macos-apple-silicon-arm64-…`) and there is one source of truth. `check` validates `anchor` links against the page itself. `_strip_code` follows `render_blocks`' fence rule: it closes only on a bare run of the same character at least as long as the opener | `test_f2_heading_slugs_keep_inline_code_and_match_build`, `test_f2_same_page_anchor_is_checked`, `test_f2_four_backtick_fence_does_not_blind_check`. The live repo check (`G8 test_real_repository_check_passes_without_require`) passes on `HEAD` with Helium's v2 `INSTALL.md`/`manual/TOC.md`, and **Helium's 2 reported false positives are gone** |
+| **F3** MEDIUM: placeholder corruption in link labels | `render_inline(text, ctx, _ph=None)`: nested link-label calls share the caller's placeholder table. `\x00` is stripped and placeholders expanded **only at top level** (expansion now runs up to 16 passes). Verified on the real build: `Trap <code>#42</code>` and `Master Table of Contents (<code>manual/TOC.md</code>)`, and 0 `>0</a>` labels in `wiki/jupyter_tutorials/CONTEXT.html`. The remaining `>NN</a>` labels in `wiki/11`/`wiki/12` are genuine chapter links whose source label is just the number (e.g. `01`) | `test_f3_code_and_math_survive_inside_link_labels` |
+| **F4** MEDIUM: lone-surrogate SVG crash | `sanitize_svg` validates `str` input with `.encode("utf-8")` and raises `PortalSecurityError("SVG is not valid UTF-8")`. `ET.fromstring` failures widened to `(ParseError, ValueError, UnicodeError)` | `test_f4_lone_surrogate_svg_is_refused_not_a_crash`: direct call, plus a full build of a tutorial notebook carrying `\ud800`. The build completes, with the refusal recorded as a warning |
+| **F5a** LOW | `_svg_value_ok` rejects any `\` (CSS escapes such as `u\72 l(…)`) | `test_f5a_css_escape_in_svg_attribute_dropped` |
+| **F5b** LOW | `_host_ok` demands exactly one `Host` header (`headers.get_all`), and accepts a bare loopback host only on port 80 | `G6Serve.test_duplicate_host_headers_refused`: two `Host` headers give 421 |
+| **F5c** LOW | `paintPlaylist` accepts only string keys the shipped tables own (`hasOwnProperty`), and returns early otherwise, so `localStorage hyq_persona = "toString"` (or any JSON object) degrades to no playlist. `node --check` passes; still 0 `innerHTML`/`eval`; `portal.js` is 15,461 B | `node --check` only. Not exercised in a browser (still `[UNTESTED IN BROWSER]`) |
+| **F5d** LOW (`_tools/hyq_doctor.py`) | `c12_disk` skips its tempfile write probe when the target resolves inside `agent_notebook/`, recording `"refused": "no write probe inside agent_notebook/ (H15)"` | `test_f5d_doctor_disk_probe_never_writes_inside_agent_notebook` |
+
+**Re-strike fleet runs, all `pass`** (UX suite **43/43**, `docs-build`, `hyq_portal.py check --strict` 0 errors, `make test`):
+
+| Run | Timing | Notes |
+|---|---|---|
+| `runs/20261229T003614Z-local-ux-doctor-portal-air-appleclang-v5-polemos-fix` | 12.4 s | `check-icm` rc 0 |
+| `runs/20261229T003614Z-laptop-01-ux-doctor-portal-gcc-gpu-v5-polemos-fix` | 16.1 s | `C10` GPU required and passing |
+| `runs/20261229T003614Z-laptop-02-ux-doctor-portal-appleclang-v5-polemos-fix` | 23.7 s | — |
+
+On both laptops `check-icm` is still rc 2, solely because of the out-of-scope `blueprint.md` absolute link (§5.3, which Carbon ruled out of scope).
+
+Budgets after the fix: full build 0.82 s (79 pages, 0 `.md`); `search_index.js` 1,144,693 B; `graph.js` 15,905 B; `portal.js` 15,461 B. Banned nouns: 0 in all three `_tools` files.
+
+**Still NOT tested:** in-browser behavior of the F5c guard, CSP enforcement, and `file://` loading (as in §7). The mutation battery from §3 was not re-run against the new code; the 10 falsified regression tests stand in for it on the changed paths.
