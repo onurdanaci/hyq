@@ -1,0 +1,10 @@
+{
+  "run_id": "20261229T000245Z-laptop-01-ux-doctor-portal-gcc-gpu-v3",
+  "target": "laptop-01",
+  "host": "odanaci@odanaci-creator-m16-a11ud",
+  "round": "r028a-ux-portal-doctor",
+  "commit": "6420f40",
+  "exit_code": 2,
+  "elapsed_seconds": 15.294,
+  "command": "set -o pipefail; LOGDIR=/tmp sh /tmp/r028a_run.sh ~/hyq_work/qiskit_scaluq_c 1"
+}

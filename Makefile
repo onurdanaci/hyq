@@ -254,3 +254,17 @@ test-qising-py:
 # strict C99 + C++17 syntax check of include/qising/*.h
 qising-header-check:
 	$(MAKE) -C ising header-check
+
+# ---- Phase 18 onboarding & offline docs portal (r028a; stdlib-only tools, no C build needed) ----
+.PHONY: doctor docs-build docs-serve docs-check
+doctor:
+	$(PYTHON) _tools/hyq_doctor.py
+
+docs-build:
+	$(PYTHON) -I _tools/hyq_portal.py build --out build/portal --reproducible
+
+docs-serve:
+	$(PYTHON) -I _tools/hyq_portal.py serve --dir build/portal --host 127.0.0.1 --port 8765
+
+docs-check: check-icm
+	$(PYTHON) -I _tools/hyq_portal.py check --strict

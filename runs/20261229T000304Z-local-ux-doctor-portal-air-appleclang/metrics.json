@@ -1,0 +1,10 @@
+{
+  "run_id": "20261229T000304Z-local-ux-doctor-portal-air-appleclang",
+  "target": "local",
+  "host": "localhost",
+  "round": "r028a-ux-portal-doctor",
+  "commit": "6420f40",
+  "exit_code": 0,
+  "elapsed_seconds": 11.881,
+  "command": "set -o pipefail; LOGDIR=/private/tmp/claude-501/s/305095304063/scratchpad sh /private/tmp/claude-501/s/305095304063/scratchpad/r028a_run.sh /Users/odanaci/Dropbox/SURF/qiskit_scaluq_c 0"
+}
